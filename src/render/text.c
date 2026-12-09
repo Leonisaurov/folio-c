@@ -118,7 +118,9 @@ static void add_mark_attributes(PangoAttrList *attrs, const char *mark,
     insert_attr(attrs, pango_attr_strikethrough_new(TRUE), start, end);
   } else if (strcmp(mark, "code") == 0) {
     insert_attr(attrs, pango_attr_family_new("monospace"), start, end);
-    insert_attr(attrs, pango_attr_background_new(0xf0f0, 0xf0f0, 0xf0f0), start, end);
+    insert_attr(attrs, pango_attr_background_new(0xe8e8, 0xe8e8, 0xe8e8), start, end);
+    /* Fixed dark foreground: the code background is light in every theme. */
+    insert_attr(attrs, pango_attr_foreground_new(0x2020, 0x2020, 0x2020), start, end);
   } else if (strcmp(mark, "highlight") == 0) {
     insert_attr(attrs, pango_attr_background_new(0xfff0, 0xe040, 0x4040), start, end);
   } else if (strcmp(mark, "superscript") == 0) {

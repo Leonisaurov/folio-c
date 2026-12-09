@@ -1,6 +1,10 @@
 #include "plugin.h"
 
 #include <math.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <glib/gstdio.h>
 #include <string.h>
 
 #include <pango/pangocairo.h>
@@ -37,6 +41,7 @@ static void loaded_block_free(FLoadedBlock *block) {
 
 static void loaded_plugin_free(FLoadedPlugin *plugin) {
   f_wasm_plugin_unload(plugin);
+  g_clear_pointer(&plugin->entry_bytes, g_bytes_unref);
 #ifdef FOLIO_HAVE_LUA
   if (plugin->lua_state != NULL) {
     lua_close((lua_State *)plugin->lua_state);
@@ -132,13 +137,23 @@ static bool verify_plugin_signature(FLoadedPlugin *plugin, FToml *manifest) {
     return false;
   }
   const char *public_key = section_value(keys, "keys", key_id, NULL);
-  char *entry_path = g_build_filename(plugin->dir, plugin->entry, NULL);
-  char *data = NULL;
-  gsize length = 0;
-  bool read = g_file_get_contents(entry_path, &data, &length, NULL);
-  g_free(entry_path);
+  if (!safe_entry_path(plugin->entry)) {
+    f_toml_free(keys);
+    return false;
+  }
+  if (plugin->entry_bytes == NULL) {
+    char *entry_path = g_build_filename(plugin->dir, plugin->entry, NULL);
+    char *data = NULL;
+    gsize length = 0;
+    if (g_file_get_contents(entry_path, &data, &length, NULL)) {
+      plugin->entry_bytes = g_bytes_new_take(data, length);
+    }
+    g_free(entry_path);
+  }
   bool ok = false;
-  if (public_key != NULL && read) {
+  if (public_key != NULL && plugin->entry_bytes != NULL) {
+    gsize length = 0;
+    const char *data = g_bytes_get_data(plugin->entry_bytes, &length);
     char *hash = f_blake3_hex(data, length);
     char *message = g_strdup_printf(
         "folio-plugin-v1\n%s\n%s\n%s\n%d%d%d\n%s", plugin->id,
@@ -157,7 +172,6 @@ static bool verify_plugin_signature(FLoadedPlugin *plugin, FToml *manifest) {
     g_free(key_bytes);
     g_free(message);
   }
-  g_free(data);
   f_toml_free(keys);
   return ok;
 }
@@ -203,10 +217,34 @@ typedef union {
   FolioPluginBlockType *(*block_at)(size_t);
 } FEntrySymbol;
 
-static void load_c_plugin(FLoadedPlugin *plugin) {
+static GModule *open_entry_module(FLoadedPlugin *plugin) {
+#ifdef __linux__
+  if (plugin->entry_bytes != NULL) {
+    int fd = memfd_create("folio-plugin", MFD_CLOEXEC);
+    if (fd >= 0) {
+      gsize length = 0;
+      const void *data = g_bytes_get_data(plugin->entry_bytes, &length);
+      GModule *module = NULL;
+      if (write(fd, data, length) == (gssize)length) {
+        char *proc_path = g_strdup_printf("/proc/self/fd/%d", fd);
+        module = g_module_open(proc_path, G_MODULE_BIND_LOCAL);
+        g_free(proc_path);
+      }
+      g_close(fd, NULL);
+      if (module != NULL) {
+        return module;
+      }
+    }
+  }
+#endif
   char *entry_path = g_build_filename(plugin->dir, plugin->entry, NULL);
   GModule *module = g_module_open(entry_path, G_MODULE_BIND_LOCAL);
   g_free(entry_path);
+  return module;
+}
+
+static void load_c_plugin(FLoadedPlugin *plugin) {
+  GModule *module = open_entry_module(plugin);
   if (module == NULL) {
     plugin->error = g_strdup_printf("no se pudo cargar: %s", g_module_error());
     return;
@@ -599,12 +637,19 @@ static bool lua_setup(FLoadedPlugin *plugin) {
   }
   plugin->lua_state = L;
   open_safe_libraries(L);
-  char *path = g_build_filename(plugin->dir, plugin->entry, NULL);
-  int status = luaL_loadfile(L, path);
+  int status;
+  if (plugin->entry_bytes != NULL) {
+    gsize length = 0;
+    const char *data = g_bytes_get_data(plugin->entry_bytes, &length);
+    status = luaL_loadbuffer(L, data, length, plugin->entry);
+  } else {
+    char *path = g_build_filename(plugin->dir, plugin->entry, NULL);
+    status = luaL_loadfile(L, path);
+    g_free(path);
+  }
   if (status == LUA_OK) {
     status = lua_pcall(L, 0, 0, 0);
   }
-  g_free(path);
   if (status != LUA_OK) {
     plugin->error = g_strdup_printf("error Lua: %s", lua_tostring(L, -1));
     lua_settop(L, 0);

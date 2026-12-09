@@ -73,14 +73,30 @@ bool f_bip39_to_entropy(const char *phrase, unsigned char *entropy,
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "frase vacía");
     return false;
   }
-  char **words = g_strsplit_set(phrase, " \t\r\n", -1);
+  /* Case and Unicode whitespace are normalized before matching. This is the
+   * portable subset of the NFKD normalization the Rust crate applies: the
+   * English wordlist is ASCII, so only separators and case can differ. */
+  char *lower = g_utf8_strdown(phrase, -1);
+  GString *normalized = g_string_new(NULL);
+  for (const char *cursor = lower; *cursor != '\0';
+       cursor = g_utf8_next_char(cursor)) {
+    gunichar character = g_utf8_get_char(cursor);
+    if (g_unichar_isspace(character)) {
+      g_string_append_c(normalized, ' ');
+    } else {
+      g_string_append_unichar(normalized, character);
+    }
+  }
+  g_free(lower);
+  char **words = g_strsplit_set(normalized->str, " ", -1);
+  g_string_free(normalized, TRUE);
   GPtrArray *kept = g_ptr_array_new();
   for (char **word = words; *word != NULL; word++) {
-    char *normalized = g_ascii_strdown(g_strstrip(*word), -1);
-    if (normalized[0] != '\0') {
-      g_ptr_array_add(kept, normalized);
+    char *word_copy = g_strdup(*word);
+    if (word_copy[0] != '\0') {
+      g_ptr_array_add(kept, word_copy);
     } else {
-      g_free(normalized);
+      g_free(word_copy);
     }
   }
   g_strfreev(words);

@@ -161,7 +161,9 @@ static char *wasm_call(FLoadedPlugin *plugin, const char *request_json,
     fail(error, result);
     goto out;
   }
-  if (response_length > memory_size) {
+  /* folio_handle may have grown the memory: re-read pointer and size. */
+  memory = m3_GetMemory(module, &memory_size, 0);
+  if (memory == NULL || response_length > memory_size) {
     fail(error, "longitud de respuesta WASM inválida");
     goto out;
   }
@@ -187,7 +189,8 @@ static char *wasm_call(FLoadedPlugin *plugin, const char *request_json,
       result_length = MIN(declared, response_length);
     }
   }
-  if ((gsize)result_ptr + result_length > memory_size) {
+  memory = m3_GetMemory(module, &memory_size, 0);
+  if (memory == NULL || (gsize)result_ptr + result_length > memory_size) {
     fail(error, "folio_result_ptr fuera de memoria");
     goto out;
   }
@@ -202,20 +205,25 @@ out:
 /* ------------------------------------------------------------- lifecycle */
 
 bool f_wasm_plugin_load(FLoadedPlugin *plugin) {
-  char *path = g_build_filename(plugin->dir, plugin->entry, NULL);
-  char *data = NULL;
-  gsize length = 0;
-  GError *error = NULL;
-  bool ok = g_file_get_contents(path, &data, &length, &error);
-  g_free(path);
-  if (!ok) {
-    plugin->error = g_strdup_printf(
-        "no se pudo leer el WASM: %s",
-        error == NULL ? "desconocido" : error->message);
-    g_clear_error(&error);
-    return false;
+  if (plugin->entry_bytes != NULL) {
+    /* Verified bytes, read once: no second read that could be swapped. */
+    plugin->wasm_bytes = g_bytes_ref(plugin->entry_bytes);
+  } else {
+    char *path = g_build_filename(plugin->dir, plugin->entry, NULL);
+    char *data = NULL;
+    gsize length = 0;
+    GError *error = NULL;
+    bool ok = g_file_get_contents(path, &data, &length, &error);
+    g_free(path);
+    if (!ok) {
+      plugin->error = g_strdup_printf(
+          "no se pudo leer el WASM: %s",
+          error == NULL ? "desconocido" : error->message);
+      g_clear_error(&error);
+      return false;
+    }
+    plugin->wasm_bytes = g_bytes_new_take(data, length);
   }
-  plugin->wasm_bytes = g_bytes_new_take(data, length);
 
   IM3Environment env = m3_NewEnvironment();
   IM3Module module = NULL;

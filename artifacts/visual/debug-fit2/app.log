@@ -1,0 +1,13 @@
+MESA-EGL: warning: DRI3 error: Could not get DRI3 device
+MESA-EGL: warning: Ensure your X server supports DRI3 to get accelerated rendering
+
+(folio:47302): Gtk-WARNING **: 06:08:05.844: Unable to acquire session bus: Error spawning command line “dbus-launch --autolaunch=72f3f33d2c8bf01f068375a26b189e37 --binary-syntax --close-stderr”: Child process exited with code 1
+canvas: size=778x657 scale=0.431 offset=(-347.1,-111.3)
+  5d559baa-f73a-4cfc-a811-f01ecf5b2a0f flow=1 rect=(0,0 720x251) screen=(150,48)
+  a309d951-df37-4daf-b9be-93152953cb06 flow=0 rect=(790,60 320x150) screen=(490,74)
+  9d69d4fb-ccec-4657-8561-4512ce30970d flow=1 rect=(0,267 720x104) screen=(150,163)
+  2c784b8f-1da0-4625-9658-5a869d1d944a flow=1 rect=(0,387 720x432) screen=(150,215)
+  940cf1f0-75c0-4db7-9352-26e2ae455460 flow=1 rect=(0,835 720x96) screen=(150,408)
+  45b565ee-8508-49c8-9c2e-3a16bea61c53 flow=1 rect=(0,947 720x140) screen=(150,456)
+  eb0c9920-a664-4973-a38f-26380658a332 flow=1 rect=(0,1103 720x140) screen=(150,524)
+  d9848452-8965-4141-9d39-75e0be24e9ef flow=1 rect=(0,1259 720x42) screen=(150,591)

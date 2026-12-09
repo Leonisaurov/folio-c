@@ -721,7 +721,7 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
                           current_size.height != self->last_fit_size.height))) {
     self->pending_fit = false;
     self->last_fit_size = current_size;
-    f_viewport_fit(&self->viewport, self->layout->bbox, 32.0);
+    f_viewport_fit(&self->viewport, self->layout->bbox, 48.0);
     g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
   }
   FRect visible = f_viewport_visible_world(&self->viewport);
@@ -1677,7 +1677,7 @@ static void sync_viewport_size(FCanvas *canvas) {
 void f_canvas_fit_flow(FCanvas *canvas) {
   sync_viewport_size(canvas);
   ensure_layout(canvas);
-  f_viewport_fit(&canvas->viewport, f_layout_flow_bbox(canvas->layout), 32.0);
+  f_viewport_fit(&canvas->viewport, f_layout_flow_bbox(canvas->layout), 48.0);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
   f_canvas_queue_draw(canvas);
 }
@@ -1685,7 +1685,7 @@ void f_canvas_fit_flow(FCanvas *canvas) {
 void f_canvas_fit_all(FCanvas *canvas) {
   sync_viewport_size(canvas);
   ensure_layout(canvas);
-  f_viewport_fit(&canvas->viewport, canvas->layout->bbox, 32.0);
+  f_viewport_fit(&canvas->viewport, canvas->layout->bbox, 48.0);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
   f_canvas_queue_draw(canvas);
 }

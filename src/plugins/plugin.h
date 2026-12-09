@@ -36,6 +36,7 @@ struct FLoadedPlugin {
   FPluginLanguage language;
   GModule *module;      /* C plugins */
   void *lua_state;      /* Lua plugins (lua_State*) */
+  GBytes *entry_bytes; /* verified bytes of the entry file, read once */
   GBytes *wasm_bytes;  /* WASM plugins */
   bool wasm_loaded;
   bool signed_ok; /* entry file signed by a trusted Ed25519 key */

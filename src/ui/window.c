@@ -197,15 +197,39 @@ static void update_status(FWindow *self) {
     set_status(self, "Sin nota");
     return;
   }
+  const char *mode =
+      strcmp(self->note->layout.mode, "flow") == 0 ? "flujo" : "libre";
   char *text = g_strdup_printf("%u bloques · %zu palabras · %s",
                               self->note->blocks->len,
-                              f_note_word_count(self->note),
-                              self->note->layout.mode);
+                              f_note_word_count(self->note), mode);
   set_status(self, text);
   g_free(text);
 }
 
 /* ------------------------------------------------------------ row building */
+
+static char *friendly_date(const char *iso) {
+  if (iso == NULL || *iso == '\0') {
+    return g_strdup("");
+  }
+  GDateTime *date = g_date_time_new_from_iso8601(iso, NULL);
+  if (date == NULL) {
+    return g_strdup(iso);
+  }
+  GDateTime *now = g_date_time_new_now_local();
+  char *text = NULL;
+  if (g_date_time_get_year(date) == g_date_time_get_year(now) &&
+      g_date_time_get_day_of_year(date) == g_date_time_get_day_of_year(now)) {
+    text = g_date_time_format(date, "%H:%M");
+  } else if (g_date_time_get_year(date) == g_date_time_get_year(now)) {
+    text = g_date_time_format(date, "%d %b");
+  } else {
+    text = g_date_time_format(date, "%d %b %Y");
+  }
+  g_date_time_unref(now);
+  g_date_time_unref(date);
+  return text;
+}
 
 static GtkWidget *make_row(const char *title, const char *subtitle,
                            const char *book_id, const char *note_id) {
@@ -365,8 +389,10 @@ static void refresh_notes(FWindow *self) {
   g_free(header);
   for (guint i = 0; i < notes->len; i++) {
     FNoteSummary *summary = g_ptr_array_index(notes, i);
-    GtkWidget *row = make_row(summary->title, summary->updated_at,
+    char *when = friendly_date(summary->updated_at);
+    GtkWidget *row = make_row(summary->title, when,
                               summary->book_id, summary->note_id);
+    g_free(when);
     attach_note_dnd(row, self);
     gtk_list_box_append(GTK_LIST_BOX(self->note_list), row);
     if (self->note_id != NULL && strcmp(summary->note_id, self->note_id) == 0) {
@@ -553,6 +579,16 @@ static void open_note(FWindow *self, const char *book_id, const char *note_id) {
   update_status(self);
   self->dirty = false;
   gtk_label_set_text(GTK_LABEL(self->save_label), "Guardado");
+  /* Keep the note list in sync: the opened note must be the selected row. */
+  for (GtkWidget *row = gtk_widget_get_first_child(self->note_list);
+       row != NULL; row = gtk_widget_get_next_sibling(row)) {
+    const char *id = g_object_get_data(G_OBJECT(row), "note-id");
+    if (id != NULL && strcmp(id, note_id) == 0) {
+      gtk_list_box_select_row(GTK_LIST_BOX(self->note_list),
+                              GTK_LIST_BOX_ROW(row));
+      break;
+    }
+  }
   f_state_set_last_location(self->state, book_id, note_id);
   schedule_state_save(self);
 }
@@ -2301,11 +2337,33 @@ void f_window_show_welcome(FWindow *window) {
   gtk_stack_set_visible_child_name(GTK_STACK(window->stack), "welcome");
 }
 
+static void install_window_css(void) {
+  static gsize once = 0;
+  if (g_once_init_enter(&once)) {
+    GtkCssProvider *provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(
+        provider,
+        ".folio-active { background-color: alpha(@accent_bg_color, 0.28);"
+        " border-radius: 6px; box-shadow: inset 3px 0 @accent_bg_color; }"
+        " entry > text > placeholder {"
+        " color: alpha(@window_fg_color, 0.8); }");
+    GdkDisplay *display = gdk_display_get_default();
+    if (display != NULL) {
+      gtk_style_context_add_provider_for_display(
+          display, GTK_STYLE_PROVIDER(provider),
+          GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    g_object_unref(provider);
+    g_once_init_leave(&once, 1);
+  }
+}
+
 FWindow *f_window_new(FolioApp *app) {
   FWindow *self = g_object_new(F_TYPE_WINDOW, "application",
                                G_APPLICATION(app), NULL);
   self->app = app;
   build_window(self);
+  install_window_css();
   return self;
 }
 

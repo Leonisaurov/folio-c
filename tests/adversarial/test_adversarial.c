@@ -1,12 +1,15 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "core/import.h"
 #include "core/model.h"
 #include "store/assets.h"
 #include "store/atomic.h"
+#include "store/repository.h"
 #include "store/vault.h"
 
 /* Deterministic mutation fuzzing of the JSON note parser plus hostile inputs.
@@ -183,6 +186,73 @@ static void test_asset_import_dedup_and_limits(void) {
   g_free(dir);
 }
 
+/* kill -9 in the middle of an autosave: the atomic write must leave a valid
+ * note (the old version or the new one), never a truncated file. */
+static void test_kill_during_save(void) {
+  GError *error = NULL;
+  char *dir = g_dir_make_tmp("folio-kill-XXXXXX", &error);
+  g_assert_no_error(error);
+  FVault *vault = f_vault_init(dir, "Kill", &error);
+  g_assert_no_error(error);
+  FBook *book = f_vault_create_book(vault, "K", "manual", NULL, NULL, &error);
+  g_assert_no_error(error);
+  char *book_id = g_strdup(book->id);
+  f_book_free(book);
+  f_vault_free(vault);
+
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  FNote *note = f_repository_create_note(repository, book_id, "Kill", &error);
+  g_assert_no_error(error);
+  char *note_id = g_strdup(note->id);
+  f_note_free(note);
+  f_repository_free(repository);
+
+  pid_t child = fork();
+  g_assert_cmpint(child, >=, 0);
+  if (child == 0) {
+    GError *local = NULL;
+    FRepository *repo = f_repository_open(dir, &local);
+    if (repo == NULL) {
+      _exit(2);
+    }
+    FNote *loaded = f_repository_load_note(repo, book_id, note_id, &local);
+    if (loaded == NULL) {
+      _exit(3);
+    }
+    for (int i = 0; i < 5000; i++) {
+      char *text = g_strdup_printf("versión %d", i);
+      g_ptr_array_add(loaded->blocks, f_block_text(text));
+      g_free(text);
+      if (!f_repository_save_note(repo, book_id, loaded, &local)) {
+        _exit(4);
+      }
+      g_clear_error(&local);
+    }
+    _exit(0);
+  }
+  g_usleep(400 * 1000);
+  g_assert_cmpint(kill(child, SIGKILL), ==, 0);
+  int status = 0;
+  g_assert_cmpint(waitpid(child, &status, 0), ==, child);
+  g_assert_true(WIFSIGNALED(status));
+
+  repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  note = f_repository_load_note(repository, book_id, note_id, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(note);
+  g_assert_cmpuint(note->blocks->len, >=, 1);
+  char *json = f_note_to_pretty_json(note);
+  g_assert_nonnull(json);
+  g_free(json);
+  f_note_free(note);
+  f_repository_free(repository);
+  g_free(note_id);
+  g_free(book_id);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/adversarial/json-mutations", test_mutations_never_crash);
@@ -190,5 +260,6 @@ int main(int argc, char **argv) {
   g_test_add_func("/adversarial/markdown-fuzz", test_markdown_import_never_crashes);
   g_test_add_func("/adversarial/atomic-failure", test_atomic_write_failure_leaves_no_temp);
   g_test_add_func("/adversarial/asset-import", test_asset_import_dedup_and_limits);
+  g_test_add_func("/adversarial/kill-during-save", test_kill_during_save);
   return g_test_run();
 }

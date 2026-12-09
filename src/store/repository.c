@@ -651,23 +651,44 @@ GPtrArray *f_repository_trash_list(FRepository *repository, GError **error) {
 }
 
 /* Deletes only paths inside the trash entry: the caller never passes
- * arbitrary user paths here. */
+ * arbitrary user paths here. lstat is used on purpose: following a symlink
+ * stored in the trash could delete a directory outside the vault. */
 static bool remove_entry_tree(const char *path) {
+  GStatBuf stat_buf;
+  if (g_lstat(path, &stat_buf) != 0) {
+    return false;
+  }
+  if (!S_ISDIR(stat_buf.st_mode)) {
+    return g_unlink(path) == 0;
+  }
   GDir *dir = g_dir_open(path, 0, NULL);
   if (dir != NULL) {
     const char *name = NULL;
     while ((name = g_dir_read_name(dir)) != NULL) {
       char *child = g_build_filename(path, name, NULL);
-      if (g_file_test(child, G_FILE_TEST_IS_DIR)) {
-        remove_entry_tree(child);
-      } else {
-        g_unlink(child);
-      }
+      remove_entry_tree(child);
       g_free(child);
     }
     g_dir_close(dir);
   }
   return g_rmdir(path) == 0;
+}
+
+/* Component-wise containment: "/vault-evil" is not inside "/vault". */
+static bool path_inside(const char *root, const char *path) {
+  if (root == NULL || path == NULL || *path == '\0') {
+    return false;
+  }
+  char *canonical_root = g_canonicalize_filename(root, NULL);
+  char *canonical_path = g_canonicalize_filename(path, NULL);
+  bool inside = g_str_has_prefix(canonical_path, canonical_root);
+  if (inside) {
+    char next = canonical_path[strlen(canonical_root)];
+    inside = next == '\0' || next == '/';
+  }
+  g_free(canonical_root);
+  g_free(canonical_path);
+  return inside;
 }
 
 static char *first_payload(const char *entry_dir) {
@@ -707,7 +728,7 @@ bool f_repository_trash_restore(FRepository *repository, const char *entry_dir,
   char *books_dir = f_vault_books_dir(repository->vault);
   if (strcmp(kind, "book") == 0) {
     payload = g_build_filename(entry_dir, "payload", NULL);
-    if (g_str_has_prefix(original_path, root)) {
+    if (path_inside(root, original_path)) {
       target = g_strdup(original_path);
     } else {
       target = g_build_filename(books_dir, note_id, NULL);
@@ -718,7 +739,7 @@ bool f_repository_trash_restore(FRepository *repository, const char *entry_dir,
       g_free(payload);
       payload = first_payload(entry_dir);
     }
-    if (g_str_has_prefix(original_path, root)) {
+    if (path_inside(root, original_path)) {
       target = g_strdup(original_path);
     } else {
       target = g_strdup_printf("%s/%s/notes/restored-%s.json", books_dir,
@@ -773,6 +794,9 @@ guint f_repository_trash_purge(FRepository *repository, guint days,
     return 0;
   }
   guint removed = 0;
+  /* Clamp before the gint conversion: G_MAXUINT would become -1 and purge
+   * recent entries. 36500 days is a century, effectively "everything". */
+  days = MIN(days, 36500u);
   GPtrArray *entries = f_repository_trash_list(repository, error);
   GDateTime *now = g_date_time_new_now_utc();
   GDateTime *cutoff = g_date_time_add_days(now, -(gint)days);

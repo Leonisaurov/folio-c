@@ -45,40 +45,11 @@ static void dump_children(void) {
   g_dir_close(proc);
 }
 
-static guint child_count(void) {
-  guint count = 0;
+static GHashTable *process_parents(void) {
+  GHashTable *parents = g_hash_table_new(g_direct_hash, g_direct_equal);
   GDir *proc = g_dir_open("/proc", 0, NULL);
   if (proc == NULL) {
-    return 0;
-  }
-  const char *name = NULL;
-  while ((name = g_dir_read_name(proc)) != NULL) {
-    if (name[0] < '0' || name[0] > '9') {
-      continue;
-    }
-    char *path = g_build_filename("/proc", name, "stat", NULL);
-    char *contents = NULL;
-    if (g_file_get_contents(path, &contents, NULL, NULL)) {
-      /* pid (comm) state ppid ... */
-      char *close = strrchr(contents, ')');
-      int ppid = 0;
-      if (close != NULL && sscanf(close + 2, "%*c %d", &ppid) == 1 &&
-          ppid == (int)getpid()) {
-        count++;
-      }
-    }
-    g_free(contents);
-    g_free(path);
-  }
-  g_dir_close(proc);
-  return count;
-}
-
-static long tree_rss_kb(void) {
-  long total = 0;
-  GDir *proc = g_dir_open("/proc", 0, NULL);
-  if (proc == NULL) {
-    return 0;
+    return parents;
   }
   const char *name = NULL;
   while ((name = g_dir_read_name(proc)) != NULL) {
@@ -87,20 +58,65 @@ static long tree_rss_kb(void) {
     }
     char *stat_path = g_build_filename("/proc", name, "stat", NULL);
     char *contents = NULL;
-    bool mine = false;
     if (g_file_get_contents(stat_path, &contents, NULL, NULL)) {
       char *close = strrchr(contents, ')');
       int ppid = 0;
       if (close != NULL && sscanf(close + 2, "%*c %d", &ppid) == 1) {
-        mine = ppid == (int)getpid() || atoi(name) == (int)getpid();
+        g_hash_table_insert(parents, GINT_TO_POINTER(atoi(name)),
+                            GINT_TO_POINTER(ppid));
       }
     }
     g_free(contents);
     g_free(stat_path);
-    if (!mine) {
-      continue;
+  }
+  g_dir_close(proc);
+  return parents;
+}
+
+/* True when pid descends from this process (children, grandchildren...). */
+static bool is_descendant(pid_t pid, GHashTable *parents) {
+  pid_t root = getpid();
+  int current = pid;
+  for (int depth = 0; depth < 64 && current > 1; depth++) {
+    if (current == root) {
+      return pid != root;
     }
+    current = GPOINTER_TO_INT(
+        g_hash_table_lookup(parents, GINT_TO_POINTER(current)));
+  }
+  return false;
+}
+
+static GPtrArray *process_tree(void) {
+  GHashTable *parents = process_parents();
+  GPtrArray *pids = g_ptr_array_new();
+  GHashTableIter iter;
+  gpointer key = NULL;
+  g_hash_table_iter_init(&iter, parents);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    pid_t pid = GPOINTER_TO_INT(key);
+    if (is_descendant(pid, parents)) {
+      g_ptr_array_add(pids, key);
+    }
+  }
+  g_hash_table_unref(parents);
+  return pids;
+}
+
+static guint child_count(void) {
+  GPtrArray *pids = process_tree();
+  guint count = pids->len;
+  g_ptr_array_unref(pids);
+  return count;
+}
+
+static long tree_rss_kb(void) {
+  long total = 0;
+  GPtrArray *pids = process_tree();
+  for (guint i = 0; i < pids->len; i++) {
+    char *name = g_strdup_printf("%d", GPOINTER_TO_INT(g_ptr_array_index(pids, i)));
     char *status_path = g_build_filename("/proc", name, "status", NULL);
+    char *contents = NULL;
     if (g_file_get_contents(status_path, &contents, NULL, NULL)) {
       char *line = strstr(contents, "VmRSS:");
       long kb = 0;
@@ -111,8 +127,21 @@ static long tree_rss_kb(void) {
     }
     g_free(contents);
     g_free(status_path);
+    g_free(name);
   }
-  g_dir_close(proc);
+  g_ptr_array_unref(pids);
+  char *self_status = g_strdup_printf("/proc/%d/status", (int)getpid());
+  char *contents = NULL;
+  if (g_file_get_contents(self_status, &contents, NULL, NULL)) {
+    char *line = strstr(contents, "VmRSS:");
+    long kb = 0;
+    if (line != NULL) {
+      sscanf(line, "VmRSS: %ld", &kb);
+      total += kb;
+    }
+  }
+  g_free(contents);
+  g_free(self_status);
   return total;
 }
 

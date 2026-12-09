@@ -171,7 +171,23 @@ static void test_repository_note_lifecycle(void) {
   g_assert_no_error(error);
   g_assert_true(g_file_set_contents(meta_path, aged, -1, &error));
   g_assert_no_error(error);
+  /* A symlink inside the entry must be unlinked, not followed: purging must
+   * never delete anything outside the vault. */
+  char *entry_path = g_path_get_dirname(meta_path);
+  char *outside = g_dir_make_tmp("folio-outside-XXXXXX", &error);
+  g_assert_no_error(error);
+  char *sentinel = g_build_filename(outside, "sentinel.txt", NULL);
+  g_assert_true(g_file_set_contents(sentinel, "keep me", -1, NULL));
+  char *link_path = g_build_filename(entry_path, "link-to-outside", NULL);
+  g_assert_cmpint(symlink(outside, link_path), ==, 0);
   g_assert_cmpuint(f_repository_trash_purge(repository, 30, &error), ==, 1);
+  g_assert_true(g_file_test(sentinel, G_FILE_TEST_EXISTS));
+  g_assert_cmpint(unlink(sentinel), ==, 0);
+  g_assert_cmpint(rmdir(outside), ==, 0);
+  g_free(link_path);
+  g_free(sentinel);
+  g_free(outside);
+  g_free(entry_path);
   entries = f_repository_trash_list(repository, &error);
   g_assert_cmpuint(entries->len, ==, 0);
   g_ptr_array_unref(entries);

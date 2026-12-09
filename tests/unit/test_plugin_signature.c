@@ -95,8 +95,8 @@ static void setup_plugin(const char *vault_dir, const char *folder,
   char *keys_path = g_build_filename(keys_dir, "trusted_keys.toml", NULL);
   GString *keys_text = g_string_new("[keys]\n");
   if (g_file_test(keys_path, G_FILE_TEST_EXISTS)) {
-    gsize length = 0;
-    char *existing = read_file(keys_path, &length);
+    gsize existing_length = 0;
+    char *existing = read_file(keys_path, &existing_length);
     g_string_append(keys_text, existing);
     g_free(existing);
   }

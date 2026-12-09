@@ -164,6 +164,16 @@ static void apply(TableEditor *editor) {
       GtkWidget *entry =
           g_ptr_array_index(editor->entries, row * editor->cols + col);
       const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
+      /* Untouched cells keep their rich paragraphs and unknown fields. */
+      FTableCell *existing = f_table_cell(table, row, col);
+      if (existing != NULL) {
+        char *current = cell_text(existing);
+        bool unchanged = strcmp(current, text) == 0;
+        g_free(current);
+        if (unchanged) {
+          continue;
+        }
+      }
       char **lines = g_strsplit(text, "\n", -1);
       f_table_set_cell(table, row, col, lines[0]);
       FTableCell *cell = f_table_cell(table, row, col);
