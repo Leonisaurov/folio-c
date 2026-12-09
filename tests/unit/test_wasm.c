@@ -139,8 +139,10 @@ static void test_wasm_through_registry(void) {
   g_assert_nonnull(block);
   FLoadedPlugin *plugin = f_plugins_find(registry, "org.test.wasm");
   g_assert_nonnull(plugin);
-  g_assert_true(plugin->perm_network);
-  g_assert_true(plugin->perm_storage);
+  /* The fixture is unsigned: declared permissions are not granted. */
+  g_assert_false(plugin->signed_ok);
+  g_assert_false(plugin->perm_network);
+  g_assert_false(plugin->perm_storage);
   g_assert_false(plugin->perm_read_notes);
   cairo_surface_t *surface =
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 300, 140);
