@@ -4,6 +4,7 @@ test_names = [
   'test_blake3',
   'test_import',
   'test_bip39',
+  'test_wasm',
   'test_crypto',
 ]
 
@@ -15,6 +16,7 @@ foreach name : test_names
     env: [
       'FOLIO_ENCRYPTED_FIXTURE=' + meson.project_source_root() / 'tests/fixtures/encrypted-vault',
       'FOLIO_RECOVERY_FIXTURE=' + meson.project_source_root() / 'tests/fixtures/recovery-vault',
+      'FOLIO_WASM_FIXTURE=' + meson.project_source_root() / 'tests/fixtures/wasm-plugin',
     ],
   )
 endforeach

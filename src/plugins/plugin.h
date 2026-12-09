@@ -11,6 +11,7 @@
 typedef enum {
   F_PLUGIN_LANGUAGE_C = 0,
   F_PLUGIN_LANGUAGE_LUA,
+  F_PLUGIN_LANGUAGE_WASM,
 } FPluginLanguage;
 
 typedef struct FLoadedPlugin FLoadedPlugin;
@@ -35,6 +36,11 @@ struct FLoadedPlugin {
   FPluginLanguage language;
   GModule *module;      /* C plugins */
   void *lua_state;      /* Lua plugins (lua_State*) */
+  GBytes *wasm_bytes;  /* WASM plugins */
+  bool wasm_loaded;
+  bool perm_network;
+  bool perm_read_notes;
+  bool perm_storage;
   gsize lua_memory_used;
   gsize lua_memory_limit;
   GPtrArray *blocks;    /* FLoadedBlock* */

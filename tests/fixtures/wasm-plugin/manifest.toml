@@ -1,0 +1,17 @@
+schema = 1
+id = "org.test.wasm"
+name = "WASM de prueba"
+version = "1.0.0"
+api = 1
+entry = "plugin.wasm"
+enabled = true
+language = "wasm"
+
+[permissions]
+network = true
+storage = true
+
+[[blocks]]
+id = "saludo"
+name = "Saludo"
+default_height = 120

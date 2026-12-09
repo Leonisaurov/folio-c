@@ -1,10 +1,34 @@
 folio_inc = include_directories('../include', '../src')
 
+wasm3_inc = include_directories('../third_party/wasm3/source')
+wasm3_lib = static_library('wasm3',
+  files(
+    '../third_party/wasm3/source/m3_bind.c',
+    '../third_party/wasm3/source/m3_code.c',
+    '../third_party/wasm3/source/m3_compile.c',
+    '../third_party/wasm3/source/m3_core.c',
+    '../third_party/wasm3/source/m3_deterministic.c',
+    '../third_party/wasm3/source/m3_env.c',
+    '../third_party/wasm3/source/m3_exec.c',
+    '../third_party/wasm3/source/m3_function.c',
+    '../third_party/wasm3/source/m3_info.c',
+    '../third_party/wasm3/source/m3_module.c',
+    '../third_party/wasm3/source/m3_parse.c',
+    '../third_party/wasm3/source/m3_snapshot.c',
+    '../third_party/wasm3/source/m3_validate.c',
+    '../third_party/wasm3/source/m3_xxh64.c',
+  ),
+  include_directories: wasm3_inc,
+)
+wasm3_dep = declare_dependency(link_with: wasm3_lib,
+  include_directories: wasm3_inc)
+
 core_deps = [
   glib_dep, gobject_dep, json_dep, sqlite_dep, sodium_dep, thread_dep,
   cairo_dep, pangocairo_dep, gmodule_dep, argon2_dep, m_dep, dl_dep,
+  wasm3_dep,
 ]
-core_args = []
+core_args = ['-DFOLIO_HAVE_WASM']
 if lua_dep.found()
   core_deps += lua_dep
   core_args += '-DFOLIO_HAVE_LUA'
@@ -29,6 +53,7 @@ core_sources = files(
   'store/index.c',
   'store/repository.c',
   'plugins/plugin.c',
+  'plugins/wasm_host.c',
   'settings/settings.c',
   'render/theme.c',
   'render/text.c',

@@ -6,6 +6,7 @@
 #include <pango/pangocairo.h>
 
 #include "core/toml.h"
+#include "plugins/wasm_host.h"
 
 #ifdef FOLIO_HAVE_LUA
 #include <lauxlib.h>
@@ -32,6 +33,7 @@ static void loaded_block_free(FLoadedBlock *block) {
 }
 
 static void loaded_plugin_free(FLoadedPlugin *plugin) {
+  f_wasm_plugin_unload(plugin);
 #ifdef FOLIO_HAVE_LUA
   if (plugin->lua_state != NULL) {
     lua_close((lua_State *)plugin->lua_state);
@@ -735,9 +737,19 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
   collect_blocks(manifest, plugin);
 
   const char *language = f_toml_get_string(manifest, "language", NULL);
-  bool lua = (language != NULL && strcmp(language, "lua") == 0) ||
-             g_str_has_suffix(plugin->entry, ".lua");
-  plugin->language = lua ? F_PLUGIN_LANGUAGE_LUA : F_PLUGIN_LANGUAGE_C;
+  bool wasm = (language != NULL && strcmp(language, "wasm") == 0) ||
+              g_str_has_suffix(plugin->entry, ".wasm");
+  bool lua = !wasm && ((language != NULL && strcmp(language, "lua") == 0) ||
+                       g_str_has_suffix(plugin->entry, ".lua"));
+  plugin->language = wasm  ? F_PLUGIN_LANGUAGE_WASM
+                     : lua ? F_PLUGIN_LANGUAGE_LUA
+                           : F_PLUGIN_LANGUAGE_C;
+  plugin->perm_network =
+      f_toml_get_bool(manifest, "permissions.network", false);
+  plugin->perm_read_notes =
+      f_toml_get_bool(manifest, "permissions.read_notes", false);
+  plugin->perm_storage =
+      f_toml_get_bool(manifest, "permissions.storage", false);
 
   int64_t api = f_toml_get_int(manifest, "api", 1);
   if (api != (int64_t)FOLIO_PLUGIN_ABI_VERSION) {
@@ -748,6 +760,8 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
     plugin->error = g_strdup("desactivado");
   } else if (!safe_entry_path(plugin->entry)) {
     plugin->error = g_strdup("entrada inválida en el manifiesto");
+  } else if (wasm) {
+    f_wasm_plugin_load(plugin);
   } else if (lua) {
     load_lua_plugin(plugin);
   } else {
@@ -760,7 +774,9 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
   if (plugin->error == NULL) {
     for (guint b = 0; b < plugin->blocks->len; b++) {
       FLoadedBlock *block = g_ptr_array_index(plugin->blocks, b);
-      if (block->vt != NULL || plugin->language == F_PLUGIN_LANGUAGE_LUA) {
+      if (block->vt != NULL ||
+          plugin->language == F_PLUGIN_LANGUAGE_LUA ||
+          plugin->language == F_PLUGIN_LANGUAGE_WASM) {
         char *key = g_strdup_printf("%s:%s", plugin->id, block->type);
         g_hash_table_insert(registry->block_index, key, block);
       }
@@ -837,6 +853,10 @@ bool f_plugins_render(FPluginRegistry *registry, const char *plugin_id,
     }
     return false;
   }
+  if (block->plugin->language == F_PLUGIN_LANGUAGE_WASM) {
+    return f_wasm_plugin_render(block->plugin, block_id, state_json, cr, rect,
+                               error);
+  }
   if (block->plugin->language == F_PLUGIN_LANGUAGE_LUA || block->vt == NULL) {
     return lua_render(block->plugin, block_type, block_id, state_json, cr, rect,
                       error);
@@ -876,6 +896,10 @@ char *f_plugins_event(FPluginRegistry *registry, const char *plugin_id,
       *error = g_strdup("plugin o bloque no disponible");
     }
     return NULL;
+  }
+  if (block->plugin->language == F_PLUGIN_LANGUAGE_WASM) {
+    return f_wasm_plugin_event(block->plugin, block_id, state_json, event_json,
+                               error);
   }
   if (block->plugin->language == F_PLUGIN_LANGUAGE_LUA || block->vt == NULL) {
     return lua_event(block->plugin, block_type, block_id, state_json, event_json,
