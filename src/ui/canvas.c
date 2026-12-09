@@ -78,6 +78,9 @@ struct _FCanvas {
   char *press_block;
   bool debug_printed;
   bool startup_reported;
+  bool pending_fit;
+  bool auto_fit;
+  FSize last_fit_size;
 
 #ifdef FOLIO_HAVE_WEB
   GtkWidget *web_container;
@@ -710,6 +713,15 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
     draw_grid(self, cr);
   }
 
+  FSize current_size = f_size((double)width, (double)height);
+  if (self->pending_fit ||
+      (self->auto_fit && (current_size.width != self->last_fit_size.width ||
+                          current_size.height != self->last_fit_size.height))) {
+    self->pending_fit = false;
+    self->last_fit_size = current_size;
+    f_viewport_fit(&self->viewport, self->layout->bbox, 32.0);
+    g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  }
   FRect visible = f_viewport_visible_world(&self->viewport);
   if (!self->startup_reported) {
     self->startup_reported = true;
@@ -1218,6 +1230,7 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
     return;
   }
   if (self->panning) {
+    self->auto_fit = false;
     self->viewport.offset.x = self->pan_origin_x - offset_x / self->viewport.scale;
     self->viewport.offset.y = self->pan_origin_y - offset_y / self->viewport.scale;
     g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
@@ -1238,6 +1251,7 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
   if (!self->drag_moved) {
     return;
   }
+  self->auto_fit = false;
   double dx = offset_x / self->viewport.scale;
   double dy = offset_y / self->viewport.scale;
 
@@ -1346,6 +1360,7 @@ static void on_motion(GtkEventControllerMotion *controller, double x, double y,
 
 static gboolean on_scroll(GtkEventControllerScroll *controller, double dx,
                           double dy, FCanvas *self) {
+  self->auto_fit = false;
   GdkModifierType state =
       gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
   if ((state & GDK_CONTROL_MASK) != 0) {
@@ -1567,6 +1582,7 @@ double f_canvas_zoom(FCanvas *canvas) {
 }
 
 void f_canvas_set_zoom(FCanvas *canvas, double zoom) {
+  canvas->auto_fit = false;
   f_viewport_zoom_at(&canvas->viewport,
                      f_point(canvas->viewport.size.width / 2,
                              canvas->viewport.size.height / 2),
@@ -1590,12 +1606,24 @@ void f_canvas_view(FCanvas *canvas, double *zoom, double *offset_x,
 
 void f_canvas_restore_view(FCanvas *canvas, double zoom, double offset_x,
                           double offset_y) {
+  canvas->auto_fit = false;
   canvas->viewport.scale = f_viewport_clamp_scale(zoom);
   canvas->viewport.offset = f_point(offset_x, offset_y);
   f_canvas_queue_draw(canvas);
 }
 
+static void sync_viewport_size(FCanvas *canvas) {
+  if (canvas->drawing != NULL) {
+    int width = gtk_widget_get_width(canvas->drawing);
+    int height = gtk_widget_get_height(canvas->drawing);
+    if (width > 0 && height > 0) {
+      canvas->viewport.size = f_size((double)width, (double)height);
+    }
+  }
+}
+
 void f_canvas_fit_flow(FCanvas *canvas) {
+  sync_viewport_size(canvas);
   ensure_layout(canvas);
   f_viewport_fit(&canvas->viewport, f_layout_flow_bbox(canvas->layout), 32.0);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
@@ -1603,15 +1631,50 @@ void f_canvas_fit_flow(FCanvas *canvas) {
 }
 
 void f_canvas_fit_all(FCanvas *canvas) {
+  sync_viewport_size(canvas);
   ensure_layout(canvas);
   f_viewport_fit(&canvas->viewport, canvas->layout->bbox, 32.0);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
   f_canvas_queue_draw(canvas);
 }
 
+void f_canvas_schedule_fit_all(FCanvas *canvas) {
+  canvas->pending_fit = true;
+  canvas->auto_fit = true;
+  f_canvas_queue_draw(canvas);
+}
+
 #ifdef FOLIO_HAVE_WEB
 static void web_close_clicked(GtkButton *button, FCanvas *self) {
   f_canvas_close_web(self);
+}
+
+/* Remote content runs with no ambient authority: permissions are denied,
+ * popups and unsupported downloads are ignored, local file access is off. */
+static gboolean web_permission_request(WebKitWebView *view,
+                                       WebKitPermissionRequest *request,
+                                       gpointer user_data) {
+  webkit_permission_request_deny(request);
+  return TRUE;
+}
+
+static gboolean web_decide_policy(WebKitWebView *view,
+                                  WebKitPolicyDecision *decision,
+                                  WebKitPolicyDecisionType type,
+                                  gpointer user_data) {
+  if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
+    webkit_policy_decision_ignore(decision);
+    return TRUE;
+  }
+  if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+    WebKitResponsePolicyDecision *response =
+        WEBKIT_RESPONSE_POLICY_DECISION(decision);
+    if (!webkit_response_policy_decision_is_mime_type_supported(response)) {
+      webkit_policy_decision_ignore(decision);
+      return TRUE;
+    }
+  }
+  return FALSE;
 }
 
 static void ensure_web_container(FCanvas *self) {
@@ -1635,6 +1698,19 @@ static void ensure_web_container(FCanvas *self) {
   gtk_box_append(GTK_BOX(bar), close);
   gtk_box_append(GTK_BOX(self->web_container), bar);
   self->web_view = webkit_web_view_new();
+  WebKitSettings *settings =
+      webkit_web_view_get_settings(WEBKIT_WEB_VIEW(self->web_view));
+  webkit_settings_set_allow_file_access_from_file_urls(settings, FALSE);
+  webkit_settings_set_allow_universal_access_from_file_urls(settings, FALSE);
+  webkit_settings_set_enable_developer_extras(settings, FALSE);
+  webkit_settings_set_enable_media_stream(settings, FALSE);
+  webkit_settings_set_enable_webrtc(settings, FALSE);
+  webkit_settings_set_javascript_can_access_clipboard(settings, FALSE);
+  webkit_settings_set_javascript_can_open_windows_automatically(settings, FALSE);
+  g_signal_connect(self->web_view, "permission-request",
+                   G_CALLBACK(web_permission_request), self);
+  g_signal_connect(self->web_view, "decide-policy",
+                   G_CALLBACK(web_decide_policy), self);
   gtk_widget_set_vexpand(self->web_view, TRUE);
   gtk_box_append(GTK_BOX(self->web_container), self->web_view);
   gtk_widget_set_visible(self->web_container, FALSE);
@@ -1674,8 +1750,18 @@ void f_canvas_close_web(FCanvas *canvas) {
     return;
   }
   webkit_web_view_stop_loading(WEBKIT_WEB_VIEW(canvas->web_view));
-  webkit_web_view_load_uri(WEBKIT_WEB_VIEW(canvas->web_view), "about:blank");
-  gtk_widget_set_visible(canvas->web_container, FALSE);
+  WebKitNetworkSession *session = webkit_web_view_get_network_session(
+      WEBKIT_WEB_VIEW(canvas->web_view));
+  WebKitWebsiteDataManager *manager =
+      webkit_network_session_get_website_data_manager(session);
+  webkit_website_data_manager_clear(manager, WEBKIT_WEBSITE_DATA_ALL, 0, NULL,
+                                    NULL, NULL);
+  /* Destroy the view: hiding it would keep the web process and its memory
+   * alive. The container is owned by the overlay, so unparenting releases it. */
+  gtk_widget_unparent(canvas->web_container);
+  canvas->web_container = NULL;
+  canvas->web_view = NULL;
+  canvas->web_label = NULL;
   g_clear_pointer(&canvas->web_block_id, g_free);
 }
 

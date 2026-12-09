@@ -1,0 +1,63 @@
+.TH FOLIO 1 "2026-12-09" "Folio 1.0.0-c1" "Manual de usuario"
+.SH NOMBRE
+folio \- notas libres sobre un lienzo infinito
+.SH SINOPSIS
+.B folio
+[\fB\-\-vault\fR \fIRUTA\fR]
+.br
+.B folio vault init
+\fIRUTA\fR [\fB\-\-name\fR \fINOMBRE\fR] [\fB\-\-encrypt\fR]
+.br
+.B folio vault encrypt|decrypt
+\fB\-\-vault\fR \fIRUTA\fR
+.br
+.B folio doctor|index|search|export
+...
+.SH DESCRIPCIÓN
+Folio es una aplicación nativa de notas para Linux: cada nota es un lienzo con
+bloques de texto, tablas, imágenes, dibujos, web y plugins, que se pueden
+colocar libremente o dejar en flujo.
+.PP
+Sin argumentos abre la interfaz gráfica. Las notas se guardan como JSON
+legible dentro de una bóveda, con assets direccionados por BLAKE3 y un índice
+SQLite reconstruible.
+.SH OPCIONES
+.TP
+.BR \-\-vault " " \fIRUTA\fR
+Bóveda que se abre en la interfaz.
+.TP
+.B \-\-version
+Muestra la versión.
+.TP
+.B \-\-help
+Muestra la ayuda.
+.SH COMANDOS
+.TP
+.B vault init \fIRUTA\fR
+Crea una bóveda. Con \fB\-\-encrypt\fR pide la contraseña
+(\fBFOLIO_PASSWORD\fR o terminal).
+.TP
+.B vault encrypt|decrypt \fB\-\-vault\fR \fIRUTA\fR
+Cifra o descifra todos los archivos de contenido de la bóveda.
+.TP
+.B doctor \fB\-\-vault\fR \fIRUTA\fR
+Valida libros y notas e informa de los problemas.
+.TP
+.B index \fB\-\-vault\fR \fIRUTA\fR
+Reconstruye el índice de búsqueda.
+.TP
+.B search \fB\-\-vault\fR \fIRUTA\fR \fITEXTO\fR
+Busca notas.
+.TP
+.B export \fB\-\-vault\fR \fIRUTA\fR \fB\-\-out\fR \fIARCHIVO\fR
+[\fB\-\-format\fR md|html|pdf] [\fB\-\-note\fR ID] [\fB\-\-book\fR ID]
+Exporta una nota.
+.SH ARCHIVOS
+.TP
+.I ~/.config/folio/config.toml
+Preferencias editables.
+.TP
+.I ~/.local/state/folio/state.json
+Estado de la aplicación (ventana, última nota, zoom).
+.SH VÉASE TAMBIÉN
+La documentación del proyecto en \fIdocs/\fR.

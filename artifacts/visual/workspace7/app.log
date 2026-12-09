@@ -1,0 +1,4 @@
+MESA-EGL: warning: DRI3 error: Could not get DRI3 device
+MESA-EGL: warning: Ensure your X server supports DRI3 to get accelerated rendering
+
+(folio:32583): Gtk-WARNING **: 03:18:38.150: Unable to acquire session bus: Error spawning command line “dbus-launch --autolaunch=72f3f33d2c8bf01f068375a26b189e37 --binary-syntax --close-stderr”: Child process exited with code 1

@@ -100,3 +100,22 @@ creado por el Rust original se descifra en C, y el Rust original lee una nota
 reescrita por C. Consecuencia: las bóvedas cifradas no usan el índice SQLite
 persistente (contendría texto plano); la búsqueda recorre notas descifradas en
 memoria. La frase BIP39 queda pendiente.
+
+## D-016 · Junie (JetBrains) como revisor visual externo
+2026-12-09. El agente con visión del entorno es **Junie** de JetBrains
+(`/root/.local/bin/junie`, 26.12.1), no «Juni». Se invoca en modo no
+interactivo (`junie --task ... --output-format=json --json-output-file ...`)
+y puede leer imágenes del proyecto; se verificó experimentalmente con una
+imagen de dos colores. Sus informes se contrastan con comprobaciones
+objetivas: en una revisión afirmó que la imagen estaba en blanco cuando no lo
+estaba, y en otra señaló un recorte inexistente. Consecuencia: se usa como
+fuente de hallazgos, nunca como certificación única; el adaptador
+`FOLIO_VISUAL_REVIEW_CMD` permite cambiar de proveedor.
+
+## D-017 · Endurecimiento de la vista web
+2026-12-09. La vista web usa los ajustes por defecto de WebKitGTK con
+permisos denegados por señal, acceso a archivos locales desactivado, ventanas
+emergentes y descargas no soportadas ignoradas, y datos de sesión borrados al
+cerrar; el widget se destruye (no se oculta) para que el proceso web muera.
+Consecuencia: el contenido remoto no tiene autoridad ambiental, y cerrar una
+vista libera de verdad sus recursos.

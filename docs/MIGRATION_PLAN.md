@@ -9,7 +9,7 @@
 | 2. Paridad funcional | Notas, libros, índice, editor, bloques, exportación | Parcial: ver `FEATURE_PARITY.md` |
 | 3. Canvas | Zoom, pan, selección, arrastre, anclaje, guías, alineación, culling | Hecho |
 | 4. Avanzadas | Web incrustada, plugins C/Lua, preferencias, estado | Hecho; cifrado, WASM y firma pendientes |
-| 5. Experiencia | Revisión visual, coherencia, ergonomía | Parcial: revisión por agente con visión bloqueada (no hay `juni`) |
+| 5. Experiencia | Revisión visual, coherencia, ergonomía | Parcial: revisión por agente con visión bloqueada (no hay `junie`) |
 | 6. Optimización | Medición, profiling, build incremental, concurrencia | Parcial: medidas hechas; optimización de RSS pendiente |
 | 7. Adversarial | Sanitizadores, fuzz, regresiones, revisión independiente | Parcial: mutaciones, ASan/UBSan, Valgrind; kill -9 y fuzz formal pendientes |
 | 8. Consolidación | Validación, documentación, instalación, entrega | En curso |

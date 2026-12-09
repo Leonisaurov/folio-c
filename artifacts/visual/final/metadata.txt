@@ -1,7 +1,7 @@
 vault=/root/Develop/.tmp/folio-demo/vault
-display=:187
+display=:96
 window=4194309
-date=2026-12-09T02:32:02+00:00
+date=2026-12-09T02:56:52+00:00
 resolution=1440x900
 xwininfo: 
 xwininfo: xwininfo: Window id: 0x400005 "Folio"

@@ -51,6 +51,8 @@ void f_canvas_restore_view(FCanvas *canvas, double zoom, double offset_x,
                           double offset_y);
 void f_canvas_fit_flow(FCanvas *canvas);
 void f_canvas_fit_all(FCanvas *canvas);
+/* Defers the fit until the drawing area has its real allocation. */
+void f_canvas_schedule_fit_all(FCanvas *canvas);
 
 GPtrArray *f_canvas_selected_ids(FCanvas *canvas); /* char*, caller owns */
 void f_canvas_select(FCanvas *canvas, const char *block_id);

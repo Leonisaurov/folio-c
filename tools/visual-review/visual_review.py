@@ -3,7 +3,7 @@
 
 Registra capturas hechas por scripts/capture.sh, las deduplica por hash,
 compara versiones con ImageMagick y prepara lotes de revisión para un agente
-con visión (por ejemplo Juni) a través de un comando configurable.
+con visión (por ejemplo Junie) a través de un comando configurable.
 
 No inventa la interfaz del agente: si no está disponible, lo declara y deja las
 comprobaciones objetivas (hash, diferencia de píxeles, metadatos) hechas.
@@ -271,7 +271,7 @@ def main(argv=None):
 
     review = sub.add_parser("review", help="prepara o lanza la revisión del lote")
     review.add_argument("--scenario", required=True)
-    review.add_argument("--prompt", default="juni-review.md")
+    review.add_argument("--prompt", default="junie-review.md")
     review.set_defaults(func=command_review)
 
     status = sub.add_parser("status", help="resumen del manifiesto")

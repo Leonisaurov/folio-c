@@ -57,5 +57,15 @@ x11_dep = dependency('x11')
 webkit_dep = dependency('webkitgtk-6.0', required: get_option('web').enabled())
 
 subdir('src')
+
+install_data(
+  'assets/io.github.leonisauro.FolioC.desktop',
+  install_dir: get_option('datadir') / 'applications',
+)
+install_data(
+  'assets/io.github.leonisauro.FolioC.svg',
+  install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps',
+)
+install_man('docs/folio.1')
 subdir('tests')
 subdir('plugins')

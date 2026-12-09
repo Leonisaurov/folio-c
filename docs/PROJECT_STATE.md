@@ -27,9 +27,12 @@ proyecto Rust original queda intacto como referencia.
 - Documentación: auditoría, arquitectura, paridad, decisiones, rendimiento,
   pruebas, revisión visual/adversarial y changelog.
 
-## En curso
+## En curso (fase II)
 
-- Cifrado de bóveda compatible y endurecimiento de la vista web.
+- Reauditoría de paridad y cierre de carencias: BIP39, multimedia, editor de
+  tablas, portapapeles/DnD, papelera visible, WASM, firma/aislamiento de
+  plugins, accesibilidad del lienzo.
+- Revisión visual con Junie integrada y verificada.
 
 ## Siguiente paso concreto
 

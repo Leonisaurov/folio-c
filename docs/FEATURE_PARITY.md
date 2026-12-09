@@ -170,11 +170,12 @@ documentado).
 | Valgrind | No | Hecho | Disponible en el entorno de pruebas |
 | Fuzzing de parsers | `fuzz_import` | Pendiente | |
 | Pruebas unitarias | CI | Hecho | 5 suites, GLib `g_test` |
-| Pruebas de integración | CI | Hecho | Bóveda, plugins C/Lua |
-| Pruebas visuales automatizadas | CI | Parcial | Capturas Xvfb + metadatos; comparación perceptual pendiente |
-| Revisión visual por agente con visión (Juni) | No existía | Bloqueado | No hay binario `juni` en el entorno (ver `VISUAL_REVIEW.md`) |
-| Pruebas adversariales | `chaos.sh`, `security.sh` | Parcial | Coordenadas extremas, archivos corruptos, plugins rotos; pendiente kill -9 durante guardado |
-| Empaquetado (deb/pacman/flatpak) | PI | Pendiente | |
+| Pruebas de integración | CI | Hecho | Bóveda, cifrado compatible, plugins C/Lua |
+| Pruebas gráficas end-to-end | CI | Hecho | `tests/e2e/run.sh` sobre Xvfb: edición, autosave, preferencias, cierre ordenado |
+| Pruebas visuales automatizadas | CI | Parcial | Capturas Xvfb verificadas (no negras), metadatos, hash y revisión por Junie; comparación perceptual pendiente |
+| Revisión visual por agente con visión (Junie) | No existía | Bloqueado | No hay binario `junie` en el entorno (ver `VISUAL_REVIEW.md`) |
+| Pruebas adversariales | `chaos.sh`, `security.sh` | Parcial | Mutaciones JSON, entradas hostiles, plugins rotos, Lua infinito; pendiente kill -9 durante guardado |
+| Empaquetado (deb/pacman/flatpak) | PI | Parcial | Instalación verificada: binario, .desktop, icono y página man (`meson install --destdir`); falta paquete de distro |
 
 ## Funcionalidades del original no migradas todavía (resumen honesto)
 

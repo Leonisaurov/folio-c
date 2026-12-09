@@ -21,7 +21,7 @@ Comando:
 meson test -C build
 ```
 
-Resultado: **9/9 OK** (unitarias + integración + adversariales, incluida la compatibilidad cifrada).
+Resultado: **9/9 OK** (unitarias + integración + adversariales + e2e, incluida la compatibilidad cifrada y la prueba gráfica).
 
 ## Sanitizadores
 
@@ -72,6 +72,21 @@ array de celdas de tabla, tabla hash de assets) y un doble uso del `extra` del d
 4. La CLI C cifra y descifra en sitio la bóveda demo y `doctor` valida todas
    las notas mientras está desbloqueada.
 
+## Prueba gráfica end-to-end (`tests/e2e/run.sh`, en `meson test`)
+
+Sobre Xvfb privado, con una bóveda sembrada y verificando estado visible **y**
+archivos persistidos:
+
+```text
+PASS: la ventana principal aparece
+PASS: el título editado se guardó en el JSON (autosave)
+PASS: Ctrl+, abre Preferencias
+PASS: Escape cierra Preferencias
+PASS: la aplicación termina con Ctrl+Q
+PASS: el estado de sesión se persistió
+PASS: no quedan procesos huérfanos
+```
+
 ## Pruebas de interfaz
 
 - Arranque real en Xvfb con una bóveda demo: ventana visible 1280×820,
@@ -88,7 +103,7 @@ array de celdas de tabla, tabla hash de assets) y un doble uso del `extra` del d
 ## Pruebas visuales
 
 Capturas en `artifacts/visual/` registradas en `manifest.json` con hash y
-metadatos. No hay agente con visión disponible (`juni` no existe en el
+metadatos. No hay agente con visión disponible (`junie` no existe en el
 entorno), así que la revisión estética queda bloqueada y documentada; las
 comprobaciones objetivas (ventana visible, colores esperados, comparación de
 píxeles) sí se ejecutan. Ver `VISUAL_REVIEW.md`.

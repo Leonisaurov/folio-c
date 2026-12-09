@@ -3,4 +3,5 @@ if get_option('tests')
   subdir('integration')
   subdir('adversarial')
   subdir('performance')
+  subdir('e2e')
 endif

@@ -33,14 +33,19 @@ integración y adversariales) más ASan/UBSan.
 - Exportación Markdown/HTML/PDF y CLI (vault init, doctor, index, search,
   export).
 - Documentación, banco de mediciones y sistema de revisión visual.
+- Integración real con Junie (JetBrains) para revisión visual, con correcciones de UX aplicadas (contraste, estados vacíos, selección de libro, accesibilidad de la barra).
+- Prueba gráfica end-to-end en Xvfb: editar el título, comprobar el autosave en el JSON, abrir Preferencias, cerrar con Escape, salir con Ctrl+Q, verificar `state.json` y ausencia de procesos huérfanos.
+- Endurecimiento de la vista web: permisos denegados, ventanas y descargas no soportadas ignoradas, sin acceso a archivos locales, datos de sesión limpiados y vista destruida al cerrar.
+- Empaquetado instalable: `.desktop`, icono SVG, página man y reglas de instalación verificadas con `meson install --destdir`.
 - Cifrado de bóveda compatible: desbloqueo con contraseña, lectura/escritura
   transparente, cifrar/descifrar en sitio y CLI; probado con una bóveda real
   creada por el Rust original y verificada de vuelta por el Rust.
 
 ## Pendiente (priorizado)
 
-1. Frase de recuperación BIP39 y endurecimiento de la vista web.
-2. Pegado de imágenes desde el portapapeles.
+1. Frase de recuperación BIP39.
+2. Pegado de imágenes desde el portapapeles, editor de tablas y reproducción multimedia.
+3. Compatibilidad WASM, firma y aislamiento de plugins.
 3. Editor de tablas y barra de formato del editor.
 4. Reproducción de audio/vídeo (o apertura externa documentada).
 5. Arrastrar/mover/reordenar notas en la lista y «Mover a…».

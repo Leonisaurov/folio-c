@@ -47,22 +47,49 @@ done
 "$ROOT/build/src/folio" --vault "$VAULT" >"$OUT/app.log" 2>&1 &
 APP_PID=$!
 
-if ! xdotool search --sync --name "Folio" >/dev/null 2>&1; then
+WINDOW_ID="$(timeout 60 xdotool search --sync --onlyvisible --name '^Folio$' 2>/dev/null | head -1 || true)"
+if [[ -z "$WINDOW_ID" ]]; then
   echo "la ventana no apareció" >&2
   cat "$OUT/app.log" >&2
   exit 1
 fi
-sleep 2
+sleep 1
+if grep -q "abierta por otro proceso" "$OUT/app.log" 2>/dev/null; then
+  echo "la bóveda está bloqueada por otro proceso Folio" >&2
+  exit 1
+fi
 
 if [[ -n "$SCENARIO" && -f "$SCENARIO" ]]; then
   # shellcheck source=/dev/null
   source "$SCENARIO"
 fi
 
-import -window root "$OUT/screenshot.png" 2>/dev/null ||
-  xwd -root -silent | convert xwd:- "$OUT/screenshot.png"
+# A window can be mapped before its first frame is painted: retry until the
+# capture is not a uniform black surface.
+capture_once() {
+  if [[ -n "$WINDOW_ID" ]]; then
+    import -window "$WINDOW_ID" "$1" 2>/dev/null ||
+      xwd -id "$WINDOW_ID" -silent | convert xwd:- "$1"
+  else
+    import -window root "$1" 2>/dev/null ||
+      xwd -root -silent | convert xwd:- "$1"
+  fi
+}
+capture_once "$OUT/screenshot.png"
+for _ in $(seq 1 30); do
+  MEAN=$(magick "$OUT/screenshot.png" -format '%[fx:mean]' info: 2>/dev/null || echo 1)
+  if awk -v m="$MEAN" 'BEGIN { exit !(m > 0.01) }'; then
+    break
+  fi
+  sleep 0.5
+  capture_once "$OUT/screenshot.png"
+done
+MEAN=$(magick "$OUT/screenshot.png" -format '%[fx:mean]' info: 2>/dev/null || echo 0)
+if awk -v m="$MEAN" 'BEGIN { exit !(m <= 0.01) }'; then
+  echo "la captura sigue negra (media $MEAN)" >&2
+  exit 1
+fi
 
-WINDOW_ID="$(xdotool search --name "Folio" | tail -1)"
 {
   echo "vault=$VAULT"
   echo "display=$DISPLAY"

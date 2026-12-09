@@ -41,7 +41,7 @@ Ejecutado además con ASan/UBSan: 7/7 suites.
 
 ## Auditor adversarial independiente
 
-El encargo pedía usar un agente independiente con visión (Juni) para proponer
+El encargo pedía usar un agente independiente con visión (Junie) para proponer
 casos adversariales. En este entorno no hay tal agente disponible, así que no
 se simula: los casos anteriores los propuso y ejecutó el agente principal, y
 la lista de escenarios pendientes queda arriba para una revisión independiente

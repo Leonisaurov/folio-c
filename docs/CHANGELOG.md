@@ -1,5 +1,25 @@
 # Changelog
 
+## Fase II · 2026-12-09
+
+### Añadido
+- Integración real con Junie (JetBrains) y sistema de revisión visual con
+  manifiesto, deduplicación, comparación de píxeles y adaptador configurable.
+- Prueba gráfica end-to-end sobre Xvfb dentro de `meson test`.
+- Endurecimiento de la vista web y liberación real del motor al cerrar.
+- Empaquetado instalable: `.desktop`, icono SVG, página man e instalación
+  verificada.
+- Atajos Ctrl+Q (salir) y Escape para cerrar diálogos.
+
+### Corregido
+- Capturas negras por esperar a una ventana auxiliar de 1×1 y capturar la raíz;
+  ahora se captura la ventana y se verifica que la imagen tenga contenido.
+- Contraste de textos secundarios y subtítulos.
+- Estado vacío del editor y acciones deshabilitadas cuando no hay nota.
+- Indicador inequívoco del libro activo y fecha duplicada en la lista.
+- Recorte percibido en el encuadre inicial del lienzo: ajuste `fit` diferido a
+  la asignación real y verificación geométrica.
+
 ## 1.0.0-c1 · 2026-12-09 · primera entrega de la migración a C
 
 ### Añadido

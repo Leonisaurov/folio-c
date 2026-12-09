@@ -4,16 +4,73 @@
 
 1. `scripts/capture.sh <bóveda> <salida> [escenario.sh]` arranca un **Xvfb
    privado** (nunca el DISPLAY del usuario), ejecuta la app, automatiza la
-   interacción con `xdotool` y guarda `screenshot.png`, `app.log` y
-   `metadata.txt` (resolución, ventana, fecha, `xwininfo`).
+   interacción con `xdotool` y captura **la ventana** (no la raíz, para no
+   incluir escritorio negro). Rechaza capturas negras: reintenta hasta que la
+   imagen tenga contenido y falla si no lo consigue. Guarda `screenshot.png`,
+   `app.log` y `metadata.txt`.
 2. `tools/visual-review/visual_review.py record` copia la captura a
    `artifacts/visual/runs/<id>/`, calcula SHA-256, la deduplica contra el
    manifiesto y registra escenario, acciones, estado, resultado esperado,
    versión y resolución.
-3. `visual_review.py compare --a antes.png --b despues.png` usa ImageMagick
-   para obtener RMSE, píxeles distintos y una imagen de diferencia.
-4. `visual_review.py review --scenario X` construye el lote con las capturas
-   pendientes y lo envía a un agente con visión si está configurado.
+3. `visual_review.py compare --a antes.png --b despues.png` mide RMSE y
+   píxeles distintos con ImageMagick y guarda la imagen de diferencia.
+4. `visual_review.py review --scenario X` agrupa las capturas pendientes y las
+   envía a Junie (o al comando configurado en `FOLIO_VISUAL_REVIEW_CMD`).
+
+## Junie (JetBrains)
+
+Junie **sí está disponible** en este entorno:
+
+- Binario: `/root/.local/bin/junie` (fuera del `PATH` por defecto; se añade
+  con `export PATH="$HOME/.local/bin:$PATH"`).
+- Versión: **26.12.1 (4289.3)**, instalada por el propio entorno.
+- Credenciales: ya configuradas en `~/.junie` (no se leen ni se muestran).
+- Modelo usado en las pruebas: `junie-lite/gpt-6-luna` (coste reportado 0 en
+  esta cuenta).
+
+### Uso no interactivo verificado
+
+```sh
+junie --task "Analiza la captura artifacts/visual/workspace/screenshot.png ..." \
+  --max-steps=8 --output-format=json --json-output-file=salida.json \
+  --skip-update-check
+```
+
+El JSON devuelve `sessionId`, `taskName`, `result` (la respuesta en texto),
+`changes` y `llmUsage` (modelo, llamadas, tokens, coste). También existen
+`--input-format=json`, `--output-format=json-stream`, `--session-id`/`--resume`
+para continuar una revisión, `--allowed-tools` y `--system-prompt`.
+
+### Capacidad de imágenes: comprobada experimentalmente
+
+Se le pidió identificar una imagen con un rectángulo rojo a la izquierda y uno
+azul a la derecha: respondió correctamente «rojo y azul, en ese orden». Por
+tanto **puede analizar imágenes** abriéndolas con su herramienta de lectura.
+
+Salvedad medida: en otra prueba con un PNG que contenía el texto
+«VISION-42», afirmó que la imagen estaba en blanco. En una segunda revisión de
+la pantalla de bienvenida sí describió correctamente los textos y botones.
+Conclusión: es útil como revisor independiente, pero sus afirmaciones sobre
+detalles finos deben contrastarse con comprobaciones objetivas (histogramas,
+geometría, metadatos) y no se acepta un «no veo nada» como prueba de que la
+captura esté mal sin verificar la imagen.
+
+### Advertencia encontrada por Junie
+
+En la primera revisión detectó que una captura era completamente negra. La
+comprobación con ImageMagick lo confirmó (`mean=0`, un solo color): el script
+esperaba a una ventana auxiliar de 1×1 y capturaba antes del primer fotograma.
+Se corrigió el script; es un ejemplo real de por qué una revisión visual no
+sustituye a la verificación objetiva, y viceversa.
+
+### Límites
+
+- No se ha verificado que el binario pueda recibir imágenes por otra vía que
+  la lectura de archivos del proyecto.
+- El coste reportado es 0 en esta cuenta, pero no se asume que lo sea siempre:
+  las consultas se agrupan y se limitan con `--max-steps`.
+- Solo se envían bóvedas de prueba y contenido sintético; nunca notas
+  privadas ni credenciales.
 
 ## Estructura
 
@@ -23,43 +80,39 @@ artifacts/visual/
 ├── runs/<fecha>-<esc>/  # capturas inmutables
 ├── latest/<esc>.png     # última captura de cada escenario
 ├── reports/             # comparaciones, prompts y respuestas del agente
-└── baseline/            # referencias que se quieran conservar
+└── baseline/            # referencias conservadas
 ```
 
 Cada entrada del manifiesto asocia: fecha, versión del proyecto, escenario,
 resolución, estado de la app, acciones realizadas, resultado esperado, hash de
-la imagen, estado de revisión y, si existe, informe del agente.
+la imagen, estado de revisión e informe del agente.
 
-## Agente de revisión (Juni)
+## Adaptador configurable
 
-En este entorno **no existe** ningún binario `juni` ni CLI de agente con
-visión (`command -v juni` no devuelve nada). No se inventa su interfaz.
-
-La plantilla de revisión está lista en
-`tools/visual-review/prompts/juni-review.md` (y la adversarial en
-`juni-adversarial.md`). Cuando el agente esté disponible, se configura:
+`FOLIO_VISUAL_REVIEW_CMD` permite usar Junie u otro proveedor sin cambiar el
+sistema. Admite `{prompt}` (archivo con el prompt generado) y `{image}`
+(ruta de la primera captura del lote). Ejemplo con Junie:
 
 ```sh
-FOLIO_VISUAL_REVIEW_CMD='juni --prompt {prompt} --image {image}' \
-  tools/visual-review/visual_review.py review --scenario canvas
+FOLIO_VISUAL_REVIEW_CMD='junie --task "$(cat {prompt})" --max-steps=8 \
+  --output-format=json --json-output-file=/tmp/review.json --skip-update-check' \
+  tools/visual-review/visual_review.py review --scenario workspace
 ```
 
-El comando exacto deberá ajustarse a la CLI real cuando se conozca; el
-adaptador no asume nada más.
+## Revisiones realizadas (2026-12-09)
 
-## Comprobaciones objetivas realizadas
+Junie revisó la pantalla de bienvenida y la ventana de trabajo. Hallazgos
+objetivos y su estado:
 
-- La ventana existe y está `IsViewable` a 1280×820 (según `xwininfo`).
-- La captura no está en blanco: histograma con fondo de papel, acento
-  `#3584E4`, gris de texto y el rojo del trazo de dibujo.
-- Interacciones verificadas: edición de título (autosave comprobado en el
-  JSON), Ctrl+N, Ctrl+, (diálogo en el árbol X11), doble clic en web (procesos
-  WebKit vivos).
-- Capturas registradas con hash; las idénticas quedan marcadas como
-  duplicadas para no revisarlas dos veces.
+| Hallazgo | Gravedad | Estado |
+|---|---|---|
+| Subtítulo de bienvenida con contraste insuficiente | media | Corregido (se quita `dim-label`, se usa texto normal) |
+| Metadatos y textos secundarios demasiado pálidos | media | Corregido (clase `caption` sin `dim-label`) |
+| Estado vacío del editor no explica qué hacer y deja activas acciones sin nota | media | Corregido (pila editor/vacío + controles deshabilitados) |
+| Selección de libro no inequívoca | media | Corregido (clase `folio-active` persistente en la fila activa) |
+| Fecha repetida en dos formatos bajo el libro diario | baja | Corregido (subtítulo «Diario») |
+| Mensaje de lista vacía pegado al botón «Nueva nota» | baja | Corregido (fila de estado dentro de la lista) |
+| Barra de herramientas con iconos ambiguos sin etiqueta accesible | media | Corregido parcialmente (tooltips + etiquetas accesibles) |
 
-## Pendiente
-
-- Revisión estética por un agente con visión cuando exista.
-- Comparaciones antes/después con umbral perceptual para cada componente nuevo.
-- Capturas de estados vacíos, errores, zoom extremo y modo oscuro.
+Las capturas posteriores a las correcciones se registran de nuevo para
+verificar la evolución.
