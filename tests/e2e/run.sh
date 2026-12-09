@@ -142,6 +142,25 @@ else
   fail "no se guardó state.json"
 fi
 
+if [[ -n "${FOLIO_CANVAS_OPS_BIN:-}" ]]; then
+  if "$FOLIO_CANVAS_OPS_BIN" >"$WORK/canvas-ops.log" 2>&1; then
+    pass "operaciones del lienzo (selección, alineación, zoom, undo/redo, persistencia)"
+  else
+    fail "las operaciones del lienzo fallaron"
+    tail -20 "$WORK/canvas-ops.log" >&2
+  fi
+fi
+
+if [[ -n "${FOLIO_WEB_SOAK_BIN:-}" ]]; then
+  if "$FOLIO_WEB_SOAK_BIN" >"$WORK/web-soak.log" 2>&1; then
+    pass "WebKit libera recursos tras ciclos de apertura/cierre"
+    grep -E '^(base|ciclo|final)' "$WORK/web-soak.log" | sed 's/^/  /'
+  else
+    fail "la prueba de liberación de WebKit falló"
+    tail -20 "$WORK/web-soak.log" >&2
+  fi
+fi
+
 if pgrep -f "$BIN --vault" >/dev/null 2>&1; then
   fail "quedaron procesos Folio huérfanos"
 else

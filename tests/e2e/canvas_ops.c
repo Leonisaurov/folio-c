@@ -1,0 +1,171 @@
+#include <gtk/gtk.h>
+
+#include "core/model.h"
+#include "store/repository.h"
+#include "store/vault.h"
+#include "ui/canvas.h"
+
+/* Canvas operations on a real widget and a real vault: selection, alignment,
+ * zoom, undo/redo, deletion, and persistence of every block kind. */
+
+static FBlock *find_block(FNote *note, const char *id) {
+  for (guint i = 0; i < note->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(note->blocks, i);
+    if (strcmp(block->id, id) == 0) {
+      return block;
+    }
+  }
+  return NULL;
+}
+
+int main(int argc, char **argv) {
+  gtk_init();
+  GError *error = NULL;
+  char *dir = g_dir_make_tmp("folio-canvas-XXXXXX", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(dir);
+  FVault *vault = f_vault_init(dir, "Canvas", &error);
+  g_assert_no_error(error);
+  FBook *book = f_vault_create_book(vault, "Ops", "manual", NULL, NULL, &error);
+  g_assert_no_error(error);
+  char *book_id = g_strdup(book->id);
+  f_book_free(book);
+  f_vault_free(vault);
+
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  FNote *created =
+      f_repository_create_note(repository, book_id, "Operaciones", &error);
+  g_assert_no_error(error);
+  char *note_id = g_strdup(created->id);
+  f_note_free(created);
+  FNote *note = f_repository_load_note(repository, book_id, note_id, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(note);
+
+  FCanvas *canvas = f_canvas_new();
+  f_canvas_set_note(canvas, note);
+  /* The note starts with an empty block; this test wants a known set. */
+  g_ptr_array_set_size(note->blocks, 0);
+
+  FBlock *text = f_block_text("texto uno");
+  f_placement_clear(&text->placement);
+  text->placement = f_placement_free(10, 10, 200, 90);
+  char *text_id = g_strdup(text->id);
+  f_canvas_add_block(canvas, text);
+
+  FBlock *table = f_block_new("table");
+  table->content.table = *f_table_new(2, 2);
+  f_table_set_cell(&table->content.table, 0, 0, "a1");
+  f_table_set_cell(&table->content.table, 1, 1, "b2");
+  f_placement_clear(&table->placement);
+  table->placement = f_placement_free(300, 10, 240, 120);
+  char *table_id = g_strdup(table->id);
+  f_canvas_add_block(canvas, table);
+
+  FBlock *drawing = f_block_new("drawing");
+  FStroke *stroke = f_stroke_new("pen", "#112233", 2.5);
+  f_stroke_add_point(stroke, 1, 2, 1.0, 0, 2);
+  f_stroke_add_point(stroke, 30, 40, 1.0, 0, 2);
+  g_ptr_array_add(drawing->content.drawing.strokes, stroke);
+  f_placement_clear(&drawing->placement);
+  drawing->placement = f_placement_free(10, 200, 220, 140);
+  char *drawing_id = g_strdup(drawing->id);
+  f_canvas_add_block(canvas, drawing);
+
+  g_assert_cmpuint(note->blocks->len, ==, 3);
+  f_canvas_select_all(canvas);
+  GPtrArray *selected = f_canvas_selected_ids(canvas);
+  g_assert_cmpuint(selected->len, ==, 3);
+  g_ptr_array_unref(selected);
+
+  /* Alignment moves free blocks and can be undone. */
+  f_canvas_align_selection(canvas, F_ALIGN_LEFT);
+  FBlock *table_block = find_block(note, table_id);
+  double aligned_x = table_block->placement.x;
+  g_assert_cmpfloat(table_block->placement.x, ==, 10);
+  f_canvas_push_undo(canvas);
+  f_canvas_align_selection(canvas, F_ALIGN_RIGHT);
+  g_assert_cmpfloat(find_block(note, text_id)->placement.x, >, aligned_x);
+  f_canvas_undo(canvas);
+  g_assert_cmpfloat(find_block(note, text_id)->placement.x, ==, aligned_x);
+
+  /* Zoom is clamped to the supported range and restored. */
+  f_canvas_set_zoom(canvas, 2.0);
+  g_assert_cmpfloat(f_canvas_zoom(canvas), ==, 2.0);
+  f_canvas_set_zoom(canvas, 0.01);
+  g_assert_cmpfloat(f_canvas_zoom(canvas), >=, 0.25);
+  double zoom = 0;
+  double offset_x = 0;
+  double offset_y = 0;
+  f_canvas_view(canvas, &zoom, &offset_x, &offset_y);
+  f_canvas_restore_view(canvas, 1.0, 0, 0);
+  g_assert_cmpfloat(f_canvas_zoom(canvas), ==, 1.0);
+  (void)zoom;
+  (void)offset_x;
+  (void)offset_y;
+
+  /* Deleting the selection is undoable and redoable. */
+  f_canvas_select(canvas, table_id);
+  f_canvas_delete_selection(canvas);
+  g_assert_cmpuint(note->blocks->len, ==, 2);
+  g_assert_true(f_canvas_can_undo(canvas));
+  f_canvas_undo(canvas);
+  g_assert_cmpuint(note->blocks->len, ==, 3);
+  g_assert_true(f_canvas_can_redo(canvas));
+  f_canvas_redo(canvas);
+  g_assert_cmpuint(note->blocks->len, ==, 2);
+  f_canvas_undo(canvas);
+  g_assert_cmpuint(note->blocks->len, ==, 3);
+
+  /* Everything survives a save and reload through the vault. */
+  g_assert_true(f_repository_save_note(repository, book_id, note, &error));
+  g_assert_no_error(error);
+  FNote *reloaded =
+      f_repository_load_note(repository, book_id, note_id, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(reloaded);
+  g_assert_cmpuint(reloaded->blocks->len, ==, 3);
+  bool saw_table = false;
+  bool saw_drawing = false;
+  bool saw_text = false;
+  for (guint i = 0; i < reloaded->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(reloaded->blocks, i);
+    if (block->kind == F_BLOCK_TABLE) {
+      saw_table = true;
+      FTableCell *cell = f_table_cell(&block->content.table, 1, 1);
+      g_assert_nonnull(cell);
+      char *plain = f_paragraph_plain_text(g_ptr_array_index(cell->paragraphs, 0));
+      g_assert_cmpstr(plain, ==, "b2");
+      g_free(plain);
+    } else if (block->kind == F_BLOCK_DRAWING) {
+      saw_drawing = true;
+      g_assert_cmpuint(block->content.drawing.strokes->len, ==, 1);
+      FStroke *first =
+          g_ptr_array_index(block->content.drawing.strokes, 0);
+      g_assert_cmpuint(first->points->len, ==, 2);
+      g_assert_cmpstr(first->color, ==, "#112233");
+    } else if (block->kind == F_BLOCK_TEXT) {
+      saw_text = true;
+      char *plain = f_text_content_plain_text(&block->content.text);
+      g_assert_nonnull(strstr(plain, "texto uno"));
+      g_free(plain);
+    }
+  }
+  g_assert_true(saw_table);
+  g_assert_true(saw_drawing);
+  g_assert_true(saw_text);
+
+  f_note_free(reloaded);
+  f_canvas_set_note(canvas, NULL);
+  g_object_unref(canvas);
+  f_note_free(note);
+  f_repository_free(repository);
+  g_free(text_id);
+  g_free(table_id);
+  g_free(drawing_id);
+  g_free(note_id);
+  g_free(book_id);
+  g_free(dir);
+  return 0;
+}

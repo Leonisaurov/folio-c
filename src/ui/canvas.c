@@ -904,7 +904,51 @@ static bool is_selected(FCanvas *self, const char *id) {
   return g_hash_table_contains(self->selected, id);
 }
 
+static const char *block_kind_name(FBlockKind kind) {
+  switch (kind) {
+    case F_BLOCK_TEXT: return "bloque de texto";
+    case F_BLOCK_TABLE: return "tabla";
+    case F_BLOCK_IMAGE: return "imagen";
+    case F_BLOCK_FILE: return "archivo";
+    case F_BLOCK_AUDIO: return "audio";
+    case F_BLOCK_VIDEO: return "vídeo";
+    case F_BLOCK_WEB: return "tarjeta web";
+    case F_BLOCK_DRAWING: return "dibujo";
+    case F_BLOCK_PLUGIN: return "plugin";
+    case F_BLOCK_RAW: return "bloque";
+  }
+  return "elemento";
+}
+
+/* Screen readers get the selection through AT-SPI announcements; the canvas
+ * itself is a keyboard-navigable drawing area with a label and description. */
+static void announce_selection(FCanvas *self) {
+  guint count = g_hash_table_size(self->selected);
+  if (count == 0) {
+    return;
+  }
+  char *message = NULL;
+  if (count == 1) {
+    GHashTableIter iter;
+    gpointer key = NULL;
+    g_hash_table_iter_init(&iter, self->selected);
+    if (g_hash_table_iter_next(&iter, &key, NULL)) {
+      FBlock *block = lookup_block(self, key);
+      message = g_strdup_printf(
+          "%s seleccionado", block != NULL ? block_kind_name(block->kind)
+                                            : "elemento");
+    }
+  }
+  if (message == NULL) {
+    message = g_strdup_printf("%u elementos seleccionados", count);
+  }
+  gtk_accessible_announce(GTK_ACCESSIBLE(self->drawing), message,
+                          GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
+  g_free(message);
+}
+
 static void emit_selection(FCanvas *self) {
+  announce_selection(self);
   g_signal_emit(self, signals[SIGNAL_SELECTION_CHANGED], 0);
 }
 
@@ -1880,6 +1924,13 @@ static void f_canvas_init(FCanvas *self) {
   gtk_widget_set_hexpand(self->drawing, TRUE);
   gtk_widget_set_vexpand(self->drawing, TRUE);
   gtk_widget_set_focusable(self->drawing, TRUE);
+  gtk_accessible_update_property(
+      GTK_ACCESSIBLE(self->drawing), GTK_ACCESSIBLE_PROPERTY_LABEL,
+      "Lienzo de notas", -1);
+  gtk_accessible_update_property(
+      GTK_ACCESSIBLE(self->drawing), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
+      "Flechas: mover la selección; Ctrl+0: ajustar; doble clic: editar",
+      -1);
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(self->drawing), draw_canvas,
                                 self, NULL);
   self->overlay = gtk_overlay_new();

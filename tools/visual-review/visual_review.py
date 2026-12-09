@@ -24,6 +24,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -116,28 +117,52 @@ def command_record(args):
     return 0
 
 
-def run_compare(a, b, diff_path):
-    """Devuelve (rmse, pixeles_distintos) usando ImageMagick."""
+def metric(a, b, name, normalized=False):
+    """Distancia de ImageMagick para una métrica (0 = idénticas).
+
+    Algunas métricas imprimen "absoluto (normalizado)"; normalized=True
+    devuelve el valor entre paréntesis, que es comparable entre imágenes de
+    distinto tamaño."""
     result = subprocess.run(
-        ["magick", "compare", "-metric", "RMSE", a, b, "null:"],
+        ["magick", "compare", "-metric", name, a, b, "null:"],
         capture_output=True, text=True, check=False,
     )
     output = (result.stderr or result.stdout).strip()
+    if normalized:
+        match = re.search(r"\(([-0-9.eE]+)\)", output)
+        if match:
+            return float(match.group(1))
     try:
-        rmse = float(output.split()[0])
+        return float(output.split()[0])
     except (ValueError, IndexError):
-        rmse = None
-    result_ae = subprocess.run(
-        ["magick", "compare", "-metric", "AE", a, b, "null:"],
-        capture_output=True, text=True, check=False,
-    )
-    try:
-        changed = int(float((result_ae.stderr or result_ae.stdout).split()[0]))
-    except (ValueError, IndexError):
-        changed = None
+        return None
+
+
+def run_compare(a, b, diff_path):
+    """Devuelve las métricas objetivas y perceptuales de dos capturas."""
+    result = {
+        "rmse": metric(a, b, "RMSE"),
+        "changed_pixels": metric(a, b, "AE"),
+        "ssim_distance": metric(a, b, "SSIM", normalized=True),
+        "phash_distance": metric(a, b, "PHASH"),
+        "dssim_distance": metric(a, b, "DSSIM", normalized=True),
+    }
+    if result["changed_pixels"] is not None:
+        result["changed_pixels"] = int(result["changed_pixels"])
+    # Perceptual verdict: identical pixels mean identical; otherwise both
+    # perceptual distances must be small (they are distances, 0 = equal).
+    ssim = result["ssim_distance"]
+    phash = result["phash_distance"]
+    if result["rmse"] == 0:
+        result["perceptually_equal"] = True
+    elif ssim is not None and phash is not None:
+        result["perceptually_equal"] = ssim < 0.01 and phash < 64.0
+    else:
+        result["perceptually_equal"] = None
     if diff_path:
-        subprocess.run(["magick", "compare", a, b, diff_path], check=False)
-    return rmse, changed
+        subprocess.run(["magick", "compare", a, b, diff_path], check=False,
+                       capture_output=True)
+    return result
 
 
 def command_compare(args):
@@ -147,15 +172,14 @@ def command_compare(args):
     reports = os.path.join(VISUAL, "reports")
     os.makedirs(reports, exist_ok=True)
     diff_path = os.path.join(reports, f"diff-{args.scenario}.png")
-    rmse, changed = run_compare(args.a, args.b, diff_path)
+    metrics = run_compare(args.a, args.b, diff_path)
     report = {
         "scenario": args.scenario,
         "a": args.a,
         "b": args.b,
         "a_sha256": sha256_file(args.a),
         "b_sha256": sha256_file(args.b),
-        "rmse": rmse,
-        "changed_pixels": changed,
+        **metrics,
         "diff_image": os.path.relpath(diff_path, ROOT),
         "date": now_iso(),
     }
