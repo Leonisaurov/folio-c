@@ -114,3 +114,22 @@ píxeles) sí se ejecutan. Ver `VISUAL_REVIEW.md`.
 - kill -9 durante guardado y recuperación.
 - Soak de varias horas.
 - Pruebas con 10 000 notas y notas de 50 MB.
+
+## Fase II (2026-12-09)
+
+`meson test -C build`: **13/13 OK**.
+
+| Suite | Qué cubre |
+|---|---|
+| `test_bip39` | Vectores oficiales BIP39, tamaños 16–32, normalización y errores |
+| `test_crypto` | Fixture Rust, contraseña incorrecta, ida y vuelta, recup. desde fixture Rust, creación con frase |
+| `test_wasm` | Render/evento WASM, módulo inválido, límite de gas (bucle infinito), pipeline de registro con permisos |
+| `test_plugin_signature` | Firma válida, no firmada, manipulada, modo estricto y permisos efectivos |
+| `test_store` | Bóveda, notas, búsqueda, papelera (listar/restaurar/purgar) y purga sin seguir symlinks |
+| `test_adversarial` | Mutaciones JSON, entradas hostiles, Markdown, fallo atómico, assets, kill -9 durante guardado |
+| `e2e_ui` | Ventana real, autosave, preferencias, Escape, Ctrl+Q, estado, operaciones de lienzo, soak de WebKit, sin huérfanos |
+| `soak_store` | 300 ciclos de bóveda/nota/asset con control de RSS |
+
+Dirección C→Rust comprobada además a mano con el oráculo: una bóveda cifrada
+creada por C se abrió con `Store::open_with_recovery` del Rust original y se
+listó su nota.

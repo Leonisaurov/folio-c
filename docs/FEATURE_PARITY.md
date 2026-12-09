@@ -1,5 +1,8 @@
 # Paridad funcional: Folio Rust → Folio C
 
+> **Nota:** las filas de estado anteriores a la fase II pueden estar
+> desactualizadas; manda la sección «Actualización fase II» del final.
+
 Inventario de referencia de la migración. **Auditado sobre el código real**
 (`/root/Develop/Rust/Notas`, 22 101 líneas Rust en 11 crates) el 2026-12-08.
 
@@ -185,3 +188,28 @@ journal y backups, reordenar/mover notas con arrastre, papelera visible,
 firma/permisos/WASM de plugins, barra de formato y previsualización del editor,
 accesibilidad del lienzo y empaquetado. El detalle vive en
 `IMPLEMENTATION_STATUS.md` y `KNOWN_ISSUES.md`.
+
+## Actualización fase II (2026-12-09)
+
+Esta sección sustituye el estado de las filas anteriores que entren en
+conflicto. Todo lo listado como hecho tiene prueba ejecutada.
+
+| Funcionalidad | Original Rust | Estado C | Evidencia |
+|---|---|---|---|
+| Frase de recuperación BIP39 (24 palabras) | Sí | Hecho | `tests/unit/test_bip39` (vectores oficiales) + cruce C→Rust y Rust→C con `tools/rust-oracle`; UI, CLI `vault recovery` |
+| Recuperación de bóveda con la frase | Sí | Hecho | Diálogo de desbloqueo + `FOLIO_RECOVERY`; fixture Rust `tests/fixtures/recovery-vault` |
+| Papelera: listar, restaurar, purgar | Sí | Hecho | Diálogo «Papelera…», `f_repository_trash_*`, prueba de integración con purga y symlink |
+| Editor de tablas | Sí | Hecho (texto por celda) | `src/ui/table_editor.c`; celdas no tocadas intactas |
+| Pegado de imágenes | Sí | Hecho | Ctrl+V en el lienzo (textura o archivos) |
+| Arrastrar y soltar imágenes | Sí | Hecho | Drop de archivos y de texturas en el lienzo |
+| Arrastrar y soltar notas / reordenar | Sí | Hecho | Filas arrastrables; reordenar y mover entre libros |
+| Reproducción multimedia | Sí | Hecho | Reproductor interno GtkMediaFile (audio/vídeo) |
+| Plugins WASM | Sí (wasmi) | Hecho | wasm3 + ABI original; `tests/unit/test_wasm` (render, evento, gas, registro) |
+| Firma de plugins | Sí | Hecho | Ed25519; `tests/unit/test_plugin_signature` |
+| Permisos efectivos de plugins | Sí | Hecho | Solo con firma válida; modo estricto opcional |
+| Aislamiento de plugins | WASM sandbox | Parcial | WASM: sin WASI, memoria/gas limitados; nativos C: en proceso (D-006) |
+| Accesibilidad AT-SPI del lienzo | Parcial | Parcial | Nodo accesible con etiqueta, descripción y anuncios de selección; sin árbol por bloque |
+| Comparación perceptual de capturas | No existía | Hecho | SSIM/PHASH/DSSIM en `tools/visual-review/visual_review.py` |
+| Benchmarks de 100–10 000 elementos | No existía | Hecho | `tests/performance/layout_bench` |
+| Pruebas de larga duración | No existía | Hecho | `tests/longrun/test_soak` (300 ciclos) + soak de WebKit |
+| kill -9 durante el guardado | No existía | Hecho | `tests/adversarial/test_adversarial` |

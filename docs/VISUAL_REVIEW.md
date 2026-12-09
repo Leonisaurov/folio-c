@@ -116,3 +116,33 @@ objetivos y su estado:
 
 Las capturas posteriores a las correcciones se registran de nuevo para
 verificar la evolución.
+
+## Fase II (2026-12-09): Junie real
+
+Junie 26.12.1 (JetBrains) revisó capturas reales. Hallazgos corregidos:
+contraste de subtítulos y metadatos, estado vacío del editor, selección de
+libro y de nota, fecha duplicada, mensaje de lista vacía y etiquetas
+accesibles de la barra. Además se corrigieron el contraste del texto de código
+y del placeholder de búsqueda, y la nota abierta ahora queda seleccionada en la
+lista al arrancar (verificado por muestreo de píxeles: fondo azul claro
+`rgb(195,217,245)` en la fila activa frente a `rgb(250,250,251)` del resto).
+
+Falsos positivos comprobados con geometría del layout, no «arreglados» a
+ciegas:
+
+- «Recorte inferior del lienzo»: con `FOLIO_DEBUG_CANVAS=1` el último bloque
+  termina en la pantalla y=609 sobre un viewport de 657 px; queda un margen de
+  48 px. La captura no muestra recorte.
+- «Título concatenado con metadatos»: el JSON de la bóveda de demostración
+  contiene literalmente `"title": "Nota de bienvenidaEditadoPorXdotool"`; es
+  dato de una prueba anterior, no un defecto de la UI.
+
+Junie sigue siendo una fuente de hallazgos, no una certificación: en la misma
+sesión afirmó que una imagen con texto estaba en blanco.
+
+## Comparación perceptual
+
+`visual_review.py compare` calcula RMSE, píxeles cambiados, SSIM, PHASH y
+DSSIM. Ejemplo real antes/después del ajuste de selección: 1513 píxeles
+cambiados, SSIM 0.0038, PHASH 0.094 → «perceptualmente igual» pero con cambios
+localizados; la captura posterior (workspace12) confirma el fondo de selección.

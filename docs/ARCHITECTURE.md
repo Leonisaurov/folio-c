@@ -172,3 +172,23 @@ doble clic en bloque de texto
 muestra el mensaje en la barra de estado o en un diálogo, nunca aborta por un
 archivo corrupto o un plugin defectuoso. Las funciones de dominio devuelven
 `bool`/NULL con un `GError` opcional.
+
+## 9. Fase II: nuevos subsistemas
+
+- **`src/store/bip39.c`**: mnemónica inglesa de 2048 palabras; entropía ↔ 24
+  palabras con checksum SHA-256. `crypto.c` la usa para crear y recuperar
+  claves de bóveda (compatible con `bip39` de Rust).
+- **`src/plugins/wasm_host.c`**: host WASM sobre wasm3 vendorizado en
+  `third_party/wasm3`. Runtime nuevo por llamada, memoria y gas limitados,
+  imports de permisos, lectura/escritura de la memoria lineal del invitado y
+  renderizador de los nodos `UiNode` a Cairo.
+- **`src/ui/table_editor.c`**: editor modal de tablas; escribe sobre la
+  estructura existente para conservar celdas no editadas.
+- **Papelera (`repository.c`)**: `f_repository_trash_list/restore/purge`, con
+  metadatos compatibles con Rust y borrado que no sigue symlinks.
+- **Firma de plugins (`plugin.c`)**: verificación Ed25519 (libsodium) de un
+  mensaje canónico; los bytes verificados se cargan una vez (memfd para `.so`
+  y `luaL_loadbuffer`/WASM en memoria).
+- **Pruebas**: `tests/e2e/canvas_ops.c`, `tests/e2e/web_soak.c`,
+  `tests/longrun/test_soak.c`, `tests/unit/test_{bip39,wasm,plugin_signature}.c`
+  y la comparación perceptual en `tools/visual-review/visual_review.py`.

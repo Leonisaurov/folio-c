@@ -41,25 +41,58 @@ integración y adversariales) más ASan/UBSan.
   transparente, cifrar/descifrar en sitio y CLI; probado con una bóveda real
   creada por el Rust original y verificada de vuelta por el Rust.
 
+## Fase II completada en esta sesión
+
+- **BIP39**: frase de 24 palabras al cifrar (`vault init --encrypt`,
+  `vault encrypt`), recuperación en el diálogo de desbloqueo y
+  `folio vault recovery`. Verificado en ambos sentidos con el Rust original.
+- **Papelera visible**: listar, restaurar y purgar desde la UI y la API;
+  metadatos compatibles con Rust (cifrados si la bóveda lo está); purga que no
+  sigue symlinks; contención de rutas.
+- **Editor de tablas**: rejilla de celdas, añadir/eliminar filas y columnas,
+  encabezado; las celdas no tocadas conservan sus párrafos y campos.
+- **Portapapeles y DnD**: Ctrl+V pega imágenes del portapapeles (textura o
+  lista de archivos), se aceptan texturas soltadas y los archivos soltados se
+  importan directamente (antes se reabría un diálogo). Notas arrastrables
+  para reordenar y mover entre libros.
+- **Multimedia**: reproductor interno de audio y vídeo con GtkMediaFile.
+- **WASM**: wasm3 vendorizado (MIT), ABI original (`folio_api_version`,
+  `folio_alloc`, `folio_handle`, `folio_result_ptr/len`, `memory` e imports de
+  permisos), runtime nuevo por llamada con 64 MB de memoria y 20 M de gas,
+  render de la UI declarativa.
+- **Firma y permisos**: Ed25519 sobre un mensaje canónico que ata los bytes de
+  entrada a id/versión/permisos; claves de confianza en la configuración;
+  modo estricto; los permisos declarados solo se conceden con firma válida.
+- **Accesibilidad del lienzo**: etiqueta y descripción accesibles, anuncios
+  AT-SPI de la selección y navegación por teclado existente.
+- **Comparación perceptual**: SSIM, PHASH y DSSIM en `visual_review.py`.
+- **Rendimiento**: benchmark de 100/1000/5000/10000 bloques con pan, zoom,
+  hit-test y RSS; soak de 300 ciclos de bóveda; soak de WebKit con el árbol de
+  procesos.
+- **Adversariales**: kill -9 durante guardado; auditoría adversarial de
+  Junie con 8 hallazgos, todos corregidos (purga con symlinks, contención de
+  rutas, `memory.grow` en WASM, TOCTOU de firma, días de purga, recuperación
+  sin `recovery_hash`, celdas de tabla intactas, árbol de procesos del soak).
+- **Pruebas gráficas**: operaciones reales sobre el lienzo (selección,
+  alineación, zoom, undo/redo, borrado, persistencia de texto/tabla/dibujo) y
+  ciclos de WebKit dentro de `meson test`.
+
 ## Pendiente (priorizado)
 
-1. Frase de recuperación BIP39.
-2. Pegado de imágenes desde el portapapeles, editor de tablas y reproducción multimedia.
-3. Compatibilidad WASM, firma y aislamiento de plugins.
-3. Editor de tablas y barra de formato del editor.
-4. Reproducción de audio/vídeo (o apertura externa documentada).
-5. Arrastrar/mover/reordenar notas en la lista y «Mover a…».
-6. Papelera visible y restauración.
-7. Firma y permisos de plugins; aislamiento por proceso.
-8. Watcher de cambios externos, journal de operaciones, backups por política.
-9. Accesibilidad AT-SPI del lienzo.
-10. Empaquetado e instalación reproducible.
-11. Fuzz formal de parsers y kill -9 durante guardado.
+1. Aislamiento por proceso de los plugins nativos C (hoy corren en proceso,
+   D-006); WASM es la vía aislada.
+- Watcher de cambios externos, journal de operaciones y backups por política.
+- Mapeo completo e interactivo de todos los nodos `UiNode` de WASM (hoy se
+  dibujan; los eventos solo llegan por activación).
+- AT-SPI por bloque del lienzo (hoy es un nodo accesible con anuncios).
+- Paquete de distro (deb/pacman/flatpak); la instalación Meson ya está
+  verificada.
+- Fuzz formal con libFuzzer y carreras de concurrencia dirigidas.
 
 ## Siguiente paso
 
-Pegado de imágenes desde el portapapeles (o la frase de recuperación BIP39);
-añadir la prueba correspondiente y actualizar `FEATURE_PARITY.md`.
+Revisar la lista anterior con el usuario: el aislamiento por proceso de
+plugins nativos es el único bloque grande que queda de la fase II.
 
 ## Reanudar
 

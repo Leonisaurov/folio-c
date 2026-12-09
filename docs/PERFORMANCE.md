@@ -81,3 +81,51 @@ El coste dominante está en GTK/Mesa, no en el código de Folio.
 - Reducir el RSS de WebKit (carga diferida/`dlopen`/proceso auxiliar).
 - Perfilar la primera pintura con `perf` cuando haya más de un núcleo.
 - Medir tiempo de guardado con notas de 50 MB y 5000 bloques.
+
+## Benchmarks del lienzo (fase II)
+
+`tests/performance/layout_bench` mide composición + culling + hit-test con
+pan y zoom variables, y el RSS del proceso. Una iteración = componer la nota,
+recorrer los bloques visibles y hacer hit-test de cada uno.
+
+```text
+bloques=100    iteraciones=50  media=   0.129 ms  rss=3480 KB   hits=2779
+bloques=1000   iteraciones=50  media=   1.306 ms  rss=7836 KB   hits=3272
+bloques=5000   iteraciones=50  media=   3.970 ms  rss=26620 KB  hits=3272
+bloques=10000  iteraciones=50  media=   9.256 ms  rss=50116 KB  hits=3272
+```
+
+El coste crece de forma aproximadamente lineal con el número de bloques
+(el índice espacial mantiene el culling barato; el hit-test solo toca los
+visibles).
+
+## Soak de bóveda
+
+`tests/longrun/test_soak`: 300 ciclos de abrir bóveda (bloqueo), cargar nota,
+añadir un bloque, guardar, importar un asset y cerrar.
+
+```text
+ciclos=300 rss_inicial=6340 KB rss_final=9708 KB crecimiento=3368 KB media=44.11 ms
+```
+
+Sin crecimiento sostenido; el asset se deduplica (un solo archivo).
+
+## Soak de WebKit
+
+`tests/e2e/web_soak`: abre y cierra una tarjeta web 5 veces midiendo el árbol
+de procesos (hijos, nietos…) y su RSS.
+
+```text
+base: procesos=0 rss_arbol=192928 KB
+ciclo 1: abierto procesos=2 rss=323560 KB | cerrado procesos=1 rss=267392 KB
+ciclo 2: abierto procesos=2 rss=323036 KB | cerrado procesos=1 rss=270452 KB
+ciclo 3: abierto procesos=2 rss=324892 KB | cerrado procesos=1 rss=226396 KB
+ciclo 4: abierto procesos=2 rss=225996 KB | cerrado procesos=1 rss=153056 KB
+ciclo 5: abierto procesos=2 rss=205872 KB | cerrado procesos=1 rss=148492 KB
+final: procesos=1 rss_arbol=148492 KB (límite +128 MB)
+```
+
+Al cerrar, el proceso web termina (tarda varios segundos) y el RSS baja por
+debajo del inicial; el proceso de red de WebKit permanece durante la sesión.
+Con 1,5 s de espera el proceso web seguía vivo: la verificación exige esperar
+a que el sistema operativo lo recoja, no solo destruir el widget.

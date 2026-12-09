@@ -40,3 +40,30 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
   remoto no confiable hasta endurecerlo.
 - `scripts/capture.sh` necesita `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`
   solo dentro de este contenedor (bubblewrap no puede crear namespaces).
+
+## Fase II (2026-12-09)
+
+- **Aislamiento de plugins nativos C**: comparten el proceso y tienen toda la
+  autoridad del proceso (D-006). Mitigación actual: firma Ed25519, permisos
+  solo con firma válida y `FOLIO_REQUIRE_SIGNED_PLUGINS`. Los plugins WASM sí
+  están limitados (sin WASI, 64 MB, 20 M de gas, imports de permisos). El
+  aislamiento por proceso de los nativos no está implementado.
+- **Interacción de la UI WASM**: el host dibuja todos los nodos declarativos
+  (columna, fila, etiqueta, encabezado, botón, checkbox, slider, progreso,
+  separador, espaciador, tabla, gráfico y diagrama), pero los eventos solo
+  llegan por activación del bloque; botones/checkbox/slider no son
+  interactivos individualmente.
+- **AT-SPI del lienzo**: es un único nodo accesible (etiqueta, descripción y
+  anuncios de selección). Los bloques no son objetos accesibles individuales.
+- **Normalización BIP39**: se normalizan mayúsculas y todo el espacio en
+  blanco Unicode; no se aplica NFKD completo (la lista inglesa es ASCII, así
+  que solo afecta a separadores).
+- **Editor de tablas**: edita texto plano por celda; los spans enriquecidos de
+  una celda editada se simplifican a párrafos. Las celdas no editadas se
+  conservan íntegras.
+- **Multimedia**: la reproducción depende de los plugins GStreamer del
+  sistema; sin códecs, GtkMediaFile muestra su error.
+- **Empaquetado**: la instalación Meson (binario, .desktop, icono, man) está
+  verificada; no hay paquete de distro.
+- **DnD de notas**: funciona dentro de la app (payload de texto); no hay
+  negociación de contenido con otras aplicaciones.

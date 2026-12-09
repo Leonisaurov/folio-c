@@ -1,6 +1,7 @@
 # Estado del proyecto (continuidad)
 
-> Última actualización: 2026-12-09
+> Última actualización: 2026-12-09 (fase II: WASM, firmas, BIP39, papelera,
+> tablas, DnD, multimedia, accesibilidad, rendimiento y pruebas)
 
 ## En una línea
 
@@ -29,16 +30,20 @@ proyecto Rust original queda intacto como referencia.
 
 ## En curso (fase II)
 
-- Reauditoría de paridad y cierre de carencias: BIP39, multimedia, editor de
-  tablas, portapapeles/DnD, papelera visible, WASM, firma/aislamiento de
-  plugins, accesibilidad del lienzo.
-- Revisión visual con Junie integrada y verificada.
+- Cerradas en esta sesión: BIP39, papelera visible, editor de tablas, pegado
+  de imágenes, DnD de imágenes y notas, multimedia, WASM original, firma y
+  permisos de plugins, accesibilidad básica del lienzo, comparación
+  perceptual, benchmarks hasta 10 000 bloques, soak de bóveda y de WebKit y
+  pruebas adversariales (kill -9, auditoría de Junie con 8 hallazgos
+  corregidos).
+- Pendiente grande: aislamiento por proceso de los plugins nativos C (WASM
+  ya está aislado y limitado). Ver `IMPLEMENTATION_STATUS.md`.
 
 ## Siguiente paso concreto
 
-`IMPLEMENTATION_STATUS.md` § «Siguiente paso»: implementar el cifrado de
-bóveda (Argon2id + XChaCha20-Poly1305) con prueba de compatibilidad, o el
-pegado de imágenes si se prioriza antes.
+`IMPLEMENTATION_STATUS.md` § «Siguiente paso»: decidir con el usuario si se
+aborda el aislamiento por proceso de plugins nativos o los pendientes menores
+(watcher, backups por política, AT-SPI por bloque, paquete de distro).
 
 ## Cómo reanudar
 

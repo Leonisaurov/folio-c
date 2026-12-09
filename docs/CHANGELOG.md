@@ -1,5 +1,36 @@
 # Changelog
 
+## Fase II (continuación) · 2026-12-09
+
+### Añadido
+- Frase de recuperación BIP39 al cifrar, recuperación en la UI y CLI
+  `folio vault recovery`.
+- Papelera visible: listar, restaurar y purgar, con metadatos compatibles con
+  Rust y purga segura frente a symlinks.
+- Editor de tablas interactivo (rejilla, filas/columnas, encabezado).
+- Pegado de imágenes desde el portapapeles (Ctrl+V), drop de texturas y
+  archivos, y arrastrar/soltar notas para reordenar o moverlas entre libros.
+- Reproductor interno de audio y vídeo.
+- Plugins WASM con wasm3: ABI original, límites de memoria y gas, permisos del
+  manifiesto y render de la UI declarativa.
+- Firma Ed25519 de plugins, clave de confianza configurable, modo estricto y
+  permisos efectivos solo con firma válida.
+- Accesibilidad del lienzo: etiqueta, descripción y anuncios AT-SPI.
+- Comparación perceptual (SSIM/PHASH/DSSIM) en el sistema de revisión visual.
+- Benchmarks de 100 a 10 000 bloques, soak de 300 ciclos y soak de WebKit con
+  medición del árbol de procesos.
+- Prueba adversarial de kill -9 durante el guardado.
+
+### Corregido
+- La nota abierta ahora queda seleccionada en la lista (antes no se marcaba al
+  arrancar).
+- Los archivos soltados se importan directamente (antes reabrían un diálogo).
+- Contraste del texto de código y del placeholder de búsqueda.
+- Fecha de las notas en formato local corto y modo «flujo/libre» en la barra.
+- Hallazgos adversarios de Junie: purga con symlinks, contención de rutas,
+  `memory.grow` en WASM, TOCTOU de firma, días de purga, recuperación sin
+  `recovery_hash` y celdas de tabla intactas.
+
 ## Fase II · 2026-12-09
 
 ### Añadido

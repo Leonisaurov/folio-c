@@ -119,3 +119,22 @@ emergentes y descargas no soportadas ignoradas, y datos de sesión borrados al
 cerrar; el widget se destruye (no se oculta) para que el proceso web muera.
 Consecuencia: el contenido remoto no tiene autoridad ambiental, y cerrar una
 vista libera de verdad sus recursos.
+
+## D-018 · WASM con wasm3 en lugar de un runtime Rust
+2026-12-09. Los plugins WASM originales usan un ABI JSON mínimo sobre
+WebAssembly core (sin WASI). Se vendoriza **wasm3** (MIT) porque es un
+intérprete C pequeño, portátil y con límites de memoria y de gas por runtime.
+Cada llamada crea un runtime nuevo, limita la memoria a 64 MB y el gas a
+20 M, y solo expone los imports de permisos del ABI. Consecuencia: se ejecutan
+plugins WASM del formato original sin introducir Rust ni un servicio externo.
+
+## D-019 · Política de firma y permisos de plugins
+2026-12-09. La firma es Ed25519 sobre un mensaje canónico que incluye id,
+versión, entrada, permisos y el hash BLAKE3 de los bytes de entrada; las claves
+públicas de confianza viven en la configuración del usuario
+(`trusted_keys.toml`). Los permisos declarados solo se conceden si la firma es
+válida, y `FOLIO_REQUIRE_SIGNED_PLUGINS=1` rechaza los no firmados. Los bytes
+verificados se cargan una sola vez (memfd para los `.so`) para evitar el
+TOCTOU. Consecuencia: un plugin sin firma se ejecuta sin permisos; los plugins
+nativos C siguen compartiendo el proceso (D-006) y las firmas no sustituyen al
+aislamiento.

@@ -113,8 +113,61 @@ scripts/install-example-plugins.sh <bóveda>
 Luego se insertan desde el botón de plugins de la barra de herramientas.
 Doble clic en un bloque de plugin envía el evento `activate`.
 
+## Plugins WASM
+
+`entry = "plugin.wasm"` (o `language = "wasm"`). Se ejecuta el ABI original
+sobre wasm3, sin WASI: `folio_api_version`, `folio_alloc`, `folio_handle`,
+`folio_result_ptr`, `folio_result_len` y `memory` exportada; los imports
+`env.folio_http_allowed`, `env.folio_read_note_allowed` y
+`env.folio_storage_allowed` devuelven 1 solo con el permiso correspondiente.
+Cada llamada usa un runtime nuevo con 64 MB de memoria y 20 M de gas como
+máximo. La respuesta `{"state":..., "ui":...}` se dibuja con el renderizador
+declarativo del host.
+
+## Firma y permisos
+
+```toml
+[permissions]
+network = false
+read_notes = false
+storage = false
+
+[signature]
+key_id = "mi-clave"
+ed25519 = "base64..."
+```
+
+La firma (Ed25519) cubre el mensaje canónico:
+
+```text
+folio-plugin-v1
+<id>
+<version>
+<entry>
+<network><read_notes><storage>   (1/0 cada uno)
+<blake3-hex de los bytes de entry>
+```
+
+Las claves públicas se declaran en
+`$XDG_CONFIG_HOME/folio/trusted_keys.toml`:
+
+```toml
+[keys]
+mi-clave = "base64..."
+```
+
+Sin firma válida no se conceden permisos; con
+`FOLIO_REQUIRE_SIGNED_PLUGINS=1` el plugin ni se carga. Los bytes verificados
+se cargan una sola vez (memfd para `.so`) para evitar sustituirlos entre la
+verificación y la ejecución. `FOLIO_TRUSTED_KEYS` permite usar otro archivo de
+claves (pruebas).
+
 ## Limitaciones actuales
 
-- Los plugins C son de confianza: corren en el proceso (D-006).
-- No se verifica firma ni se aplican permisos.
-- Los plugins WASM del Folio original no se ejecutan (D-004).
+- Los plugins nativos C comparten el proceso (D-006): la firma y el modo
+  estricto limitan quién los instala, pero no los aíslan. WASM es la vía
+  aislada.
+- El renderizador WASM dibuja los nodos declarativos; la interacción se limita
+  a la activación del bloque.
+- La purga de la papelera y los límites de WASM están probados; el aislamiento
+  con seccomp de plugins nativos no está implementado.
