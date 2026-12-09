@@ -5,6 +5,7 @@ test_names = [
   'test_import',
   'test_bip39',
   'test_wasm',
+  'test_plugin_signature',
   'test_crypto',
 ]
 

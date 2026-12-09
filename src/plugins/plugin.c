@@ -5,8 +5,11 @@
 
 #include <pango/pangocairo.h>
 
+#include "core/blake3.h"
 #include "core/toml.h"
 #include "plugins/wasm_host.h"
+
+#include <sodium.h>
 
 #ifdef FOLIO_HAVE_LUA
 #include <lauxlib.h>
@@ -101,6 +104,61 @@ static bool safe_entry_path(const char *entry) {
     }
   }
   g_strfreev(parts);
+  return ok;
+}
+
+/* Signature: Ed25519 over a canonical message that binds the entry file to
+ * the manifest fields that grant permissions. Trusted public keys live in
+ * $XDG_CONFIG_HOME/folio/trusted_keys.toml ([keys] id = "base64"), or in the
+ * file named by FOLIO_TRUSTED_KEYS. */
+static bool verify_plugin_signature(FLoadedPlugin *plugin, FToml *manifest) {
+  if (sodium_init() < 0) {
+    return false;
+  }
+  const char *signature =
+      section_value(manifest, "signature", "ed25519", NULL);
+  if (signature == NULL) {
+    return false;
+  }
+  const char *key_id = section_value(manifest, "signature", "key_id", "");
+  const char *override = g_getenv("FOLIO_TRUSTED_KEYS");
+  char *default_path =
+      g_build_filename(g_get_user_config_dir(), "folio", "trusted_keys.toml",
+                       NULL);
+  const char *keys_path = override != NULL ? override : default_path;
+  FToml *keys = f_toml_parse_file(keys_path, NULL);
+  g_free(default_path);
+  if (keys == NULL) {
+    return false;
+  }
+  const char *public_key = section_value(keys, "keys", key_id, NULL);
+  char *entry_path = g_build_filename(plugin->dir, plugin->entry, NULL);
+  char *data = NULL;
+  gsize length = 0;
+  bool read = g_file_get_contents(entry_path, &data, &length, NULL);
+  g_free(entry_path);
+  bool ok = false;
+  if (public_key != NULL && read) {
+    char *hash = f_blake3_hex(data, length);
+    char *message = g_strdup_printf(
+        "folio-plugin-v1\n%s\n%s\n%s\n%d%d%d\n%s", plugin->id,
+        plugin->version, plugin->entry, plugin->perm_network,
+        plugin->perm_read_notes, plugin->perm_storage, hash);
+    g_free(hash);
+    gsize signature_length = 0;
+    gsize key_length = 0;
+    guchar *signature_bytes = g_base64_decode(signature, &signature_length);
+    guchar *key_bytes = g_base64_decode(public_key, &key_length);
+    ok = signature_length == crypto_sign_BYTES &&
+         key_length == crypto_sign_PUBLICKEYBYTES &&
+         crypto_sign_verify_detached(signature_bytes, (unsigned char *)message,
+                                    strlen(message), key_bytes) == 0;
+    g_free(signature_bytes);
+    g_free(key_bytes);
+    g_free(message);
+  }
+  g_free(data);
+  f_toml_free(keys);
   return ok;
 }
 
@@ -750,6 +808,14 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
       f_toml_get_bool(manifest, "permissions.read_notes", false);
   plugin->perm_storage =
       f_toml_get_bool(manifest, "permissions.storage", false);
+  /* Declared permissions only take effect when the plugin is signed by a
+   * trusted key; an unsigned plugin gets none of them. */
+  plugin->signed_ok = verify_plugin_signature(plugin, manifest);
+  if (!plugin->signed_ok) {
+    plugin->perm_network = false;
+    plugin->perm_read_notes = false;
+    plugin->perm_storage = false;
+  }
 
   int64_t api = f_toml_get_int(manifest, "api", 1);
   if (api != (int64_t)FOLIO_PLUGIN_ABI_VERSION) {
@@ -758,6 +824,9 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
         FOLIO_PLUGIN_ABI_VERSION);
   } else if (!plugin->enabled) {
     plugin->error = g_strdup("desactivado");
+  } else if (!plugin->signed_ok &&
+             g_strcmp0(g_getenv("FOLIO_REQUIRE_SIGNED_PLUGINS"), "1") == 0) {
+    plugin->error = g_strdup("plugin sin firma válida (modo estricto)");
   } else if (!safe_entry_path(plugin->entry)) {
     plugin->error = g_strdup("entrada inválida en el manifiesto");
   } else if (wasm) {

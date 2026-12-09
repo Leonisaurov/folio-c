@@ -38,6 +38,7 @@ struct FLoadedPlugin {
   void *lua_state;      /* Lua plugins (lua_State*) */
   GBytes *wasm_bytes;  /* WASM plugins */
   bool wasm_loaded;
+  bool signed_ok; /* entry file signed by a trusted Ed25519 key */
   bool perm_network;
   bool perm_read_notes;
   bool perm_storage;
