@@ -1,0 +1,215 @@
+#include <glib.h>
+#include <glib/gstdio.h>
+
+#include "core/id.h"
+#include "core/model.h"
+#include "store/atomic.h"
+#include "store/repository.h"
+#include "store/vault.h"
+
+static char *make_tmpdir(void) {
+  GError *error = NULL;
+  char *dir = g_dir_make_tmp("folio-test-XXXXXX", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(dir);
+  return dir;
+}
+
+static void test_vault_init_idempotent(void) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Pruebas", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(vault);
+  char *id = g_strdup(vault->id);
+  f_vault_free(vault);
+
+  vault = f_vault_init(dir, "Otro nombre", &error);
+  g_assert_no_error(error);
+  g_assert_cmpstr(vault->id, ==, id);
+  f_vault_free(vault);
+  g_free(id);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+static void test_repository_note_lifecycle(void) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Pruebas", &error);
+  g_assert_no_error(error);
+  FBook *book = f_vault_create_book(vault, "Personal", "manual", NULL, NULL,
+                                   &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(book);
+  char *book_id = g_strdup(book->id);
+  f_book_free(book);
+  f_vault_free(vault);
+
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(repository);
+  g_assert_cmpuint(f_repository_books(repository)->len, ==, 1);
+
+  FNote *note = f_repository_create_note(repository, book_id, "Primera", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(note);
+  g_assert_true(f_id_is_valid(note->id));
+  char *note_id = g_strdup(note->id);
+
+  /* The first block is editable text. */
+  FBlock *block = g_ptr_array_index(note->blocks, 0);
+  FParagraph *paragraph = g_ptr_array_index(block->content.text.paragraphs, 0);
+  g_ptr_array_set_size(paragraph->spans, 0);
+  g_ptr_array_add(paragraph->spans, f_span_new("Hola desde C"));
+  g_assert_true(f_repository_save_note(repository, book_id, note, &error));
+  g_assert_no_error(error);
+  f_note_free(note);
+
+  GPtrArray *notes = f_repository_notes(repository, book_id, &error);
+  g_assert_no_error(error);
+  g_assert_cmpuint(notes->len, ==, 1);
+  FNoteSummary *summary = g_ptr_array_index(notes, 0);
+  g_assert_cmpstr(summary->note_id, ==, note_id);
+  g_assert_cmpstr(summary->title, ==, "Primera");
+  g_ptr_array_unref(notes);
+
+  FNote *loaded = f_repository_load_note(repository, book_id, note_id, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(loaded);
+  char *plain = f_note_plain_text(loaded);
+  g_assert_nonnull(strstr(plain, "Hola desde C"));
+  g_free(plain);
+  f_note_free(loaded);
+
+  /* A second note sorts after the first. */
+  FNote *second = f_repository_create_note(repository, book_id, "Segunda", &error);
+  g_assert_no_error(error);
+  char *second_id = g_strdup(second->id);
+  f_note_free(second);
+  notes = f_repository_notes(repository, book_id, &error);
+  g_assert_cmpuint(notes->len, ==, 2);
+  g_assert_cmpstr(((FNoteSummary *)g_ptr_array_index(notes, 0))->note_id, ==, note_id);
+  g_assert_cmpstr(((FNoteSummary *)g_ptr_array_index(notes, 1))->note_id, ==, second_id);
+  /* Reorder: move the second note before the first. */
+  g_assert_true(f_repository_reorder_note(repository, book_id, second_id,
+                                          note_id, NULL, &error));
+  g_assert_no_error(error);
+  g_ptr_array_unref(notes);
+  notes = f_repository_notes(repository, book_id, &error);
+  g_assert_cmpstr(((FNoteSummary *)g_ptr_array_index(notes, 0))->note_id, ==, second_id);
+  g_ptr_array_unref(notes);
+
+  /* Search through the rebuildable index. */
+  g_assert_true(f_repository_rebuild_index(repository, &error));
+  g_assert_no_error(error);
+  GPtrArray *hits = f_repository_search(repository, "Hola", 10);
+  g_assert_cmpuint(hits->len, >=, 1);
+  g_ptr_array_unref(hits);
+
+  /* Move to a second book. */
+  FBook *target = f_vault_create_book(f_repository_vault(repository), "Archivo",
+                                      "manual", NULL, NULL, &error);
+  g_assert_no_error(error);
+  char *target_id = g_strdup(target->id);
+  f_book_free(target);
+  g_assert_true(f_repository_reload_books(repository, &error));
+  g_assert_true(f_repository_move_note(repository, book_id, note_id, target_id,
+                                       &error));
+  g_assert_no_error(error);
+  notes = f_repository_notes(repository, target_id, &error);
+  g_assert_cmpuint(notes->len, ==, 1);
+  g_ptr_array_unref(notes);
+
+  /* Delete goes to the trash, never unlinks. */
+  g_assert_true(f_repository_delete_note(repository, target_id, note_id, &error));
+  g_assert_no_error(error);
+  char *folio = g_build_filename(dir, ".folio", "trash", NULL);
+  GDir *trash = g_dir_open(folio, 0, NULL);
+  g_assert_nonnull(trash);
+  g_assert_nonnull(g_dir_read_name(trash));
+  g_dir_close(trash);
+  g_free(folio);
+
+  f_repository_free(repository);
+  g_free(note_id);
+  g_free(second_id);
+  g_free(book_id);
+  g_free(target_id);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+static void test_lock_is_exclusive(void) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Bloqueo", &error);
+  g_assert_no_error(error);
+  f_vault_free(vault);
+  FRepository *first = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  FRepository *second = f_repository_open(dir, &error);
+  g_assert_null(second);
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  f_repository_free(first);
+  second = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(second);
+  f_repository_free(second);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+static void test_daily_book_is_unique(void) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Diario", &error);
+  g_assert_no_error(error);
+  f_vault_free(vault);
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  FBook *first = f_repository_daily_book(repository, "2026-12-08", "Europe/Madrid",
+                                         "08/12/2026", &error);
+  g_assert_no_error(error);
+  char *id = g_strdup(first->id);
+  FBook *second = f_repository_daily_book(repository, "2026-12-08", "Europe/Madrid",
+                                          "08/12/2026", &error);
+  g_assert_no_error(error);
+  g_assert_cmpstr(second->id, ==, id);
+  g_free(id);
+  f_repository_free(repository);
+
+  /* Reopen from disk: still a single daily book. */
+  repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  GPtrArray *books = f_repository_books(repository);
+  guint daily = 0;
+  for (guint i = 0; i < books->len; i++) {
+    FBook *book = g_ptr_array_index(books, i);
+    if (book->daily_date != NULL) {
+      daily++;
+    }
+  }
+  g_assert_cmpuint(daily, ==, 1);
+  f_repository_free(repository);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+int main(int argc, char **argv) {
+  g_test_init(&argc, &argv, NULL);
+  g_test_add_func("/store/vault-init", test_vault_init_idempotent);
+  g_test_add_func("/store/note-lifecycle", test_repository_note_lifecycle);
+  g_test_add_func("/store/lock", test_lock_is_exclusive);
+  g_test_add_func("/store/daily", test_daily_book_is_unique);
+  return g_test_run();
+}

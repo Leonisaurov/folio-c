@@ -1,0 +1,29 @@
+vault=/root/Develop/.tmp/folio-demo/vault
+display=:178
+window=4194309
+date=2026-12-09T01:11:21+00:00
+resolution=1440x900
+xwininfo: 
+xwininfo: xwininfo: Window id: 0x400005 "Folio"
+xwininfo: 
+xwininfo:   Absolute upper-left X:  0
+xwininfo:   Absolute upper-left Y:  0
+xwininfo:   Relative upper-left X:  0
+xwininfo:   Relative upper-left Y:  0
+xwininfo:   Width: 1
+xwininfo:   Height: 1
+xwininfo:   Depth: 32
+xwininfo:   Visual: 0x40
+xwininfo:   Visual Class: TrueColor
+xwininfo:   Border width: 0
+xwininfo:   Class: InputOutput
+xwininfo:   Colormap: 0x400001 (not installed)
+xwininfo:   Bit Gravity State: NorthWestGravity
+xwininfo:   Window Gravity State: NorthWestGravity
+xwininfo:   Backing Store State: NotUseful
+xwininfo:   Save Under State: no
+xwininfo:   Map State: IsUnMapped
+xwininfo:   Override Redirect State: no
+xwininfo:   Corners:  +0+0  -1439+0  -1439-899  +0-899
+xwininfo:   -geometry 1x1+0+0
+xwininfo: 

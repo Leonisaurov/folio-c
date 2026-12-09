@@ -1,0 +1,12 @@
+{
+  "label": "folio-rust",
+  "binary": "/root/Develop/.tmp/rust-target/release/folio",
+  "vault": "/root/Develop/.tmp/folio-demo/vault",
+  "runs": 5,
+  "resolution": "1440x900",
+  "startup_ms_median": 3359,
+  "rss_kb_median": 164536,
+  "idle_cpu_percent_median": 12.60,
+  "close_ms_median": 151,
+  "date": "2026-12-09T01:39:57+00:00"
+}

@@ -1,0 +1,1958 @@
+#include "window.h"
+
+#include <string.h>
+
+#include <gdk-pixbuf/gdk-pixbuf.h>
+
+#include "canvas.h"
+#include "core/import.h"
+#include "core/time.h"
+#include "diagnostics/diagnostics.h"
+#include "drawing_editor.h"
+#include "export.h"
+#include "plugins/plugin.h"
+#include "store/assets.h"
+#include "store/repository.h"
+
+struct _FWindow {
+  GtkApplicationWindow parent_instance;
+
+  FolioApp *app;
+  FSettings *settings;
+  FState *state;
+  FRepository *repository;
+  FPluginRegistry *plugins;
+  FNote *note;
+
+  char *book_id;
+  char *note_id;
+
+  bool dirty;
+  bool loading_title;
+  bool rebuilding_rows;
+  bool searching;
+  guint save_timeout;
+  guint state_timeout;
+
+  GtkWidget *stack;
+  GtkWidget *welcome;
+  GtkWidget *workspace;
+  GtkWidget *book_list;
+  GtkWidget *note_list;
+  GtkWidget *search_entry;
+  GtkWidget *notes_header;
+  GtkWidget *notes_empty;
+  GtkWidget *title_entry;
+  GtkWidget *delete_button;
+  GtkWidget *canvas_widget;
+  FCanvas *canvas;
+  GtkWidget *status_label;
+  GtkWidget *save_label;
+  GtkWidget *zoom_label;
+  GtkWidget *grid_button;
+  GtkWidget *snap_button;
+  GtkWidget *align_button;
+  GtkWidget *align_popover;
+  GtkWidget *plugin_button;
+};
+
+G_DEFINE_FINAL_TYPE(FWindow, f_window, GTK_TYPE_APPLICATION_WINDOW)
+
+static void build_window(FWindow *self);
+static void on_new_book(GSimpleAction *action, GVariant *parameter, gpointer data);
+static void on_today(GSimpleAction *action, GVariant *parameter, gpointer data);
+static void refresh_books(FWindow *self);
+static void refresh_notes(FWindow *self);
+static void open_note(FWindow *self, const char *book_id, const char *note_id);
+static void flush_save(FWindow *self);
+static void schedule_save(FWindow *self);
+static void save_window_state(FWindow *self);
+static void apply_theme(FWindow *self);
+static void update_status(FWindow *self);
+static void show_error(FWindow *self, const char *message);
+
+/* --------------------------------------------------------------- helpers */
+
+static char *resolve_asset(gpointer user_data, const char *hash) {
+  FWindow *self = user_data;
+  if (self->repository == NULL) {
+    return NULL;
+  }
+  return f_repository_asset_path(self->repository, hash);
+}
+
+static bool plugin_render_cb(gpointer user_data, const char *plugin_id,
+                             const char *block_type, const char *block_id,
+                             const char *state_json, cairo_t *cr,
+                             FRect rect, char **error) {
+  FWindow *self = user_data;
+  return f_plugins_render(self->plugins, plugin_id, block_type, block_id,
+                          state_json, cr, rect, error);
+}
+
+static char *plugin_event_cb(gpointer user_data, const char *plugin_id,
+                             const char *block_type, const char *block_id,
+                             const char *state_json, const char *event_json,
+                             char **error) {
+  FWindow *self = user_data;
+  return f_plugins_event(self->plugins, plugin_id, block_type, block_id,
+                         state_json, event_json, error);
+}
+
+static void rebuild_plugin_menu(FWindow *self) {
+  if (self->plugin_button == NULL) {
+    return;
+  }
+  GMenu *menu = g_menu_new();
+  guint available = 0;
+  if (self->plugins != NULL) {
+    GPtrArray *plugins = f_plugins_plugins(self->plugins);
+    for (guint i = 0; i < plugins->len; i++) {
+      FLoadedPlugin *plugin = g_ptr_array_index(plugins, i);
+      if (plugin->error != NULL) {
+        continue;
+      }
+      for (guint b = 0; b < plugin->blocks->len; b++) {
+        FLoadedBlock *block = g_ptr_array_index(plugin->blocks, b);
+        if (block->vt == NULL && plugin->language != F_PLUGIN_LANGUAGE_LUA) {
+          continue;
+        }
+        char *target = g_strdup_printf("%s:%s", plugin->id, block->type);
+        char *label = g_strdup_printf("%s · %s", plugin->name, block->name);
+        GMenuItem *item = g_menu_item_new(label, NULL);
+        g_menu_item_set_action_and_target(item, "win.insert-plugin", "s",
+                                          target);
+        g_menu_append_item(menu, item);
+        g_object_unref(item);
+        g_free(label);
+        g_free(target);
+        available++;
+      }
+    }
+  }
+  if (available == 0) {
+    g_menu_append(menu, "No hay plugins instalados", NULL);
+  }
+  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(self->plugin_button),
+                                 G_MENU_MODEL(menu));
+  g_object_unref(menu);
+}
+
+static void set_status(FWindow *self, const char *text) {
+  gtk_label_set_text(GTK_LABEL(self->status_label), text);
+}
+
+static void show_error(FWindow *self, const char *message) {
+  GtkAlertDialog *alert = gtk_alert_dialog_new("%s", message);
+  gtk_alert_dialog_show(alert, GTK_WINDOW(self));
+  g_object_unref(alert);
+  set_status(self, message);
+}
+
+static FBlock *current_block(FWindow *self, const char *block_id) {
+  return self->note == NULL ? NULL : f_note_block_by_id(self->note, block_id);
+}
+
+static void update_zoom_label(FWindow *self) {
+  if (self->canvas == NULL) {
+    return;
+  }
+  char *text = g_strdup_printf("%d %%", (int)(f_canvas_zoom(self->canvas) * 100));
+  gtk_label_set_text(GTK_LABEL(self->zoom_label), text);
+  g_free(text);
+}
+
+static void update_title_entry(FWindow *self) {
+  self->loading_title = true;
+  if (self->note != NULL) {
+    gtk_editable_set_text(GTK_EDITABLE(self->title_entry), self->note->title);
+  } else {
+    gtk_editable_set_text(GTK_EDITABLE(self->title_entry), "");
+  }
+  gtk_widget_set_sensitive(self->title_entry, self->note != NULL);
+  gtk_widget_set_sensitive(self->delete_button, self->note != NULL);
+  self->loading_title = false;
+}
+
+static void update_status(FWindow *self) {
+  if (self->note == NULL) {
+    set_status(self, "Sin nota");
+    return;
+  }
+  char *text = g_strdup_printf("%u bloques · %zu palabras · %s",
+                              self->note->blocks->len,
+                              f_note_word_count(self->note),
+                              self->note->layout.mode);
+  set_status(self, text);
+  g_free(text);
+}
+
+/* ------------------------------------------------------------ row building */
+
+static GtkWidget *make_row(const char *title, const char *subtitle,
+                           const char *book_id, const char *note_id) {
+  GtkWidget *row = gtk_list_box_row_new();
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+  gtk_widget_set_margin_start(box, 10);
+  gtk_widget_set_margin_end(box, 10);
+  gtk_widget_set_margin_top(box, 6);
+  gtk_widget_set_margin_bottom(box, 6);
+  GtkWidget *title_label = gtk_label_new(title);
+  gtk_label_set_xalign(GTK_LABEL(title_label), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(title_label), PANGO_ELLIPSIZE_END);
+  gtk_widget_add_css_class(title_label, "heading");
+  gtk_box_append(GTK_BOX(box), title_label);
+  if (subtitle != NULL && *subtitle != '\0') {
+    GtkWidget *subtitle_label = gtk_label_new(subtitle);
+    gtk_label_set_xalign(GTK_LABEL(subtitle_label), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(subtitle_label), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(subtitle_label, "dim-label");
+    gtk_widget_add_css_class(subtitle_label, "caption");
+    gtk_box_append(GTK_BOX(box), subtitle_label);
+  }
+  gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+  if (book_id != NULL) {
+    g_object_set_data_full(G_OBJECT(row), "book-id", g_strdup(book_id), g_free);
+  }
+  if (note_id != NULL) {
+    g_object_set_data_full(G_OBJECT(row), "note-id", g_strdup(note_id), g_free);
+  }
+  return row;
+}
+
+static void refresh_books(FWindow *self) {
+  self->rebuilding_rows = true;
+  gtk_list_box_remove_all(GTK_LIST_BOX(self->book_list));
+  if (self->repository != NULL) {
+    GPtrArray *books = f_repository_books(self->repository);
+    for (guint i = 0; i < books->len; i++) {
+      FBook *book = g_ptr_array_index(books, i);
+      const char *subtitle = book->daily_date != NULL
+                                 ? book->daily_date
+                                 : (book->pinned ? "Fijado" : "Libro");
+      GtkWidget *row = make_row(book->title, subtitle, book->id, NULL);
+      gtk_list_box_append(GTK_LIST_BOX(self->book_list), row);
+      if (self->book_id != NULL && strcmp(book->id, self->book_id) == 0) {
+        gtk_list_box_select_row(GTK_LIST_BOX(self->book_list),
+                                GTK_LIST_BOX_ROW(row));
+      }
+    }
+  }
+  self->rebuilding_rows = false;
+}
+
+static void refresh_notes(FWindow *self) {
+  self->rebuilding_rows = true;
+  gtk_list_box_remove_all(GTK_LIST_BOX(self->note_list));
+  if (self->repository == NULL || self->book_id == NULL) {
+    gtk_label_set_text(GTK_LABEL(self->notes_header), "Notas");
+    self->rebuilding_rows = false;
+    return;
+  }
+  GError *error = NULL;
+  GPtrArray *notes = f_repository_notes(self->repository, self->book_id, &error);
+  if (error != NULL) {
+    g_clear_error(&error);
+  }
+  char *header = g_strdup_printf("Notas (%u)", notes->len);
+  gtk_label_set_text(GTK_LABEL(self->notes_header), header);
+  g_free(header);
+  for (guint i = 0; i < notes->len; i++) {
+    FNoteSummary *summary = g_ptr_array_index(notes, i);
+    GtkWidget *row = make_row(summary->title, summary->updated_at,
+                              summary->book_id, summary->note_id);
+    gtk_list_box_append(GTK_LIST_BOX(self->note_list), row);
+    if (self->note_id != NULL && strcmp(summary->note_id, self->note_id) == 0) {
+      gtk_list_box_select_row(GTK_LIST_BOX(self->note_list),
+                              GTK_LIST_BOX_ROW(row));
+    }
+  }
+  gtk_widget_set_visible(self->notes_empty, notes->len == 0);
+  g_ptr_array_unref(notes);
+  self->rebuilding_rows = false;
+}
+
+static void refresh_search(FWindow *self, const char *query) {
+  self->rebuilding_rows = true;
+  gtk_list_box_remove_all(GTK_LIST_BOX(self->note_list));
+  GPtrArray *hits = f_repository_search(self->repository, query, 100);
+  char *header = g_strdup_printf("Resultados (%u)", hits->len);
+  gtk_label_set_text(GTK_LABEL(self->notes_header), header);
+  g_free(header);
+  for (guint i = 0; i < hits->len; i++) {
+    FSearchHit *hit = g_ptr_array_index(hits, i);
+    GtkWidget *row = make_row(hit->title,
+                              hit->snippet == NULL ? "" : hit->snippet,
+                              hit->book_id, hit->note_id);
+    gtk_list_box_append(GTK_LIST_BOX(self->note_list), row);
+  }
+  gtk_widget_set_visible(self->notes_empty, hits->len == 0);
+  g_ptr_array_unref(hits);
+  self->rebuilding_rows = false;
+}
+
+/* -------------------------------------------------------------- note flow */
+
+static void save_view(FWindow *self) {
+  if (self->canvas == NULL || self->note_id == NULL || self->state == NULL) {
+    return;
+  }
+  double zoom = 1;
+  double x = 0;
+  double y = 0;
+  f_canvas_view(self->canvas, &zoom, &x, &y);
+  f_state_set_view(self->state, self->note_id, zoom, x, y);
+}
+
+static void flush_save(FWindow *self) {
+  if (!self->dirty || self->note == NULL || self->book_id == NULL ||
+      self->repository == NULL) {
+    return;
+  }
+  GError *error = NULL;
+  if (f_repository_save_note(self->repository, self->book_id, self->note,
+                             &error)) {
+    self->dirty = false;
+    char *stamp = f_time_now_rfc3339();
+    char *clock = g_strndup(stamp + 11, 8);
+    char *label = g_strdup_printf("Guardado %s", clock);
+    gtk_label_set_text(GTK_LABEL(self->save_label), label);
+    g_free(label);
+    g_free(clock);
+    g_free(stamp);
+    /* Refresh the row title in place. */
+    for (GtkWidget *row = gtk_widget_get_first_child(self->note_list);
+         row != NULL; row = gtk_widget_get_next_sibling(row)) {
+      const char *note_id = g_object_get_data(G_OBJECT(row), "note-id");
+      if (note_id != NULL && strcmp(note_id, self->note_id) == 0) {
+        GtkWidget *box = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row));
+        GtkWidget *title = gtk_widget_get_first_child(box);
+        char *display = f_note_display_title(self->note);
+        gtk_label_set_text(GTK_LABEL(title), display);
+        g_free(display);
+        break;
+      }
+    }
+  } else {
+    gtk_label_set_text(GTK_LABEL(self->save_label), "Error al guardar");
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+  }
+}
+
+static gboolean save_timeout_cb(gpointer data) {
+  FWindow *self = data;
+  self->save_timeout = 0;
+  flush_save(self);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean state_timeout_cb(gpointer data) {
+  FWindow *self = data;
+  self->state_timeout = 0;
+  save_window_state(self);
+  return G_SOURCE_REMOVE;
+}
+
+static void schedule_save(FWindow *self) {
+  self->dirty = true;
+  gtk_label_set_text(GTK_LABEL(self->save_label), "Editando…");
+  int64_t delay = f_settings_int(self->settings, "editor.autosave_ms", 800);
+  if (delay < 100) {
+    delay = 100;
+  }
+  if (self->save_timeout != 0) {
+    g_source_remove(self->save_timeout);
+  }
+  self->save_timeout = g_timeout_add((guint)delay, save_timeout_cb, self);
+}
+
+static void schedule_state_save(FWindow *self) {
+  if (self->state_timeout != 0) {
+    g_source_remove(self->state_timeout);
+  }
+  self->state_timeout = g_timeout_add(500, state_timeout_cb, self);
+}
+
+static void save_window_state(FWindow *self) {
+  if (self->state == NULL) {
+    return;
+  }
+  save_view(self);
+  int width = gtk_widget_get_width(GTK_WIDGET(self));
+  int height = gtk_widget_get_height(GTK_WIDGET(self));
+  if (width > 0 && height > 0) {
+    bool maximized = gtk_window_is_maximized(GTK_WINDOW(self));
+    f_state_set_window(self->state, width, height, maximized);
+  }
+  if (self->book_id != NULL && self->note_id != NULL) {
+    f_state_set_last_location(self->state, self->book_id, self->note_id);
+  }
+  f_state_save(self->state);
+}
+
+static void open_note(FWindow *self, const char *book_id, const char *note_id) {
+  if (book_id == NULL || note_id == NULL || self->repository == NULL) {
+    return;
+  }
+  if (self->note_id != NULL && strcmp(self->note_id, note_id) == 0 &&
+      self->book_id != NULL && strcmp(self->book_id, book_id) == 0) {
+    return;
+  }
+  flush_save(self);
+  save_view(self);
+  GError *error = NULL;
+  FNote *note = f_repository_load_note(self->repository, book_id, note_id, &error);
+  if (note == NULL) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+    return;
+  }
+  f_note_free(self->note);
+  self->note = note;
+  g_free(self->book_id);
+  self->book_id = g_strdup(book_id);
+  g_free(self->note_id);
+  self->note_id = g_strdup(note_id);
+  f_canvas_set_note(self->canvas, note);
+  double zoom = 1;
+  double x = 0;
+  double y = 0;
+  bool known = false;
+  f_state_view(self->state, note_id, &zoom, &x, &y, &known);
+  if (known) {
+    f_canvas_restore_view(self->canvas, zoom, x, y);
+  } else {
+    f_canvas_fit_flow(self->canvas);
+  }
+  update_title_entry(self);
+  update_zoom_label(self);
+  update_status(self);
+  self->dirty = false;
+  gtk_label_set_text(GTK_LABEL(self->save_label), "Guardado");
+  f_state_set_last_location(self->state, book_id, note_id);
+  schedule_state_save(self);
+}
+
+static void select_book(FWindow *self, const char *book_id) {
+  if (book_id == NULL) {
+    return;
+  }
+  flush_save(self);
+  save_view(self);
+  g_free(self->book_id);
+  self->book_id = g_strdup(book_id);
+  g_free(self->note_id);
+  self->note_id = NULL;
+  refresh_notes(self);
+  /* Reopen the last note of this book when known, otherwise the first one. */
+  const char *last_book = NULL;
+  const char *last_note = NULL;
+  f_state_last_location(self->state, &last_book, &last_note);
+  GtkWidget *first = gtk_widget_get_first_child(self->note_list);
+  GtkWidget *target = NULL;
+  if (last_book != NULL && last_note != NULL &&
+      strcmp(last_book, book_id) == 0) {
+    for (GtkWidget *row = first; row != NULL; row = gtk_widget_get_next_sibling(row)) {
+      const char *note_id = g_object_get_data(G_OBJECT(row), "note-id");
+      if (note_id != NULL && strcmp(note_id, last_note) == 0) {
+        target = row;
+        break;
+      }
+    }
+  }
+  if (target == NULL) {
+    target = first;
+  }
+  if (target != NULL) {
+    const char *note_id = g_object_get_data(G_OBJECT(target), "note-id");
+    open_note(self, book_id, note_id);
+  } else {
+    f_note_free(self->note);
+    self->note = NULL;
+    f_canvas_set_note(self->canvas, NULL);
+    update_title_entry(self);
+    update_status(self);
+  }
+}
+
+/* --------------------------------------------------------------- actions */
+
+static void on_note_changed(FCanvas *canvas, FWindow *self) {
+  schedule_save(self);
+  update_status(self);
+}
+
+static void on_selection_changed(FCanvas *canvas, FWindow *self) {
+  GPtrArray *selected = f_canvas_selected_ids(self->canvas);
+  gtk_widget_set_sensitive(self->align_button, selected->len >= 2);
+  g_ptr_array_unref(selected);
+}
+
+static void on_viewport_changed(FCanvas *canvas, FWindow *self) {
+  update_zoom_label(self);
+  schedule_state_save(self);
+}
+
+static void on_title_changed(GtkEditable *editable, FWindow *self) {
+  if (self->loading_title || self->note == NULL) {
+    return;
+  }
+  const char *text = gtk_editable_get_text(editable);
+  g_free(self->note->title);
+  self->note->title = g_strdup(text);
+  schedule_save(self);
+}
+
+static void on_book_activated(GtkListBox *box, GtkListBoxRow *row, FWindow *self) {
+  if (self->rebuilding_rows) {
+    return;
+  }
+  const char *book_id = g_object_get_data(G_OBJECT(row), "book-id");
+  select_book(self, book_id);
+}
+
+static void on_note_activated(GtkListBox *box, GtkListBoxRow *row, FWindow *self) {
+  if (self->rebuilding_rows) {
+    return;
+  }
+  const char *book_id = g_object_get_data(G_OBJECT(row), "book-id");
+  const char *note_id = g_object_get_data(G_OBJECT(row), "note-id");
+  if (book_id == NULL || note_id == NULL) {
+    return;
+  }
+  if (self->book_id == NULL || strcmp(book_id, self->book_id) != 0) {
+    g_free(self->book_id);
+    self->book_id = g_strdup(book_id);
+    refresh_books(self);
+  }
+  open_note(self, book_id, note_id);
+}
+
+static void on_search_changed(GtkSearchEntry *entry, FWindow *self) {
+  if (self->repository == NULL) {
+    return;
+  }
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
+  if (text == NULL || *text == '\0') {
+    self->searching = false;
+    refresh_notes(self);
+  } else {
+    self->searching = true;
+    refresh_search(self, text);
+  }
+}
+
+static void on_new_note(GtkButton *button, FWindow *self) {
+  if (self->repository == NULL || self->book_id == NULL) {
+    return;
+  }
+  flush_save(self);
+  GError *error = NULL;
+  FNote *note = f_repository_create_note(self->repository, self->book_id,
+                                         "Nueva nota", &error);
+  if (note == NULL) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+    return;
+  }
+  char *id = g_strdup(note->id);
+  f_note_free(note);
+  refresh_notes(self);
+  open_note(self, self->book_id, id);
+  g_free(id);
+}
+
+static void on_delete_note_confirmed(GObject *source, GAsyncResult *result,
+                                     gpointer data) {
+  FWindow *self = data;
+  GError *error = NULL;
+  int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result,
+                                             &error);
+  g_clear_error(&error);
+  if (choice != 1 || self->note == NULL) {
+    return;
+  }
+  GError *local = NULL;
+  if (f_repository_delete_note(self->repository, self->book_id, self->note_id,
+                               &local)) {
+    f_note_free(self->note);
+    self->note = NULL;
+    g_free(self->note_id);
+    self->note_id = NULL;
+    f_canvas_set_note(self->canvas, NULL);
+    update_title_entry(self);
+    refresh_notes(self);
+    GtkWidget *first = gtk_widget_get_first_child(self->note_list);
+    if (first != NULL) {
+      const char *next_note = g_object_get_data(G_OBJECT(first), "note-id");
+      open_note(self, self->book_id, next_note);
+    } else {
+      update_status(self);
+    }
+  } else if (local != NULL) {
+    show_error(self, local->message);
+    g_clear_error(&local);
+  }
+}
+
+static void on_delete_note(GtkButton *button, FWindow *self) {
+  if (self->note == NULL) {
+    return;
+  }
+  GtkAlertDialog *alert =
+      gtk_alert_dialog_new("¿Eliminar «%s»?", self->note->title);
+  gtk_alert_dialog_set_detail(alert, "La nota se moverá a la papelera de la bóveda.");
+  const char *buttons[] = {"Cancelar", "Eliminar", NULL};
+  gtk_alert_dialog_set_buttons(alert, buttons);
+  gtk_alert_dialog_set_cancel_button(alert, 0);
+  gtk_alert_dialog_set_default_button(alert, 1);
+  gtk_alert_dialog_choose(alert, GTK_WINDOW(self), NULL,
+                         on_delete_note_confirmed, self);
+  g_object_unref(alert);
+}
+
+/* --------------------------------------------------------------- dialogs */
+
+typedef void (*TextCallback)(FWindow *window, const char *text);
+
+typedef struct {
+  FWindow *window;
+  TextCallback callback;
+  GtkWidget *dialog;
+  GtkWidget *entry;
+} PromptData;
+
+static void prompt_data_free(PromptData *data) {
+  g_free(data);
+}
+
+static void prompt_accept(GtkWidget *widget, PromptData *data) {
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(data->entry));
+  char *copy = g_strdup(text);
+  TextCallback callback = data->callback;
+  FWindow *window = data->window;
+  gtk_window_destroy(GTK_WINDOW(data->dialog));
+  callback(window, copy);
+  g_free(copy);
+}
+
+static void show_prompt(FWindow *self, const char *title, const char *label,
+                        const char *initial, TextCallback callback) {
+  PromptData *data = g_new0(PromptData, 1);
+  data->window = self;
+  data->callback = callback;
+  data->dialog = gtk_window_new();
+  gtk_window_set_title(GTK_WINDOW(data->dialog), title);
+  gtk_window_set_modal(GTK_WINDOW(data->dialog), TRUE);
+  gtk_window_set_transient_for(GTK_WINDOW(data->dialog), GTK_WINDOW(self));
+  gtk_window_set_default_size(GTK_WINDOW(data->dialog), 420, -1);
+  g_object_set_data_full(G_OBJECT(data->dialog), "prompt-data", data,
+                         (GDestroyNotify)prompt_data_free);
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+  gtk_widget_set_margin_start(box, 18);
+  gtk_widget_set_margin_end(box, 18);
+  gtk_widget_set_margin_top(box, 18);
+  gtk_widget_set_margin_bottom(box, 18);
+  gtk_window_set_child(GTK_WINDOW(data->dialog), box);
+  GtkWidget *caption = gtk_label_new(label);
+  gtk_label_set_xalign(GTK_LABEL(caption), 0);
+  gtk_box_append(GTK_BOX(box), caption);
+  data->entry = gtk_entry_new();
+  gtk_editable_set_text(GTK_EDITABLE(data->entry), initial == NULL ? "" : initial);
+  gtk_box_append(GTK_BOX(box), data->entry);
+  GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+  GtkWidget *cancel = gtk_button_new_with_label("Cancelar");
+  g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy),
+                           data->dialog);
+  GtkWidget *accept = gtk_button_new_with_label("Aceptar");
+  gtk_widget_add_css_class(accept, "suggested-action");
+  g_signal_connect(accept, "clicked", G_CALLBACK(prompt_accept), data);
+  g_signal_connect(data->entry, "activate", G_CALLBACK(prompt_accept), data);
+  gtk_box_append(GTK_BOX(buttons), cancel);
+  gtk_box_append(GTK_BOX(buttons), accept);
+  gtk_box_append(GTK_BOX(box), buttons);
+  gtk_window_present(GTK_WINDOW(data->dialog));
+  gtk_widget_grab_focus(data->entry);
+}
+
+static void create_book_with_title(FWindow *self, const char *title) {
+  if (title == NULL || *title == '\0' || self->repository == NULL) {
+    return;
+  }
+  GError *error = NULL;
+  FBook *book = f_vault_create_book(f_repository_vault(self->repository),
+                                    title, "manual", NULL, NULL, &error);
+  if (book == NULL) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+    return;
+  }
+  char *id = g_strdup(book->id);
+  f_book_free(book);
+  f_repository_reload_books(self->repository, NULL);
+  refresh_books(self);
+  select_book(self, id);
+  g_free(id);
+}
+
+static void on_new_book(GSimpleAction *action, GVariant *parameter,
+                        gpointer data) {
+  FWindow *self = data;
+  show_prompt(self, "Nuevo libro", "Título del libro", "",
+              create_book_with_title);
+}
+
+static void on_new_book_button(GtkButton *button, FWindow *self) {
+  on_new_book(NULL, NULL, self);
+}
+
+static void on_today_button(GtkButton *button, FWindow *self) {
+  on_today(NULL, NULL, self);
+}
+
+static void on_today(GSimpleAction *action, GVariant *parameter, gpointer data) {
+  FWindow *self = data;
+  if (self->repository == NULL) {
+    return;
+  }
+  int cutoff = (int)f_settings_int(self->settings, "daily.cutoff_hour", 4);
+  const char *timezone =
+      f_settings_string(self->settings, "daily.timezone", "system");
+  char *date = f_time_logical_date(cutoff);
+  char *title = f_time_title_spanish(cutoff);
+  const char *zone = strcmp(timezone, "system") == 0 ? NULL : timezone;
+  GError *error = NULL;
+  FBook *book = f_repository_daily_book(self->repository, date, zone, title,
+                                        &error);
+  g_free(date);
+  g_free(title);
+  if (book == NULL) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+    return;
+  }
+  char *id = g_strdup(book->id);
+  refresh_books(self);
+  select_book(self, id);
+  g_free(id);
+}
+
+static void on_new_note_action(GSimpleAction *action, GVariant *parameter,
+                               gpointer data) {
+  FWindow *self = data;
+  on_new_note(NULL, self);
+}
+
+static void on_delete_note_action(GSimpleAction *action, GVariant *parameter,
+                                  gpointer data) {
+  FWindow *self = data;
+  on_delete_note(NULL, self);
+}
+
+static void on_insert_plugin(GSimpleAction *action, GVariant *parameter,
+                             gpointer data) {
+  FWindow *self = data;
+  if (self->note == NULL || self->plugins == NULL || parameter == NULL) {
+    return;
+  }
+  const char *target = g_variant_get_string(parameter, NULL);
+  char **parts = g_strsplit(target, ":", 2);
+  if (parts[0] != NULL && parts[1] != NULL) {
+    FLoadedBlock *block = f_plugins_block(self->plugins, parts[0], parts[1]);
+    if (block != NULL) {
+      FBlock *item = f_block_new("plugin");
+      g_free(item->content.plugin.plugin);
+      item->content.plugin.plugin = g_strdup(parts[0]);
+      g_free(item->content.plugin.block);
+      item->content.plugin.block = g_strdup(parts[1]);
+      item->content.plugin.has_height = true;
+      item->content.plugin.height = block->default_height;
+      json_object_object_add(item->content.plugin.state, "title",
+                             json_object_new_string(block->name));
+      f_canvas_add_block(self->canvas, item);
+    }
+  }
+  g_strfreev(parts);
+}
+
+static void on_recompose(GtkButton *button, FWindow *self) {
+  f_canvas_recompose(self->canvas);
+}
+
+static void on_grid_toggled(GtkToggleButton *button, FWindow *self) {
+  f_canvas_set_grid(self->canvas, gtk_toggle_button_get_active(button));
+  f_settings_set_bool(self->settings, "canvas.show_grid",
+                      gtk_toggle_button_get_active(button));
+  f_settings_save(self->settings, NULL);
+}
+
+static void on_snap_toggled(GtkToggleButton *button, FWindow *self) {
+  f_canvas_set_snap(self->canvas, gtk_toggle_button_get_active(button));
+  f_settings_set_bool(self->settings, "canvas.snap",
+                      gtk_toggle_button_get_active(button));
+  f_settings_save(self->settings, NULL);
+}
+
+static void on_zoom_in(GtkButton *button, FWindow *self) {
+  f_canvas_set_zoom(self->canvas, f_canvas_zoom(self->canvas) * 1.2);
+}
+
+static void on_zoom_out(GtkButton *button, FWindow *self) {
+  f_canvas_set_zoom(self->canvas, f_canvas_zoom(self->canvas) / 1.2);
+}
+
+static void on_fit(GtkButton *button, FWindow *self) {
+  f_canvas_fit_flow(self->canvas);
+}
+
+static void on_add_text(GtkButton *button, FWindow *self) {
+  if (self->note == NULL) {
+    return;
+  }
+  FBlock *block = f_block_text("");
+  f_canvas_add_block(self->canvas, block);
+  f_canvas_begin_edit(self->canvas, block->id);
+}
+
+static void on_add_table(GtkButton *button, FWindow *self) {
+  if (self->note == NULL) {
+    return;
+  }
+  FBlock *block = f_block_new("table");
+  f_table_set_cell(&block->content.table, 0, 0, "A");
+  f_canvas_add_block(self->canvas, block);
+}
+
+static void on_add_drawing(GtkButton *button, FWindow *self) {
+  if (self->note == NULL) {
+    return;
+  }
+  FBlock *block = f_block_new("drawing");
+  f_canvas_add_block(self->canvas, block);
+  f_drawing_editor_open(GTK_WINDOW(self), self->canvas, block);
+}
+
+static void create_web_block(FWindow *self, const char *url) {
+  if (url == NULL || *url == '\0' || self->note == NULL) {
+    return;
+  }
+  FBlock *block = f_block_new("web");
+  g_free(block->content.web.url);
+  block->content.web.url = g_strdup(url);
+  g_free(block->content.web.title);
+  block->content.web.title = g_strdup(url);
+  f_canvas_add_block(self->canvas, block);
+}
+
+static void on_add_web(GtkButton *button, FWindow *self) {
+  show_prompt(self, "Tarjeta web", "URL", "https://", create_web_block);
+}
+
+typedef struct {
+  FWindow *window;
+  double world_x;
+  double world_y;
+  bool free_placement;
+} ImageRequest;
+
+static void on_image_chosen(GObject *source, GAsyncResult *result,
+                            gpointer data) {
+  ImageRequest *request = data;
+  FWindow *self = request->window;
+  GError *error = NULL;
+  GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result,
+                                           &error);
+  if (file != NULL) {
+    char *path = g_file_get_path(file);
+    if (path != NULL && self->repository != NULL) {
+      char *hash = NULL;
+      GError *local = NULL;
+      if (f_assets_import(f_repository_vault(self->repository), path, &hash,
+                          &local)) {
+        FBlock *block = f_block_new("image");
+        g_free(block->content.image.asset);
+        block->content.image.asset = hash;
+        g_free(block->content.image.caption);
+        block->content.image.caption = g_path_get_basename(path);
+        int width = 0;
+        int height = 0;
+        if (gdk_pixbuf_get_file_info(path, &width, &height) != NULL && height > 0) {
+          block->content.image.has_width = true;
+          block->content.image.width = 320.0;
+          block->content.image.has_height = true;
+          block->content.image.height =
+              CLAMP(320.0 * (double)height / (double)width, 60.0, 480.0);
+        }
+        if (request->free_placement) {
+          f_placement_clear(&block->placement);
+          block->placement =
+              f_placement_free(request->world_x, request->world_y, 340.0,
+                               block->content.image.has_height
+                                   ? block->content.image.height + 24.0
+                                   : 240.0);
+        }
+        f_canvas_add_block(self->canvas, block);
+      } else if (local != NULL) {
+        show_error(self, local->message);
+        g_clear_error(&local);
+      }
+    }
+    g_free(path);
+    g_object_unref(file);
+  } else if (error != NULL && !g_error_matches(error, GTK_DIALOG_ERROR,
+                                               GTK_DIALOG_ERROR_DISMISSED)) {
+    show_error(self, error->message);
+  }
+  g_clear_error(&error);
+  g_object_unref(self);
+  g_free(request);
+}
+
+static void pick_image(FWindow *self, bool free_placement, double world_x,
+                       double world_y) {
+  if (self->repository == NULL) {
+    return;
+  }
+  GtkFileDialog *dialog = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dialog, "Insertar imagen");
+  GtkFileFilter *filter = gtk_file_filter_new();
+  gtk_file_filter_set_name(filter, "Imágenes");
+  const char *const suffixes[] = {"png", "jpg", "jpeg", "webp", "gif",
+                                  "bmp", "svg", "tif", "tiff", NULL};
+  for (const char *const *suffix = suffixes; *suffix != NULL; suffix++) {
+    gtk_file_filter_add_suffix(filter, *suffix);
+  }
+  GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+  g_list_store_append(filters, filter);
+  gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+  gtk_file_dialog_set_default_filter(dialog, filter);
+  ImageRequest *request = g_new0(ImageRequest, 1);
+  request->window = g_object_ref(self);
+  request->free_placement = free_placement;
+  request->world_x = world_x;
+  request->world_y = world_y;
+  gtk_file_dialog_open(dialog, GTK_WINDOW(self), NULL, on_image_chosen,
+                       request);
+  g_object_unref(dialog);
+  g_object_unref(filters);
+  g_object_unref(filter);
+}
+
+static void on_add_image(GtkButton *button, FWindow *self) {
+  pick_image(self, false, 0, 0);
+}
+
+static gboolean on_file_dropped(GtkDropTarget *target, const GValue *value,
+                               double x, double y, FWindow *self) {
+  if (self->repository == NULL ||
+      !G_VALUE_HOLDS(value, G_TYPE_FILE)) {
+    return FALSE;
+  }
+  GFile *file = g_value_get_object(value);
+  char *path = file != NULL ? g_file_get_path(file) : NULL;
+  if (path == NULL) {
+    return FALSE;
+  }
+  int width = 0;
+  int height = 0;
+  if (gdk_pixbuf_get_file_info(path, &width, &height) == NULL) {
+    g_free(path);
+    return FALSE;
+  }
+  FPoint world = f_canvas_widget_to_world(self->canvas, x, y);
+  pick_image(self, true, world.x, world.y);
+  g_free(path);
+  return TRUE;
+}
+
+static void on_align_item(GtkButton *button, FWindow *self) {
+  int mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "align-mode"));
+  f_canvas_align_selection(self->canvas, mode);
+  gtk_popover_popdown(GTK_POPOVER(self->align_popover));
+}
+
+static void on_align(GtkButton *button, FWindow *self) {
+  gtk_popover_popup(GTK_POPOVER(self->align_popover));
+}
+
+static void on_edit_drawing(FCanvas *canvas, const char *block_id, FWindow *self) {
+  FBlock *block = current_block(self, block_id);
+  if (block != NULL) {
+    f_drawing_editor_open(GTK_WINDOW(self), self->canvas, block);
+  }
+}
+
+static void on_open_web(FCanvas *canvas, const char *block_id, FWindow *self) {
+  FBlock *block = current_block(self, block_id);
+  if (block == NULL || block->kind != F_BLOCK_WEB ||
+      block->content.web.url == NULL || *block->content.web.url == '\0') {
+    return;
+  }
+  if (f_settings_bool(self->settings, "web.enabled", true) &&
+      f_canvas_open_web(self->canvas, block_id)) {
+    return;
+  }
+  GError *error = NULL;
+  if (!g_app_info_launch_default_for_uri(block->content.web.url, NULL, &error)) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+  }
+}
+
+static void on_open_asset(FCanvas *canvas, const char *block_id, FWindow *self) {
+  FBlock *block = current_block(self, block_id);
+  if (block == NULL || self->repository == NULL) {
+    return;
+  }
+  const char *hash = NULL;
+  switch (block->kind) {
+    case F_BLOCK_IMAGE: hash = block->content.image.asset; break;
+    case F_BLOCK_FILE: hash = block->content.file.asset; break;
+    case F_BLOCK_AUDIO: hash = block->content.audio.asset; break;
+    case F_BLOCK_VIDEO: hash = block->content.video.asset; break;
+    default: return;
+  }
+  char *path = f_repository_asset_path(self->repository, hash);
+  if (path == NULL) {
+    show_error(self, "No encontramos este archivo");
+    return;
+  }
+  char *uri = g_filename_to_uri(path, NULL, NULL);
+  GError *error = NULL;
+  if (uri != NULL && !g_app_info_launch_default_for_uri(uri, NULL, &error)) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+  }
+  g_free(uri);
+  g_free(path);
+}
+
+/* ---------------------------------------------------------- file dialogs */
+
+typedef enum { PICK_OPEN_VAULT = 0, PICK_CREATE_VAULT } PickKind;
+
+typedef struct {
+  FWindow *window;
+  PickKind kind;
+} PickRequest;
+
+static void on_pick_done(GObject *source, GAsyncResult *result, gpointer data) {
+  PickRequest *request = data;
+  FWindow *self = request->window;
+  GError *error = NULL;
+  GFile *file = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(source),
+                                                    result, &error);
+  if (file != NULL) {
+    char *path = g_file_get_path(file);
+    if (request->kind == PICK_OPEN_VAULT) {
+      GError *local = NULL;
+      if (!f_window_open_vault(self, path, &local)) {
+        if (local != NULL) {
+          show_error(self, local->message);
+          g_clear_error(&local);
+        }
+      }
+    } else {
+      GError *local = NULL;
+      char *name = g_path_get_basename(path);
+      FVault *vault = f_vault_init(path, name, &local);
+      g_free(name);
+      if (vault == NULL) {
+        if (local != NULL) {
+          show_error(self, local->message);
+          g_clear_error(&local);
+        }
+      } else {
+        f_vault_free(vault);
+        if (!f_window_open_vault(self, path, &local)) {
+          if (local != NULL) {
+            show_error(self, local->message);
+            g_clear_error(&local);
+          }
+        }
+      }
+    }
+    g_free(path);
+    g_object_unref(file);
+  } else if (error != NULL && !g_error_matches(error, GTK_DIALOG_ERROR,
+                                               GTK_DIALOG_ERROR_DISMISSED)) {
+    show_error(self, error->message);
+  }
+  g_clear_error(&error);
+  g_object_unref(self);
+  g_free(request);
+}
+
+static void pick_folder(FWindow *self, PickKind kind) {
+  GtkFileDialog *dialog = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dialog, kind == PICK_OPEN_VAULT ? "Abrir bóveda"
+                                                            : "Crear bóveda");
+  PickRequest *request = g_new0(PickRequest, 1);
+  request->window = g_object_ref(self);
+  request->kind = kind;
+  gtk_file_dialog_select_folder(dialog, GTK_WINDOW(self), NULL, on_pick_done,
+                                request);
+  g_object_unref(dialog);
+}
+
+static void on_open_vault(GSimpleAction *action, GVariant *parameter,
+                          gpointer data) {
+  FWindow *self = data;
+  pick_folder(self, PICK_OPEN_VAULT);
+}
+
+static void on_create_vault(GSimpleAction *action, GVariant *parameter,
+                            gpointer data) {
+  FWindow *self = data;
+  pick_folder(self, PICK_CREATE_VAULT);
+}
+
+typedef struct {
+  FWindow *window;
+  FExportFormat format;
+} ExportRequest;
+
+static void on_export_done(GObject *source, GAsyncResult *result, gpointer data) {
+  ExportRequest *request = data;
+  FWindow *self = request->window;
+  GError *error = NULL;
+  GFile *file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), result,
+                                           &error);
+  if (file != NULL) {
+    char *path = g_file_get_path(file);
+    flush_save(self);
+    GError *local = NULL;
+    if (self->note != NULL &&
+        f_export_note(self->note, request->format, path,
+                      f_repository_vault(self->repository), &local)) {
+      char *message = g_strdup_printf("Exportado a %s", path);
+      set_status(self, message);
+      g_free(message);
+    } else if (local != NULL) {
+      show_error(self, local->message);
+      g_clear_error(&local);
+    }
+    g_free(path);
+    g_object_unref(file);
+  } else if (error != NULL && !g_error_matches(error, GTK_DIALOG_ERROR,
+                                               GTK_DIALOG_ERROR_DISMISSED)) {
+    show_error(self, error->message);
+  }
+  g_clear_error(&error);
+  g_object_unref(self);
+  g_free(request);
+}
+
+static void export_current(FWindow *self, FExportFormat format) {
+  if (self->note == NULL) {
+    return;
+  }
+  GtkFileDialog *dialog = gtk_file_dialog_new();
+  char *title = f_note_display_title(self->note);
+  char *suggested = g_strdup_printf("%s.%s", title, f_export_extension(format));
+  g_free(title);
+  gtk_file_dialog_set_initial_name(dialog, suggested);
+  g_free(suggested);
+  gtk_file_dialog_set_title(dialog, "Exportar nota");
+  GtkFileFilter *filter = gtk_file_filter_new();
+  gtk_file_filter_set_name(filter, f_export_label(format));
+  gtk_file_filter_add_suffix(filter, f_export_extension(format));
+  GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+  g_list_store_append(filters, filter);
+  gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+  gtk_file_dialog_set_default_filter(dialog, filter);
+  ExportRequest *request = g_new0(ExportRequest, 1);
+  request->window = g_object_ref(self);
+  request->format = format;
+  gtk_file_dialog_save(dialog, GTK_WINDOW(self), NULL, on_export_done, request);
+  g_object_unref(dialog);
+  g_object_unref(filters);
+  g_object_unref(filter);
+}
+
+static void on_export_md(GSimpleAction *action, GVariant *parameter,
+                         gpointer data) {
+  FWindow *self = data;
+  export_current(self, F_EXPORT_MARKDOWN);
+}
+
+static void on_export_html(GSimpleAction *action, GVariant *parameter,
+                           gpointer data) {
+  FWindow *self = data;
+  export_current(self, F_EXPORT_HTML);
+}
+
+static void on_export_pdf(GSimpleAction *action, GVariant *parameter,
+                          gpointer data) {
+  FWindow *self = data;
+  export_current(self, F_EXPORT_PDF);
+}
+
+static void on_import_markdown_chosen(GObject *source, GAsyncResult *result,
+                                      gpointer data) {
+  FWindow *self = data;
+  GError *error = NULL;
+  GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result,
+                                           &error);
+  if (file != NULL) {
+    char *path = g_file_get_path(file);
+    gsize length = 0;
+    char *bytes = NULL;
+    if (path != NULL &&
+        g_file_get_contents(path, &bytes, &length, NULL)) {
+      char *title = g_path_get_basename(path);
+      FNote *note = f_import_markdown(bytes, title);
+      g_free(title);
+      g_free(bytes);
+      if (self->book_id != NULL) {
+        GError *local = NULL;
+        if (f_repository_save_note(self->repository, self->book_id, note,
+                                   &local)) {
+          char *id = g_strdup(note->id);
+          f_note_free(note);
+          refresh_notes(self);
+          open_note(self, self->book_id, id);
+          g_free(id);
+        } else if (local != NULL) {
+          show_error(self, local->message);
+          g_clear_error(&local);
+          f_note_free(note);
+        }
+      } else {
+        f_note_free(note);
+        show_error(self, "Selecciona un libro antes de importar");
+      }
+    }
+    g_free(path);
+    g_object_unref(file);
+  } else if (error != NULL && !g_error_matches(error, GTK_DIALOG_ERROR,
+                                               GTK_DIALOG_ERROR_DISMISSED)) {
+    show_error(self, error->message);
+  }
+  g_clear_error(&error);
+  g_object_unref(self);
+}
+
+static void on_import_markdown(GSimpleAction *action, GVariant *parameter,
+                               gpointer data) {
+  FWindow *self = data;
+  if (self->repository == NULL) {
+    return;
+  }
+  GtkFileDialog *dialog = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dialog, "Importar Markdown");
+  GtkFileFilter *filter = gtk_file_filter_new();
+  gtk_file_filter_set_name(filter, "Markdown");
+  gtk_file_filter_add_suffix(filter, "md");
+  gtk_file_filter_add_suffix(filter, "markdown");
+  gtk_file_filter_add_suffix(filter, "txt");
+  GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+  g_list_store_append(filters, filter);
+  gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+  gtk_file_dialog_set_default_filter(dialog, filter);
+  gtk_file_dialog_open(dialog, GTK_WINDOW(self), NULL,
+                       on_import_markdown_chosen, g_object_ref(self));
+  g_object_unref(dialog);
+  g_object_unref(filters);
+  g_object_unref(filter);
+}
+
+static void on_rebuild_index(GSimpleAction *action, GVariant *parameter,
+                             gpointer data) {
+  FWindow *self = data;
+  if (self->repository == NULL) {
+    return;
+  }
+  set_status(self, "Reconstruyendo el índice…");
+  GError *error = NULL;
+  if (f_repository_rebuild_index(self->repository, &error)) {
+    set_status(self, "Índice reconstruido");
+  } else {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+  }
+}
+
+/* ---------------------------------------------------------- preferences */
+
+typedef struct {
+  FWindow *window;
+  GtkWidget *dialog;
+  GtkWidget *theme;
+  GtkWidget *grid;
+  GtkWidget *snap;
+  GtkWidget *cutoff;
+  GtkWidget *timezone;
+  GtkWidget *autosave;
+} Preferences;
+
+static void preferences_free(Preferences *prefs) {
+  g_free(prefs);
+}
+
+static void on_preferences_save(GtkButton *button, Preferences *prefs) {
+  FWindow *self = prefs->window;
+  GtkStringObject *theme = GTK_STRING_OBJECT(
+      gtk_drop_down_get_selected_item(GTK_DROP_DOWN(prefs->theme)));
+  f_settings_set_string(self->settings, "appearance.theme",
+                        theme == NULL ? "system" : gtk_string_object_get_string(theme));
+  f_settings_set_bool(self->settings, "canvas.show_grid",
+                      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->grid)));
+  f_settings_set_bool(self->settings, "canvas.snap",
+                      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->snap)));
+  f_settings_set_int(self->settings, "daily.cutoff_hour",
+                     (int64_t)gtk_spin_button_get_value_as_int(
+                         GTK_SPIN_BUTTON(prefs->cutoff)));
+  f_settings_set_string(
+      self->settings, "daily.timezone",
+      gtk_editable_get_text(GTK_EDITABLE(prefs->timezone)));
+  f_settings_set_int(self->settings, "editor.autosave_ms",
+                     (int64_t)gtk_spin_button_get_value_as_int(
+                         GTK_SPIN_BUTTON(prefs->autosave)));
+  f_settings_save(self->settings, NULL);
+  apply_theme(self);
+  f_canvas_set_grid(self->canvas,
+                    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->grid)));
+  f_canvas_set_snap(self->canvas,
+                    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->snap)));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->grid_button),
+                              gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->grid)));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->snap_button),
+                              gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->snap)));
+  gtk_window_destroy(GTK_WINDOW(prefs->dialog));
+  schedule_state_save(self);
+}
+
+static GtkWidget *prefs_row(GtkWidget *grid, int row, const char *label,
+                           GtkWidget *control) {
+  GtkWidget *caption = gtk_label_new(label);
+  gtk_label_set_xalign(GTK_LABEL(caption), 0);
+  gtk_widget_set_hexpand(control, TRUE);
+  gtk_grid_attach(GTK_GRID(grid), caption, 0, row, 1, 1);
+  gtk_grid_attach(GTK_GRID(grid), control, 1, row, 1, 1);
+  return control;
+}
+
+static void on_preferences(GSimpleAction *action, GVariant *parameter,
+                           gpointer data) {
+  FWindow *self = data;
+  Preferences *prefs = g_new0(Preferences, 1);
+  prefs->window = self;
+  prefs->dialog = gtk_window_new();
+  gtk_window_set_title(GTK_WINDOW(prefs->dialog), "Preferencias");
+  gtk_window_set_modal(GTK_WINDOW(prefs->dialog), TRUE);
+  gtk_window_set_transient_for(GTK_WINDOW(prefs->dialog), GTK_WINDOW(self));
+  gtk_window_set_default_size(GTK_WINDOW(prefs->dialog), 460, -1);
+  g_object_set_data_full(G_OBJECT(prefs->dialog), "preferences", prefs,
+                         (GDestroyNotify)preferences_free);
+
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+  gtk_widget_set_margin_start(box, 18);
+  gtk_widget_set_margin_end(box, 18);
+  gtk_widget_set_margin_top(box, 18);
+  gtk_widget_set_margin_bottom(box, 18);
+  gtk_window_set_child(GTK_WINDOW(prefs->dialog), box);
+  GtkWidget *grid = gtk_grid_new();
+  gtk_grid_set_row_spacing(GTK_GRID(grid), 10);
+  gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
+  gtk_box_append(GTK_BOX(box), grid);
+
+  const char *themes[] = {"system", "light", "dark", NULL};
+  prefs->theme = gtk_drop_down_new_from_strings(themes);
+  const char *current_theme =
+      f_settings_string(self->settings, "appearance.theme", "system");
+  for (guint i = 0; i < 3; i++) {
+    if (strcmp(themes[i], current_theme) == 0) {
+      gtk_drop_down_set_selected(GTK_DROP_DOWN(prefs->theme), i);
+      break;
+    }
+  }
+  prefs_row(grid, 0, "Tema", prefs->theme);
+
+  prefs->grid = gtk_toggle_button_new();
+  gtk_toggle_button_set_active(
+      GTK_TOGGLE_BUTTON(prefs->grid),
+      f_settings_bool(self->settings, "canvas.show_grid", false));
+  prefs_row(grid, 1, "Cuadrícula", prefs->grid);
+
+  prefs->snap = gtk_toggle_button_new();
+  gtk_toggle_button_set_active(
+      GTK_TOGGLE_BUTTON(prefs->snap),
+      f_settings_bool(self->settings, "canvas.snap", true));
+  prefs_row(grid, 2, "Guías inteligentes", prefs->snap);
+
+  prefs->cutoff = gtk_spin_button_new_with_range(0, 23, 1);
+  gtk_spin_button_set_value(
+      GTK_SPIN_BUTTON(prefs->cutoff),
+      (double)f_settings_int(self->settings, "daily.cutoff_hour", 4));
+  prefs_row(grid, 3, "Hora de corte del día", prefs->cutoff);
+
+  prefs->timezone = gtk_entry_new();
+  gtk_editable_set_text(
+      GTK_EDITABLE(prefs->timezone),
+      f_settings_string(self->settings, "daily.timezone", "system"));
+  prefs_row(grid, 4, "Zona horaria (IANA)", prefs->timezone);
+
+  prefs->autosave = gtk_spin_button_new_with_range(200, 10000, 100);
+  gtk_spin_button_set_value(
+      GTK_SPIN_BUTTON(prefs->autosave),
+      (double)f_settings_int(self->settings, "editor.autosave_ms", 800));
+  prefs_row(grid, 5, "Autoguardado (ms)", prefs->autosave);
+
+  GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+  GtkWidget *cancel = gtk_button_new_with_label("Cancelar");
+  g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy),
+                           prefs->dialog);
+  GtkWidget *save = gtk_button_new_with_label("Guardar");
+  gtk_widget_add_css_class(save, "suggested-action");
+  g_signal_connect(save, "clicked", G_CALLBACK(on_preferences_save), prefs);
+  gtk_box_append(GTK_BOX(buttons), cancel);
+  gtk_box_append(GTK_BOX(buttons), save);
+  gtk_box_append(GTK_BOX(box), buttons);
+
+  gtk_window_present(GTK_WINDOW(prefs->dialog));
+}
+
+static void on_about(GSimpleAction *action, GVariant *parameter, gpointer data) {
+  FWindow *self = data;
+  GtkAlertDialog *alert = gtk_alert_dialog_new("Folio %s", "1.0.0-c1");
+  gtk_alert_dialog_set_detail(
+      alert,
+      "Notas libres sobre un lienzo infinito.\n"
+      "Migración de Rust a C11 + GTK4 + Cairo/Pango.\n"
+      "Licencia GPL-3.0-or-later.");
+  gtk_alert_dialog_show(alert, GTK_WINDOW(self));
+  g_object_unref(alert);
+}
+
+static void apply_theme(FWindow *self) {
+  const char *theme =
+      f_settings_string(self->settings, "appearance.theme", "system");
+  AdwStyleManager *manager = adw_style_manager_get_default();
+  if (strcmp(theme, "dark") == 0) {
+    adw_style_manager_set_color_scheme(manager, ADW_COLOR_SCHEME_FORCE_DARK);
+  } else if (strcmp(theme, "light") == 0) {
+    adw_style_manager_set_color_scheme(manager, ADW_COLOR_SCHEME_FORCE_LIGHT);
+  } else {
+    adw_style_manager_set_color_scheme(manager, ADW_COLOR_SCHEME_DEFAULT);
+  }
+  bool dark = adw_style_manager_get_dark(manager);
+  if (self->canvas != NULL) {
+    f_canvas_set_theme(self->canvas, f_theme_for(dark));
+  }
+}
+
+/* ---------------------------------------------------------- UI assembly */
+
+static void on_welcome_open(GtkButton *button, FWindow *self) {
+  pick_folder(self, PICK_OPEN_VAULT);
+}
+
+static void on_welcome_create(GtkButton *button, FWindow *self) {
+  pick_folder(self, PICK_CREATE_VAULT);
+}
+
+static GtkWidget *build_welcome(FWindow *self) {
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+  gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+  GtkWidget *title = gtk_label_new("Folio");
+  gtk_widget_add_css_class(title, "title-1");
+  gtk_box_append(GTK_BOX(box), title);
+  GtkWidget *subtitle =
+      gtk_label_new("Notas libres sobre un lienzo infinito");
+  gtk_widget_add_css_class(subtitle, "dim-label");
+  gtk_box_append(GTK_BOX(box), subtitle);
+  GtkWidget *open = gtk_button_new_with_label("Abrir bóveda");
+  gtk_widget_add_css_class(open, "suggested-action");
+  gtk_widget_set_size_request(open, 240, -1);
+  g_signal_connect(open, "clicked", G_CALLBACK(on_welcome_open), self);
+  gtk_box_append(GTK_BOX(box), open);
+  GtkWidget *create = gtk_button_new_with_label("Crear bóveda");
+  gtk_widget_set_size_request(create, 240, -1);
+  g_signal_connect(create, "clicked", G_CALLBACK(on_welcome_create), self);
+  gtk_box_append(GTK_BOX(box), create);
+  return box;
+}
+
+static GtkWidget *build_toolbar_button(const char *icon, const char *tooltip,
+                                       GCallback callback, FWindow *self) {
+  GtkWidget *button = gtk_button_new_from_icon_name(icon);
+  gtk_widget_set_tooltip_text(button, tooltip);
+  gtk_widget_add_css_class(button, "flat");
+  g_signal_connect(button, "clicked", callback, self);
+  return button;
+}
+
+static GtkWidget *build_workspace(FWindow *self) {
+  GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+  gtk_paned_set_position(GTK_PANED(paned), 210);
+
+  /* Sidebar de libros. */
+  GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_margin_start(sidebar, 6);
+  gtk_widget_set_margin_end(sidebar, 6);
+  gtk_widget_set_margin_top(sidebar, 6);
+  gtk_widget_set_margin_bottom(sidebar, 6);
+  GtkWidget *sidebar_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  GtkWidget *sidebar_title = gtk_label_new("Libros");
+  gtk_label_set_xalign(GTK_LABEL(sidebar_title), 0);
+  gtk_widget_add_css_class(sidebar_title, "heading");
+  gtk_box_append(GTK_BOX(sidebar_header), sidebar_title);
+  GtkWidget *new_book = gtk_button_new_from_icon_name("list-add-symbolic");
+  gtk_widget_add_css_class(new_book, "flat");
+  gtk_widget_set_hexpand(new_book, FALSE);
+  g_signal_connect(new_book, "clicked", G_CALLBACK(on_new_book_button), self);
+  gtk_box_append(GTK_BOX(sidebar_header), new_book);
+  gtk_box_append(GTK_BOX(sidebar), sidebar_header);
+  GtkWidget *books_scroll = gtk_scrolled_window_new();
+  gtk_widget_set_vexpand(books_scroll, TRUE);
+  self->book_list = gtk_list_box_new();
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->book_list),
+                                  GTK_SELECTION_SINGLE);
+  gtk_widget_add_css_class(self->book_list, "navigation-sidebar");
+  g_signal_connect(self->book_list, "row-activated",
+                   G_CALLBACK(on_book_activated), self);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(books_scroll),
+                                self->book_list);
+  gtk_box_append(GTK_BOX(sidebar), books_scroll);
+  GtkWidget *today = gtk_button_new_with_label("Libro de hoy");
+  g_signal_connect(today, "clicked", G_CALLBACK(on_today_button), self);
+  gtk_box_append(GTK_BOX(sidebar), today);
+  gtk_paned_set_start_child(GTK_PANED(paned), sidebar);
+
+  /* Notas + editor. */
+  GtkWidget *right_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+  gtk_paned_set_position(GTK_PANED(right_paned), 280);
+
+  GtkWidget *notes_pane = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_margin_start(notes_pane, 6);
+  gtk_widget_set_margin_end(notes_pane, 6);
+  gtk_widget_set_margin_top(notes_pane, 6);
+  gtk_widget_set_margin_bottom(notes_pane, 6);
+  self->search_entry = gtk_search_entry_new();
+  gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->search_entry),
+                                        "Buscar en la bóveda");
+  g_signal_connect(self->search_entry, "search-changed",
+                   G_CALLBACK(on_search_changed), self);
+  gtk_box_append(GTK_BOX(notes_pane), self->search_entry);
+  self->notes_header = gtk_label_new("Notas");
+  gtk_label_set_xalign(GTK_LABEL(self->notes_header), 0);
+  gtk_widget_add_css_class(self->notes_header, "heading");
+  gtk_box_append(GTK_BOX(notes_pane), self->notes_header);
+  GtkWidget *notes_scroll = gtk_scrolled_window_new();
+  gtk_widget_set_vexpand(notes_scroll, TRUE);
+  self->note_list = gtk_list_box_new();
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->note_list),
+                                  GTK_SELECTION_SINGLE);
+  gtk_widget_add_css_class(self->note_list, "navigation-sidebar");
+  g_signal_connect(self->note_list, "row-activated",
+                   G_CALLBACK(on_note_activated), self);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(notes_scroll),
+                                self->note_list);
+  gtk_box_append(GTK_BOX(notes_pane), notes_scroll);
+  self->notes_empty = gtk_label_new("Este libro aún no tiene notas");
+  gtk_widget_add_css_class(self->notes_empty, "dim-label");
+  gtk_widget_set_visible(self->notes_empty, FALSE);
+  gtk_box_append(GTK_BOX(notes_pane), self->notes_empty);
+  GtkWidget *new_note = gtk_button_new_with_label("Nueva nota");
+  gtk_widget_add_css_class(new_note, "suggested-action");
+  g_signal_connect(new_note, "clicked", G_CALLBACK(on_new_note), self);
+  gtk_box_append(GTK_BOX(notes_pane), new_note);
+  gtk_paned_set_start_child(GTK_PANED(right_paned), notes_pane);
+
+  GtkWidget *editor_pane = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  GtkWidget *note_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_margin_start(note_header, 10);
+  gtk_widget_set_margin_end(note_header, 10);
+  gtk_widget_set_margin_top(note_header, 8);
+  gtk_widget_set_margin_bottom(note_header, 4);
+  self->title_entry = gtk_entry_new();
+  gtk_entry_set_placeholder_text(GTK_ENTRY(self->title_entry), "Sin título");
+  gtk_widget_set_hexpand(self->title_entry, TRUE);
+  g_signal_connect(self->title_entry, "changed",
+                   G_CALLBACK(on_title_changed), self);
+  gtk_box_append(GTK_BOX(note_header), self->title_entry);
+  self->delete_button = gtk_button_new_from_icon_name("user-trash-symbolic");
+  gtk_widget_set_tooltip_text(self->delete_button, "Eliminar nota");
+  gtk_widget_add_css_class(self->delete_button, "flat");
+  g_signal_connect(self->delete_button, "clicked", G_CALLBACK(on_delete_note),
+                   self);
+  gtk_box_append(GTK_BOX(note_header), self->delete_button);
+  gtk_box_append(GTK_BOX(editor_pane), note_header);
+
+  GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+  gtk_widget_set_margin_start(toolbar, 8);
+  gtk_widget_set_margin_end(toolbar, 8);
+  gtk_widget_set_margin_bottom(toolbar, 4);
+  GtkWidget *add_text = build_toolbar_button("insert-text-symbolic",
+                                             "Añadir texto", G_CALLBACK(on_add_text), self);
+  GtkWidget *add_image = build_toolbar_button(
+      "image-x-generic-symbolic", "Añadir imagen", G_CALLBACK(on_add_image), self);
+  GtkWidget *add_table = build_toolbar_button(
+      "view-grid-symbolic", "Añadir tabla", G_CALLBACK(on_add_table), self);
+  GtkWidget *add_drawing = build_toolbar_button(
+      "document-edit-symbolic", "Añadir dibujo", G_CALLBACK(on_add_drawing), self);
+  GtkWidget *add_web = build_toolbar_button(
+      "web-browser-symbolic", "Añadir web", G_CALLBACK(on_add_web), self);
+  gtk_box_append(GTK_BOX(toolbar), add_text);
+  gtk_box_append(GTK_BOX(toolbar), add_image);
+  gtk_box_append(GTK_BOX(toolbar), add_table);
+  gtk_box_append(GTK_BOX(toolbar), add_drawing);
+  gtk_box_append(GTK_BOX(toolbar), add_web);
+  self->plugin_button = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(self->plugin_button),
+                                "application-x-executable-symbolic");
+  gtk_widget_set_tooltip_text(self->plugin_button, "Insertar bloque de plugin");
+  gtk_widget_add_css_class(self->plugin_button, "flat");
+  gtk_box_append(GTK_BOX(toolbar), self->plugin_button);
+  GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+  gtk_box_append(GTK_BOX(toolbar), sep);
+  self->grid_button = gtk_toggle_button_new();
+  gtk_button_set_child(GTK_BUTTON(self->grid_button),
+                       gtk_image_new_from_icon_name("view-grid-symbolic"));
+  gtk_widget_set_tooltip_text(self->grid_button, "Cuadrícula");
+  gtk_widget_add_css_class(self->grid_button, "flat");
+  g_signal_connect(self->grid_button, "toggled", G_CALLBACK(on_grid_toggled),
+                   self);
+  gtk_box_append(GTK_BOX(toolbar), self->grid_button);
+  self->snap_button = gtk_toggle_button_new();
+  gtk_button_set_child(GTK_BUTTON(self->snap_button),
+                       gtk_image_new_from_icon_name("snap-bounding-box-symbolic"));
+  gtk_widget_set_tooltip_text(self->snap_button, "Guías inteligentes");
+  gtk_widget_add_css_class(self->snap_button, "flat");
+  g_signal_connect(self->snap_button, "toggled", G_CALLBACK(on_snap_toggled),
+                   self);
+  gtk_box_append(GTK_BOX(toolbar), self->snap_button);
+  GtkWidget *zoom_out = build_toolbar_button(
+      "zoom-out-symbolic", "Alejar", G_CALLBACK(on_zoom_out), self);
+  gtk_box_append(GTK_BOX(toolbar), zoom_out);
+  self->zoom_label = gtk_label_new("100 %");
+  gtk_widget_set_size_request(self->zoom_label, 52, -1);
+  gtk_box_append(GTK_BOX(toolbar), self->zoom_label);
+  GtkWidget *zoom_in = build_toolbar_button(
+      "zoom-in-symbolic", "Acercar", G_CALLBACK(on_zoom_in), self);
+  gtk_box_append(GTK_BOX(toolbar), zoom_in);
+  GtkWidget *fit = build_toolbar_button("zoom-fit-best-symbolic",
+                                        "Ajustar a la vista",
+                                        G_CALLBACK(on_fit), self);
+  gtk_box_append(GTK_BOX(toolbar), fit);
+  GtkWidget *recompose = build_toolbar_button(
+      "view-sort-ascending-symbolic", "Recomponer", G_CALLBACK(on_recompose),
+      self);
+  gtk_box_append(GTK_BOX(toolbar), recompose);
+  self->align_button = gtk_button_new_from_icon_name("format-justify-left-symbolic");
+  gtk_widget_set_tooltip_text(self->align_button, "Alinear selección");
+  gtk_widget_add_css_class(self->align_button, "flat");
+  gtk_widget_set_sensitive(self->align_button, FALSE);
+  g_signal_connect(self->align_button, "clicked", G_CALLBACK(on_align), self);
+  gtk_box_append(GTK_BOX(toolbar), self->align_button);
+  self->align_popover = gtk_popover_new();
+  GtkWidget *align_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+  gtk_widget_set_margin_start(align_box, 6);
+  gtk_widget_set_margin_end(align_box, 6);
+  gtk_widget_set_margin_top(align_box, 6);
+  gtk_widget_set_margin_bottom(align_box, 6);
+  static const char *const align_labels[] = {
+      "Izquierda", "Centro horizontal", "Derecha",
+      "Arriba", "Centro vertical", "Abajo"};
+  for (int i = 0; i < 6; i++) {
+    GtkWidget *item = gtk_button_new_with_label(align_labels[i]);
+    g_object_set_data(G_OBJECT(item), "align-mode", GINT_TO_POINTER(i));
+    g_signal_connect(item, "clicked", G_CALLBACK(on_align_item), self);
+    gtk_box_append(GTK_BOX(align_box), item);
+  }
+  gtk_popover_set_child(GTK_POPOVER(self->align_popover), align_box);
+  gtk_widget_set_parent(self->align_popover, self->align_button);
+  gtk_box_append(GTK_BOX(editor_pane), toolbar);
+
+  self->canvas = f_canvas_new();
+  self->canvas_widget = GTK_WIDGET(self->canvas);
+  gtk_widget_set_hexpand(self->canvas_widget, TRUE);
+  gtk_widget_set_vexpand(self->canvas_widget, TRUE);
+  f_canvas_set_asset_resolver(self->canvas, resolve_asset, self);
+  g_signal_connect(self->canvas, "changed", G_CALLBACK(on_note_changed), self);
+  g_signal_connect(self->canvas, "selection-changed",
+                   G_CALLBACK(on_selection_changed), self);
+  g_signal_connect(self->canvas, "viewport-changed",
+                   G_CALLBACK(on_viewport_changed), self);
+  g_signal_connect(self->canvas, "edit-drawing", G_CALLBACK(on_edit_drawing),
+                   self);
+  g_signal_connect(self->canvas, "open-web", G_CALLBACK(on_open_web), self);
+  g_signal_connect(self->canvas, "open-asset", G_CALLBACK(on_open_asset), self);
+  gtk_box_append(GTK_BOX(editor_pane), self->canvas_widget);
+  GtkDropTarget *drop_target = gtk_drop_target_new(G_TYPE_FILE, GDK_ACTION_COPY);
+  g_signal_connect(drop_target, "drop", G_CALLBACK(on_file_dropped), self);
+  gtk_widget_add_controller(self->canvas_widget, GTK_EVENT_CONTROLLER(drop_target));
+
+  GtkWidget *status_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_margin_start(status_bar, 10);
+  gtk_widget_set_margin_end(status_bar, 10);
+  gtk_widget_set_margin_top(status_bar, 3);
+  gtk_widget_set_margin_bottom(status_bar, 3);
+  self->status_label = gtk_label_new("Sin nota");
+  gtk_label_set_xalign(GTK_LABEL(self->status_label), 0);
+  gtk_widget_add_css_class(self->status_label, "caption");
+  gtk_widget_add_css_class(self->status_label, "dim-label");
+  self->save_label = gtk_label_new("");
+  gtk_widget_add_css_class(self->save_label, "caption");
+  gtk_widget_add_css_class(self->save_label, "dim-label");
+  gtk_box_append(GTK_BOX(status_bar), self->status_label);
+  gtk_box_append(GTK_BOX(status_bar), self->save_label);
+  gtk_box_append(GTK_BOX(editor_pane), status_bar);
+
+  gtk_paned_set_end_child(GTK_PANED(right_paned), editor_pane);
+  gtk_paned_set_end_child(GTK_PANED(paned), right_paned);
+  return paned;
+}
+
+/* ---------------------------------------------------------- public API */
+
+bool f_window_open_vault(FWindow *window, const char *path, GError **error) {
+  flush_save(window);
+  save_view(window);
+  FRepository *repository = f_repository_open(path, error);
+  if (repository == NULL) {
+    return false;
+  }
+  if (window->repository != NULL) {
+    f_repository_free(window->repository);
+  }
+  window->repository = repository;
+  if (window->plugins != NULL) {
+    f_plugins_free(window->plugins);
+  }
+  window->plugins = f_plugins_load(
+      f_repository_vault(repository),
+      f_settings_bool(window->settings, "plugins.enabled", true), NULL);
+  f_canvas_set_plugin_handlers(window->canvas, plugin_render_cb, plugin_event_cb,
+                              window);
+  rebuild_plugin_menu(window);
+  f_note_free(window->note);
+  window->note = NULL;
+  g_free(window->book_id);
+  window->book_id = NULL;
+  g_free(window->note_id);
+  window->note_id = NULL;
+  f_canvas_set_note(window->canvas, NULL);
+  refresh_books(window);
+  gtk_stack_set_visible_child_name(GTK_STACK(window->stack), "workspace");
+
+  f_state_set_last_vault(window->state, path);
+  f_state_save(window->state);
+
+  /* Restore last location, or select the first book. */
+  const char *book_id = NULL;
+  const char *note_id = NULL;
+  f_state_last_location(window->state, &book_id, &note_id);
+  GPtrArray *books = f_repository_books(repository);
+  if (books->len > 0) {
+    const char *target = book_id;
+    bool exists = false;
+    if (target != NULL) {
+      for (guint i = 0; i < books->len; i++) {
+        FBook *book = g_ptr_array_index(books, i);
+        if (strcmp(book->id, target) == 0) {
+          exists = true;
+          break;
+        }
+      }
+    }
+    if (!exists) {
+      target = ((FBook *)g_ptr_array_index(books, 0))->id;
+    }
+    select_book(window, target);
+    if (note_id != NULL) {
+      open_note(window, target, note_id);
+    }
+  }
+  if (f_index_is_empty(f_repository_index(repository))) {
+    GError *local = NULL;
+    f_repository_rebuild_index(repository, &local);
+    g_clear_error(&local);
+  }
+  f_diag_startup_report("vault-opened");
+  return true;
+}
+
+void f_window_show_welcome(FWindow *window) {
+  gtk_stack_set_visible_child_name(GTK_STACK(window->stack), "welcome");
+}
+
+FWindow *f_window_new(FolioApp *app) {
+  FWindow *self = g_object_new(F_TYPE_WINDOW, "application",
+                               G_APPLICATION(app), NULL);
+  self->app = app;
+  build_window(self);
+  return self;
+}
+
+static gboolean on_close_request(GtkWindow *window, FWindow *self) {
+  if (self->save_timeout != 0) {
+    g_source_remove(self->save_timeout);
+    self->save_timeout = 0;
+  }
+  if (self->state_timeout != 0) {
+    g_source_remove(self->state_timeout);
+    self->state_timeout = 0;
+  }
+  flush_save(self);
+  save_window_state(self);
+  return FALSE;
+}
+
+static void f_window_dispose(GObject *object) {
+  FWindow *self = F_WINDOW(object);
+  if (self->save_timeout != 0) {
+    g_source_remove(self->save_timeout);
+    self->save_timeout = 0;
+  }
+  if (self->state_timeout != 0) {
+    g_source_remove(self->state_timeout);
+    self->state_timeout = 0;
+  }
+  g_clear_pointer(&self->note, f_note_free);
+  g_clear_pointer(&self->plugins, f_plugins_free);
+  g_clear_pointer(&self->repository, f_repository_free);
+  g_clear_pointer(&self->book_id, g_free);
+  g_clear_pointer(&self->note_id, g_free);
+  G_OBJECT_CLASS(f_window_parent_class)->dispose(object);
+}
+
+static const GActionEntry WINDOW_ACTIONS[] = {
+    {"open-vault", on_open_vault, NULL, NULL, NULL},
+    {"create-vault", on_create_vault, NULL, NULL, NULL},
+    {"new-book", on_new_book, NULL, NULL, NULL},
+    {"today", on_today, NULL, NULL, NULL},
+    {"new-note", on_new_note_action, NULL, NULL, NULL},
+    {"delete-note", on_delete_note_action, NULL, NULL, NULL},
+    {"preferences", on_preferences, NULL, NULL, NULL},
+    {"export-md", on_export_md, NULL, NULL, NULL},
+    {"export-html", on_export_html, NULL, NULL, NULL},
+    {"export-pdf", on_export_pdf, NULL, NULL, NULL},
+    {"rebuild-index", on_rebuild_index, NULL, NULL, NULL},
+    {"insert-plugin", on_insert_plugin, "s", NULL, NULL},
+    {"import-markdown", on_import_markdown, NULL, NULL, NULL},
+    {"about", on_about, NULL, NULL, NULL},
+};
+
+static GMenuModel *build_menu(void) {
+  GMenu *menu = g_menu_new();
+  GMenu *file = g_menu_new();
+  g_menu_append(file, "Abrir bóveda…", "win.open-vault");
+  g_menu_append(file, "Crear bóveda…", "win.create-vault");
+  g_menu_append(file, "Nuevo libro…", "win.new-book");
+  g_menu_append(file, "Libro de hoy", "win.today");
+  g_menu_append(file, "Nueva nota", "win.new-note");
+  g_menu_append(file, "Importar Markdown…", "win.import-markdown");
+  GMenu *export = g_menu_new();
+  g_menu_append(export, "Markdown…", "win.export-md");
+  g_menu_append(export, "HTML…", "win.export-html");
+  g_menu_append(export, "PDF…", "win.export-pdf");
+  g_menu_append_submenu(file, "Exportar", G_MENU_MODEL(export));
+  g_menu_append_submenu(menu, "Archivo", G_MENU_MODEL(file));
+  GMenu *tools = g_menu_new();
+  g_menu_append(tools, "Reconstruir índice", "win.rebuild-index");
+  g_menu_append(tools, "Preferencias", "win.preferences");
+  g_menu_append_submenu(menu, "Herramientas", G_MENU_MODEL(tools));
+  GMenu *help = g_menu_new();
+  g_menu_append(help, "Acerca de Folio", "win.about");
+  g_menu_append_submenu(menu, "Ayuda", G_MENU_MODEL(help));
+  return G_MENU_MODEL(menu);
+}
+
+static void f_window_class_init(FWindowClass *klass) {
+  GObjectClass *object_class = G_OBJECT_CLASS(klass);
+  object_class->dispose = f_window_dispose;
+}
+
+static void f_window_init(FWindow *self) {
+  self->settings = NULL;
+  gtk_window_set_title(GTK_WINDOW(self), "Folio");
+  gtk_window_set_default_size(GTK_WINDOW(self), 1280, 820);
+}
+
+/* The constructor needs the app after the object exists, so the widgets are
+ * built in a separate function invoked by f_window_new. */
+static void build_window(FWindow *self) {
+  self->settings = folio_app_settings(self->app);
+  self->state = folio_app_state(self->app);
+
+  g_action_map_add_action_entries(G_ACTION_MAP(self), WINDOW_ACTIONS,
+                                  G_N_ELEMENTS(WINDOW_ACTIONS), self);
+
+  GtkWidget *header = gtk_header_bar_new();
+  GtkWidget *menu = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu), "open-menu-symbolic");
+  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu), build_menu());
+  gtk_header_bar_pack_start(GTK_HEADER_BAR(header), menu);
+  GtkWidget *header_title = gtk_label_new("Folio");
+  gtk_widget_add_css_class(header_title, "title");
+  gtk_header_bar_set_title_widget(GTK_HEADER_BAR(header), header_title);
+  gtk_window_set_titlebar(GTK_WINDOW(self), header);
+
+  self->stack = gtk_stack_new();
+  self->welcome = build_welcome(self);
+  self->workspace = build_workspace(self);
+  gtk_stack_add_named(GTK_STACK(self->stack), self->welcome, "welcome");
+  gtk_stack_add_named(GTK_STACK(self->stack), self->workspace, "workspace");
+  gtk_window_set_child(GTK_WINDOW(self), self->stack);
+
+  g_signal_connect(self, "close-request", G_CALLBACK(on_close_request), self);
+
+  struct { const char *action; const char *accel; } accels[] = {
+      {"win.new-note", "<Control>n"},
+      {"win.preferences", "<Control>comma"},
+      {"win.open-vault", "<Control>o"},
+      {"win.export-md", "<Control>e"},
+      {"win.rebuild-index", "<Control>F5"},
+  };
+  for (size_t i = 0; i < G_N_ELEMENTS(accels); i++) {
+    const char *accelerators[] = {accels[i].accel, NULL};
+    gtk_application_set_accels_for_action(GTK_APPLICATION(self->app),
+                                          accels[i].action, accelerators);
+  }
+
+  int width = 1280;
+  int height = 820;
+  bool maximized = false;
+  f_state_window(self->state, &width, &height, &maximized);
+  gtk_window_set_default_size(GTK_WINDOW(self), width, height);
+  if (maximized) {
+    gtk_window_maximize(GTK_WINDOW(self));
+  }
+
+  apply_theme(self);
+  f_canvas_set_grid(self->canvas,
+                    f_settings_bool(self->settings, "canvas.show_grid", false));
+  f_canvas_set_snap(self->canvas,
+                    f_settings_bool(self->settings, "canvas.snap", true));
+  gtk_toggle_button_set_active(
+      GTK_TOGGLE_BUTTON(self->grid_button),
+      f_settings_bool(self->settings, "canvas.show_grid", false));
+  gtk_toggle_button_set_active(
+      GTK_TOGGLE_BUTTON(self->snap_button),
+      f_settings_bool(self->settings, "canvas.snap", true));
+  update_title_entry(self);
+  update_status(self);
+  f_diag_startup_report("window-built");
+}

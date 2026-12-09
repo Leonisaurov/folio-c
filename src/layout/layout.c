@@ -1,0 +1,467 @@
+#include "layout.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "core/model.h"
+
+FPoint f_point(double x, double y) {
+  FPoint point = {x, y};
+  return point;
+}
+
+FSize f_size(double width, double height) {
+  FSize size = {width, height};
+  return size;
+}
+
+FRect f_rect(double x, double y, double w, double h) {
+  FRect rect = {x, y, w, h};
+  return rect;
+}
+
+double f_rect_right(FRect rect) { return rect.x + rect.w; }
+
+double f_rect_bottom(FRect rect) { return rect.y + rect.h; }
+
+FPoint f_rect_center(FRect rect) {
+  return f_point(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+}
+
+bool f_rect_contains(FRect rect, FPoint point) {
+  return point.x >= rect.x && point.y >= rect.y && point.x <= f_rect_right(rect) &&
+         point.y <= f_rect_bottom(rect);
+}
+
+bool f_rect_intersects(FRect rect, FRect other) {
+  return rect.x < f_rect_right(other) && f_rect_right(rect) > other.x &&
+         rect.y < f_rect_bottom(other) && f_rect_bottom(rect) > other.y;
+}
+
+FRect f_rect_union(FRect rect, FRect other) {
+  double x = MIN(rect.x, other.x);
+  double y = MIN(rect.y, other.y);
+  double right = MAX(f_rect_right(rect), f_rect_right(other));
+  double bottom = MAX(f_rect_bottom(rect), f_rect_bottom(other));
+  return f_rect(x, y, right - x, bottom - y);
+}
+
+FRect f_rect_translated(FRect rect, double dx, double dy) {
+  return f_rect(rect.x + dx, rect.y + dy, rect.w, rect.h);
+}
+
+FRect f_rect_inset(FRect rect, double amount) {
+  return f_rect(rect.x + amount, rect.y + amount,
+                MAX(rect.w - amount * 2.0, 0.0),
+                MAX(rect.h - amount * 2.0, 0.0));
+}
+
+/* ------------------------------------------------------------- viewport */
+
+FViewport f_viewport_new(FSize size) {
+  FViewport viewport = {1.0, {0, 0}, size};
+  return viewport;
+}
+
+double f_viewport_clamp_scale(double scale) {
+  if (isnan(scale) || scale <= 0) {
+    return 1.0;
+  }
+  return CLAMP(scale, F_LAYOUT_MIN_ZOOM, F_LAYOUT_MAX_ZOOM);
+}
+
+FPoint f_viewport_screen_from_world(const FViewport *viewport, FPoint point) {
+  return f_point((point.x - viewport->offset.x) * viewport->scale,
+                 (point.y - viewport->offset.y) * viewport->scale);
+}
+
+FPoint f_viewport_world_from_screen(const FViewport *viewport, FPoint point) {
+  return f_point(point.x / viewport->scale + viewport->offset.x,
+                 point.y / viewport->scale + viewport->offset.y);
+}
+
+FRect f_viewport_visible_world(const FViewport *viewport) {
+  FPoint top_left = f_viewport_world_from_screen(viewport, f_point(0, 0));
+  return f_rect(top_left.x, top_left.y, viewport->size.width / viewport->scale,
+                viewport->size.height / viewport->scale);
+}
+
+void f_viewport_zoom_at(FViewport *viewport, FPoint screen_point,
+                        double new_scale) {
+  FPoint anchor = f_viewport_world_from_screen(viewport, screen_point);
+  viewport->scale = f_viewport_clamp_scale(new_scale);
+  viewport->offset = f_point(anchor.x - screen_point.x / viewport->scale,
+                             anchor.y - screen_point.y / viewport->scale);
+}
+
+void f_viewport_pan(FViewport *viewport, double dx_screen, double dy_screen) {
+  viewport->offset.x -= dx_screen / viewport->scale;
+  viewport->offset.y -= dy_screen / viewport->scale;
+}
+
+void f_viewport_fit(FViewport *viewport, FRect rect, double padding) {
+  if (rect.w <= 0 || rect.h <= 0) {
+    return;
+  }
+  double available_w = MAX(viewport->size.width - padding * 2.0, 1.0);
+  double available_h = MAX(viewport->size.height - padding * 2.0, 1.0);
+  double scale = MIN(available_w / rect.w, available_h / rect.h);
+  viewport->scale = f_viewport_clamp_scale(MIN(scale, 1.0));
+  FPoint center = f_rect_center(rect);
+  viewport->offset =
+      f_point(center.x - viewport->size.width / (2.0 * viewport->scale),
+              center.y - viewport->size.height / (2.0 * viewport->scale));
+}
+
+/* --------------------------------------------------------- spatial grid */
+
+typedef struct {
+  GArray *indices;
+} FGridCell;
+
+struct FSpatialGrid {
+  double cell_size;
+  GHashTable *cells; /* int64 key -> FGridCell* */
+};
+
+static gint64 grid_key(int32_t cx, int32_t cy) {
+  guint64 key = ((guint64)(guint32)cx << 32) | (guint64)(guint32)cy;
+  return (gint64)key;
+}
+
+static int32_t grid_coord(double value, double cell_size) {
+  double scaled = floor(value / cell_size);
+  if (scaled <= (double)G_MININT32) {
+    return G_MININT32;
+  }
+  if (scaled >= (double)G_MAXINT32) {
+    return G_MAXINT32;
+  }
+  return (int32_t)scaled;
+}
+
+static void grid_cell_free(FGridCell *cell) {
+  g_array_unref(cell->indices);
+  g_free(cell);
+}
+
+FSpatialGrid *f_spatial_grid_new(double cell_size) {
+  FSpatialGrid *grid = g_new0(FSpatialGrid, 1);
+  grid->cell_size = cell_size > 1.0 ? cell_size : 512.0;
+  grid->cells = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
+                                     (GDestroyNotify)grid_cell_free);
+  return grid;
+}
+
+void f_spatial_grid_insert(FSpatialGrid *grid, guint index, FRect rect) {
+  if (grid == NULL) {
+    return;
+  }
+  if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.w) ||
+      !isfinite(rect.h)) {
+    return;
+  }
+  int32_t x0 = grid_coord(rect.x, grid->cell_size);
+  int32_t y0 = grid_coord(rect.y, grid->cell_size);
+  int32_t x1 = grid_coord(f_rect_right(rect), grid->cell_size);
+  int32_t y1 = grid_coord(f_rect_bottom(rect), grid->cell_size);
+  /* Guard against absurd spans: clamp the number of touched cells. */
+  if ((int64_t)x1 - x0 > 4096 || (int64_t)y1 - y0 > 4096) {
+    x1 = x0;
+    y1 = y0;
+  }
+  for (int32_t cx = x0; cx <= x1; cx++) {
+    for (int32_t cy = y0; cy <= y1; cy++) {
+      gint64 key = grid_key(cx, cy);
+      FGridCell *cell = g_hash_table_lookup(grid->cells, &key);
+      if (cell == NULL) {
+        cell = g_new0(FGridCell, 1);
+        cell->indices = g_array_new(FALSE, FALSE, sizeof(guint));
+        gint64 *stored = g_new(gint64, 1);
+        *stored = key;
+        g_hash_table_insert(grid->cells, stored, cell);
+      }
+      g_array_append_val(cell->indices, index);
+    }
+  }
+}
+
+void f_spatial_grid_query(const FSpatialGrid *grid, FRect rect,
+                          GArray *out_indices) {
+  if (grid == NULL) {
+    return;
+  }
+  if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.w) ||
+      !isfinite(rect.h)) {
+    return;
+  }
+  int32_t x0 = grid_coord(rect.x, grid->cell_size);
+  int32_t y0 = grid_coord(rect.y, grid->cell_size);
+  int32_t x1 = grid_coord(f_rect_right(rect), grid->cell_size);
+  int32_t y1 = grid_coord(f_rect_bottom(rect), grid->cell_size);
+  if ((int64_t)x1 - x0 > 4096 || (int64_t)y1 - y0 > 4096) {
+    x1 = x0;
+    y1 = y0;
+  }
+  for (int32_t cx = x0; cx <= x1; cx++) {
+    for (int32_t cy = y0; cy <= y1; cy++) {
+      gint64 key = grid_key(cx, cy);
+      FGridCell *cell = g_hash_table_lookup(grid->cells, &key);
+      if (cell == NULL) {
+        continue;
+      }
+      for (guint i = 0; i < cell->indices->len; i++) {
+        guint index = g_array_index(cell->indices, guint, i);
+        g_array_append_val(out_indices, index);
+      }
+    }
+  }
+}
+
+void f_spatial_grid_clear(FSpatialGrid *grid) {
+  if (grid != NULL) {
+    g_hash_table_remove_all(grid->cells);
+  }
+}
+
+void f_spatial_grid_free(FSpatialGrid *grid) {
+  if (grid == NULL) {
+    return;
+  }
+  g_hash_table_unref(grid->cells);
+  g_free(grid);
+}
+
+/* ---------------------------------------------------------------- layout */
+
+void f_block_box_free(FBlockBox *box) {
+  if (box == NULL) {
+    return;
+  }
+  g_free(box->id);
+  g_free(box);
+}
+
+FFlowOptions f_flow_options_default(void) {
+  FFlowOptions options = {F_LAYOUT_DEFAULT_GAP, 0, 0};
+  return options;
+}
+
+FLayout *f_layout_note(const FNote *note, FMeasureFunc measure,
+                       gpointer user_data) {
+  return f_layout_note_with(note, f_flow_options_default(), measure, user_data);
+}
+
+FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
+                            FMeasureFunc measure, gpointer user_data) {
+  FLayout *layout = g_new0(FLayout, 1);
+  layout->boxes = g_ptr_array_new_with_free_func((GDestroyNotify)f_block_box_free);
+  layout->by_id = g_hash_table_new(g_str_hash, g_str_equal);
+  layout->grid = f_spatial_grid_new(512.0);
+  layout->flow_width = note == NULL ? 720.0 : MAX(note->layout.flow_width, 80.0);
+  double y = options.top;
+  bool any = false;
+  FRect bbox = f_rect(0, 0, layout->flow_width, 0);
+
+  if (note != NULL) {
+    for (guint i = 0; i < note->blocks->len; i++) {
+      const FBlock *block = g_ptr_array_index(note->blocks, i);
+      FRect rect;
+      if (block->placement.kind == F_PLACEMENT_FREE) {
+        rect = f_rect(block->placement.x, block->placement.y,
+                      block->placement.w, block->placement.h);
+      } else {
+        double height = measure == NULL ? 24.0 : measure(block, layout->flow_width, user_data);
+        height = MAX(height, 1.0);
+        rect = f_rect(options.left, y, layout->flow_width, height);
+        y += height + options.gap;
+      }
+      FBlockBox *box = g_new0(FBlockBox, 1);
+      box->id = g_strdup(block->id);
+      box->rect = rect;
+      box->z = block->placement.kind == F_PLACEMENT_FREE ? block->placement.z : 0;
+      box->free = block->placement.kind == F_PLACEMENT_FREE;
+      g_ptr_array_add(layout->boxes, box);
+      g_hash_table_insert(layout->by_id, box->id, box);
+      f_spatial_grid_insert(layout->grid, i, rect);
+      bbox = any ? f_rect_union(bbox, rect) : rect;
+      any = true;
+    }
+  }
+  layout->bbox = any ? bbox : f_rect(0, 0, layout->flow_width, 0);
+  layout->flow_height = MAX(y - options.gap - options.top, 0.0);
+  return layout;
+}
+
+void f_layout_free(FLayout *layout) {
+  if (layout == NULL) {
+    return;
+  }
+  g_ptr_array_unref(layout->boxes);
+  g_hash_table_unref(layout->by_id);
+  f_spatial_grid_free(layout->grid);
+  g_free(layout);
+}
+
+FRect f_layout_rect(const FLayout *layout, const char *block_id) {
+  if (layout == NULL || block_id == NULL) {
+    return f_rect(0, 0, 0, 0);
+  }
+  FBlockBox *box = g_hash_table_lookup(layout->by_id, block_id);
+  return box == NULL ? f_rect(0, 0, 0, 0) : box->rect;
+}
+
+FRect f_layout_flow_bbox(const FLayout *layout) {
+  if (layout == NULL) {
+    return f_rect(0, 0, 0, 0);
+  }
+  return f_rect(0, 0, layout->flow_width, layout->flow_height);
+}
+
+FBlockBox *f_layout_hit_test(const FLayout *layout, FPoint world) {
+  if (layout == NULL) {
+    return NULL;
+  }
+  GArray *indices = g_array_new(FALSE, FALSE, sizeof(guint));
+  f_spatial_grid_query(layout->grid, f_rect(world.x, world.y, 0, 0), indices);
+  FBlockBox *best = NULL;
+  GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
+  for (guint i = 0; i < indices->len; i++) {
+    guint index = g_array_index(indices, guint, i);
+    if (g_hash_table_contains(seen, GUINT_TO_POINTER(index + 1))) {
+      continue;
+    }
+    g_hash_table_add(seen, GUINT_TO_POINTER(index + 1));
+    if (index >= layout->boxes->len) {
+      continue;
+    }
+    FBlockBox *box = g_ptr_array_index(layout->boxes, index);
+    if (!f_rect_contains(box->rect, world)) {
+      continue;
+    }
+    if (best == NULL || box->z >= best->z) {
+      best = box;
+    }
+  }
+  g_hash_table_unref(seen);
+  g_array_unref(indices);
+  return best;
+}
+
+GPtrArray *f_layout_visible(const FLayout *layout, const FViewport *viewport,
+                           double margin_screens) {
+  GPtrArray *visible =
+      g_ptr_array_new_with_free_func((GDestroyNotify)f_block_box_free);
+  if (layout == NULL || viewport == NULL) {
+    return visible;
+  }
+  FRect world = f_viewport_visible_world(viewport);
+  double dx = world.w * margin_screens;
+  double dy = world.h * margin_screens;
+  FRect expanded = f_rect(world.x - dx, world.y - dy, world.w + dx * 2.0,
+                          world.h + dy * 2.0);
+  GArray *indices = g_array_new(FALSE, FALSE, sizeof(guint));
+  f_spatial_grid_query(layout->grid, expanded, indices);
+  GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
+  for (guint i = 0; i < indices->len; i++) {
+    guint index = g_array_index(indices, guint, i);
+    if (g_hash_table_contains(seen, GUINT_TO_POINTER(index + 1))) {
+      continue;
+    }
+    g_hash_table_add(seen, GUINT_TO_POINTER(index + 1));
+    if (index >= layout->boxes->len) {
+      continue;
+    }
+    FBlockBox *box = g_ptr_array_index(layout->boxes, index);
+    if (f_rect_intersects(box->rect, expanded)) {
+      /* Return an independent copy so callers can sort/free freely. */
+      FBlockBox *copy = g_new0(FBlockBox, 1);
+      copy->id = g_strdup(box->id);
+      copy->rect = box->rect;
+      copy->z = box->z;
+      copy->free = box->free;
+      g_ptr_array_add(visible, copy);
+    }
+  }
+  g_hash_table_unref(seen);
+  g_array_unref(indices);
+  return visible;
+}
+
+static gint compare_boxes_visual(gconstpointer a, gconstpointer b,
+                                 gpointer user_data) {
+  const FBlockBox *left = *(FBlockBox *const *)a;
+  const FBlockBox *right = *(FBlockBox *const *)b;
+  if (left->rect.y < right->rect.y) return -1;
+  if (left->rect.y > right->rect.y) return 1;
+  if (left->rect.x < right->rect.x) return -1;
+  if (left->rect.x > right->rect.x) return 1;
+  return 0;
+}
+
+GPtrArray *f_layout_recompose_order(const FLayout *layout) {
+  GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+  if (layout == NULL) {
+    return ids;
+  }
+  GPtrArray *boxes = g_ptr_array_new();
+  for (guint i = 0; i < layout->boxes->len; i++) {
+    g_ptr_array_add(boxes, g_ptr_array_index(layout->boxes, i));
+  }
+  g_sort_array(boxes->pdata, boxes->len, sizeof(gpointer),
+               compare_boxes_visual, NULL);
+  for (guint i = 0; i < boxes->len; i++) {
+    FBlockBox *box = g_ptr_array_index(boxes, i);
+    g_ptr_array_add(ids, g_strdup(box->id));
+  }
+  g_ptr_array_unref(boxes);
+  return ids;
+}
+
+FRect f_snap_rect(FRect rect, const FRect *others, size_t count,
+                  double threshold) {
+  bool has_x = false;
+  bool has_y = false;
+  double best_x = 0;
+  double best_y = 0;
+  for (size_t i = 0; i < count; i++) {
+    FRect other = others[i];
+    double x_candidates[4][2] = {
+        {rect.x, other.x},
+        {rect.x, f_rect_right(other) - rect.w},
+        {f_rect_right(rect), f_rect_right(other)},
+        {f_rect_right(rect), other.x + rect.w},
+    };
+    for (int c = 0; c < 4; c++) {
+      double delta = x_candidates[c][1] - x_candidates[c][0];
+      if (fabs(delta) <= threshold && (!has_x || fabs(delta) < fabs(best_x))) {
+        has_x = true;
+        best_x = delta;
+      }
+    }
+    double y_candidates[3][2] = {
+        {rect.y, other.y},
+        {rect.y, f_rect_bottom(other) - rect.h},
+        {f_rect_bottom(rect), f_rect_bottom(other)},
+    };
+    for (int c = 0; c < 3; c++) {
+      double delta = y_candidates[c][1] - y_candidates[c][0];
+      if (fabs(delta) <= threshold && (!has_y || fabs(delta) < fabs(best_y))) {
+        has_y = true;
+        best_y = delta;
+      }
+    }
+  }
+  return f_rect(rect.x + (has_x ? best_x : 0), rect.y + (has_y ? best_y : 0),
+                rect.w, rect.h);
+}
+
+FPlacement f_placement_from_drop(const FViewport *viewport, FPoint drop_screen,
+                                 FPoint grab_offset, FSize size, int64_t z) {
+  FPoint world = f_viewport_world_from_screen(viewport, drop_screen);
+  FPlacement placement =
+      f_placement_free(world.x - grab_offset.x, world.y - grab_offset.y,
+                       size.width, size.height);
+  placement.z = z;
+  return placement;
+}

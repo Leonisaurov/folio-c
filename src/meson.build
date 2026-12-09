@@ -1,0 +1,81 @@
+folio_inc = include_directories('../include', '../src')
+
+core_deps = [
+  glib_dep, gobject_dep, json_dep, sqlite_dep, sodium_dep, thread_dep,
+  cairo_dep, pangocairo_dep, gmodule_dep, m_dep, dl_dep,
+]
+core_args = []
+if lua_dep.found()
+  core_deps += lua_dep
+  core_args += '-DFOLIO_HAVE_LUA'
+endif
+
+core_sources = files(
+  'core/str.c',
+  'core/time.c',
+  'core/id.c',
+  'core/ordering.c',
+  'core/toml.c',
+  'core/model.c',
+  'core/blake3.c',
+  'core/import.c',
+  'diagnostics/diagnostics.c',
+  'layout/layout.c',
+  'store/atomic.c',
+  'store/assets.c',
+  'store/vault.c',
+  'store/index.c',
+  'store/repository.c',
+  'plugins/plugin.c',
+  'settings/settings.c',
+  'render/theme.c',
+  'render/text.c',
+)
+
+folio_core = static_library('folio-core', core_sources,
+  include_directories: folio_inc,
+  c_args: core_args,
+  dependencies: core_deps,
+)
+
+folio_core_dep = declare_dependency(
+  link_with: folio_core,
+  include_directories: folio_inc,
+  compile_args: core_args,
+  dependencies: core_deps,
+)
+
+ui_sources = files(
+  'render/image.c',
+  'ui/editor.c',
+  'ui/canvas.c',
+  'ui/drawing_editor.c',
+  'ui/export.c',
+  'ui/window.c',
+  'ui/app.c',
+)
+
+ui_deps = [folio_core_dep, gtk_dep, adw_dep, gdkpixbuf_dep, pangocairo_dep, cairo_dep]
+ui_args = []
+if get_option('web').allowed() and webkit_dep.found()
+  ui_deps += webkit_dep
+  ui_args += '-DFOLIO_HAVE_WEB'
+endif
+
+folio_ui = static_library('folio-ui', ui_sources,
+  include_directories: folio_inc,
+  c_args: ui_args,
+  dependencies: ui_deps,
+)
+
+folio_ui_dep = declare_dependency(
+  link_with: [folio_ui, folio_core],
+  include_directories: folio_inc,
+  compile_args: ui_args,
+  dependencies: ui_deps,
+)
+
+executable('folio', 'main.c',
+  dependencies: [folio_ui_dep],
+  install: true,
+)

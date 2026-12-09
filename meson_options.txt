@@ -1,0 +1,3 @@
+option('web', type: 'feature', value: 'auto', description: 'Vista web incrustada con WebKitGTK 6.0')
+option('sanitizers', type: 'boolean', value: false, description: 'Compila con ASan/UBSan')
+option('tests', type: 'boolean', value: true, description: 'Compila las pruebas')

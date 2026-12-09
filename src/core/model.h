@@ -1,0 +1,297 @@
+#pragma once
+
+#include <glib.h>
+#include <json-c/json.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define F_SCHEMA_VERSION 1u
+#define F_MAX_TITLE_CHARS 500u
+#define F_MAX_BLOCKS 5000u
+#define F_MAX_NOTE_BYTES (50u * 1024u * 1024u)
+#define F_MAX_PLUGIN_STATE_BYTES (1024u * 1024u)
+
+extern const char *const F_PARAGRAPH_STYLES[];
+extern const char *const F_TEXT_MARKS[];
+extern const char *const F_KNOWN_BLOCK_KINDS[];
+
+/* ---------------------------------------------------------------- spans */
+
+typedef struct {
+  char *text;
+  GPtrArray *marks; /* char* */
+  char *link;       /* nullable */
+  char *color;      /* nullable */
+  json_object *extra;
+} FSpan;
+
+FSpan *f_span_new(const char *text);
+FSpan *f_span_marked(const char *text, const char *const *marks);
+FSpan *f_span_copy(const FSpan *span);
+void f_span_free(FSpan *span);
+
+/* ----------------------------------------------------------- paragraphs */
+
+typedef struct {
+  char *style;
+  char *align;
+  guint8 indent;
+  int checked; /* -1 = none */
+  char *lang;  /* nullable */
+  GPtrArray *spans;
+  json_object *extra;
+} FParagraph;
+
+FParagraph *f_paragraph_body(const char *text);
+FParagraph *f_paragraph_styled(const char *style, const char *text);
+char *f_paragraph_plain_text(const FParagraph *paragraph);
+void f_paragraph_free(FParagraph *paragraph);
+
+/* --------------------------------------------------------- text blocks */
+
+typedef struct {
+  GPtrArray *paragraphs; /* FParagraph* */
+  json_object *extra;
+} FTextContent;
+
+char *f_text_content_plain_text(const FTextContent *content);
+void f_text_content_free(FTextContent *content);
+
+/* -------------------------------------------------------------- tables */
+
+typedef struct {
+  guint32 row;
+  guint32 col;
+  GPtrArray *paragraphs;
+  json_object *extra;
+} FTableCell;
+
+typedef struct {
+  guint32 rows;
+  guint32 cols;
+  bool header;
+  GArray *widths; /* double */
+  GPtrArray *cells;
+  json_object *extra;
+} FTableContent;
+
+FTableContent *f_table_new(guint32 rows, guint32 cols);
+FTableCell *f_table_cell(const FTableContent *table, guint32 row, guint32 col);
+void f_table_set_cell(FTableContent *table, guint32 row, guint32 col,
+                      const char *text);
+char *f_table_plain_text(const FTableContent *table);
+void f_table_free(FTableContent *table);
+
+/* --------------------------------------------------------------- media */
+
+typedef struct {
+  char *asset;
+  char *caption;
+  char *alt;
+  double width;
+  double height;
+  bool has_width;
+  bool has_height;
+  char *external_path;
+  json_object *extra;
+} FImageContent;
+
+typedef struct {
+  char *asset;
+  char *name;
+  char *mime;
+  guint64 size;
+  json_object *extra;
+} FFileContent;
+
+typedef struct {
+  char *asset;
+  char *title;
+  guint64 duration_ms;
+  char *peaks;
+  json_object *extra;
+} FAudioContent;
+
+typedef struct {
+  char *asset;
+  char *title;
+  guint64 duration_ms;
+  char *poster;
+  json_object *extra;
+} FVideoContent;
+
+typedef struct {
+  char *url;
+  char *mode;
+  char *title;
+  char *description;
+  char *favicon;
+  char *image;
+  char *fetched_at;
+  json_object *extra;
+} FWebContent;
+
+/* ------------------------------------------------------------- drawing */
+
+typedef struct {
+  double x;
+  double y;
+  double pressure;
+  double time_ms;
+  guint8 fields; /* 2..4 */
+} FStrokePoint;
+
+typedef struct {
+  char *tool;
+  char *color;
+  double width;
+  GPtrArray *points; /* FStrokePoint* */
+  json_object *extra;
+} FStroke;
+
+typedef struct {
+  guint32 version;
+  double width;
+  double height;
+  char *background;
+  GPtrArray *strokes; /* FStroke* */
+  json_object *extra;
+} FDrawingContent;
+
+FStroke *f_stroke_new(const char *tool, const char *color, double width);
+void f_stroke_add_point(FStroke *stroke, double x, double y, double pressure,
+                        double time_ms, guint8 fields);
+void f_stroke_free(FStroke *stroke);
+void f_drawing_free(FDrawingContent *drawing);
+
+/* -------------------------------------------------------------- plugin */
+
+typedef struct {
+  char *plugin;
+  char *block;
+  guint32 schema;
+  json_object *state;
+  double height;
+  bool has_height;
+  json_object *extra;
+} FPluginContent;
+
+/* ------------------------------------------------------------ placement */
+
+typedef enum { F_PLACEMENT_FLOW = 0, F_PLACEMENT_FREE = 1 } FPlacementKind;
+
+typedef struct {
+  FPlacementKind kind;
+  double x;
+  double y;
+  double w;
+  double h;
+  int64_t z;
+  json_object *extra;
+} FPlacement;
+
+FPlacement f_placement_flow(void);
+FPlacement f_placement_free(double x, double y, double w, double h);
+FPlacement f_placement_copy(const FPlacement *placement);
+void f_placement_clear(FPlacement *placement);
+bool f_placement_is_free(const FPlacement *placement);
+
+/* --------------------------------------------------------------- block */
+
+typedef enum {
+  F_BLOCK_TEXT = 0,
+  F_BLOCK_TABLE,
+  F_BLOCK_IMAGE,
+  F_BLOCK_FILE,
+  F_BLOCK_AUDIO,
+  F_BLOCK_VIDEO,
+  F_BLOCK_WEB,
+  F_BLOCK_DRAWING,
+  F_BLOCK_PLUGIN,
+  F_BLOCK_RAW,
+} FBlockKind;
+
+typedef struct {
+  char *id;
+  char *type;
+  FPlacement placement;
+  FBlockKind kind;
+  union {
+    FTextContent text;
+    FTableContent table;
+    FImageContent image;
+    FFileContent file;
+    FAudioContent audio;
+    FVideoContent video;
+    FWebContent web;
+    FDrawingContent drawing;
+    FPluginContent plugin;
+    json_object *raw;
+  } content;
+  json_object *extra;
+} FBlock;
+
+FBlock *f_block_new(const char *type);
+FBlock *f_block_text(const char *plain);
+FBlock *f_block_copy(const FBlock *block);
+char *f_block_plain_text(const FBlock *block);
+const FTextContent *f_block_text_content(const FBlock *block);
+bool f_block_is_preserved_unknown(const FBlock *block);
+void f_block_free(FBlock *block);
+
+/* ---------------------------------------------------------------- note */
+
+typedef struct {
+  char *mode;
+  double flow_width;
+  char *background;
+  bool show_grid;
+  json_object *extra;
+} FNoteLayout;
+
+typedef struct {
+  GPtrArray *tags;      /* char* */
+  guint64 word_count;
+  json_object *properties;
+  json_object *extra;
+} FNoteMeta;
+
+typedef struct {
+  guint32 schema;
+  char *id;
+  char *title;
+  char *created_at;
+  char *updated_at;
+  FNoteLayout layout;
+  GPtrArray *blocks; /* FBlock* */
+  FNoteMeta meta;
+  json_object *extra;
+} FNote;
+
+FNote *f_note_new(const char *title);
+FNote *f_note_parse(const char *bytes, gssize length, GError **error);
+FNote *f_note_copy(const FNote *note);
+/* Swaps the contents of two notes; used by the snapshot undo stack. */
+void f_note_swap(FNote *a, FNote *b);
+char *f_note_to_pretty_json(const FNote *note);
+bool f_note_validate(const FNote *note, GError **error);
+void f_note_free(FNote *note);
+
+char *f_note_display_title(const FNote *note);
+char *f_note_plain_text(const FNote *note);
+size_t f_note_word_count(const FNote *note);
+bool f_note_has_media(const FNote *note);
+FBlock *f_note_block_by_id(FNote *note, const char *id);
+void f_note_recompose(FNote *note);
+void f_note_touch(FNote *note);
+GPtrArray *f_note_referenced_assets(const FNote *note); /* char* */
+
+/* JSON helpers shared by store and plugins. */
+json_object *f_json_parse(const char *bytes, gssize length, GError **error);
+char *f_json_to_pretty(json_object *object);
+const char *f_json_string(json_object *object, const char *key,
+                          const char *fallback);
+double f_json_double(json_object *object, const char *key, double fallback);
+gint64 f_json_int64(json_object *object, const char *key, gint64 fallback);
+guint64 f_json_uint64(json_object *object, const char *key, guint64 fallback);
+bool f_json_bool(json_object *object, const char *key, bool fallback);

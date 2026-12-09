@@ -1,0 +1,185 @@
+# Paridad funcional: Folio Rust → Folio C
+
+Inventario de referencia de la migración. **Auditado sobre el código real**
+(`/root/Develop/Rust/Notas`, 22 101 líneas Rust en 11 crates) el 2026-12-08.
+
+## Cómo leer esta tabla
+
+Estado del original (clasificación pedida):
+
+| Código | Significado |
+|---|---|
+| CI | Completamente implementada |
+| PI | Parcialmente implementada |
+| II | Implementada incorrectamente |
+| SV | Simulada o meramente visual |
+| DI | Documentada, pero inexistente |
+| OI | Obsoleta o innecesaria |
+| NR | Necesitada de rediseño |
+
+Estado en C: **Hecho** (funciona y tiene prueba), **Parcial** (funciona con
+alcance limitado), **Pendiente**, **Rediseñado** (equivalente distinto,
+documentado).
+
+## Núcleo, modelo y almacenamiento
+
+| Funcionalidad | Original | En C | Evidencia / notas |
+|---|---|---|---|
+| Modelo de nota (JSON schema 1, bloques tipados, spans, marcas, párrafos) | CI | Hecho | `src/core/model.c`, `tests/unit/test_model.c` |
+| Conservación de campos desconocidos al reescribir | CI | Hecho | `extra_fields()` por tipo; prueba de roundtrip |
+| Bloque desconocido conservado como `Raw` | CI | Hecho | `F_BLOCK_RAW` |
+| Validación de nota (schema, id, límite de bloques) | CI | Hecho | `f_note_validate` |
+| Bóveda: estructura `vault.toml`, `books/`, `assets/`, `.folio/` | CI | Hecho | `src/store/vault.c` |
+| Libros (`book.toml`) y nombres de carpeta `<base>_<slug>` | CI | Hecho | `f_book_folder_name` usa los últimos 6 hex del id |
+| Notas `<clave>_<id>.json` con claves fraccionales base62 de 12 caracteres | CI | Hecho | `src/core/ordering.c` |
+| Escritura atómica (tmp + fsync + rename + fsync dir) | CI | Hecho | `src/store/atomic.c` |
+| Bloqueo exclusivo de la bóveda (`flock`) | CI | Hecho | `f_vault_lock`; prueba `/store/lock` |
+| Índice SQLite/FTS5 reconstruible | CI | Hecho | `src/store/index.c`; el JSON es la fuente de verdad |
+| Búsqueda FTS con snippets | CI | Hecho | `f_index_search` |
+| Papelera (mover, no borrar) | CI | Hecho | `.folio/trash/<fecha>-<id>/meta.json` |
+| Versiones por nota (últimas 20) | CI | Hecho | `.folio/versions/<id>/` |
+| Backups por hardlink | CI | Pendiente | Directorio creado; política de copias pendiente |
+| Watcher de cambios externos | CI | Pendiente | |
+| Journal de operaciones multiarchivo y recuperación | CI | Pendiente | La escritura atómica por archivo sí está |
+| Cuarentena de archivos corruptos | CI | Pendiente | |
+| Cifrado de bóveda Argon2id + XChaCha20-Poly1305 | CI | Pendiente | libsodium disponible; formato del keyring por migrar |
+| Importar notas existentes de la bóveda original | CI | Hecho | El formato es el mismo; `test_store` lee y escribe JSON real |
+
+## Libros diarios
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Día lógico con hora de corte | CI | Hecho | `f_time_logical_date`, ajuste `daily.cutoff_hour` |
+| Zona horaria IANA por libro | CI | Hecho | `f_time_date_in_zone`; el libro guarda `daily_timezone` |
+| Crear/abrir el libro de hoy sin duplicados | CI | Hecho | `f_vault_daily_book`; prueba `/store/daily` |
+| Patrones de título en español | CI | Parcial | Formato `DD/MM/AAAA`; patrones configurables pendientes |
+| DST y backfill de días pasados | CI | Pendiente | |
+| Renombrar sin duplicar | CI | Pendiente | |
+
+## Lienzo y geometría
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Coordenadas mundo/pantalla, viewport, zoom anclado al cursor | CI | Hecho | `src/layout/layout.c`; pruebas de ancla y fit |
+| Zoom 25–400 % | CI | Hecho | `F_LAYOUT_MIN_ZOOM`/`MAX` |
+| Flujo vertical + bloques anclados con z | CI | Hecho | `f_layout_note` |
+| Hit-testing con orden Z | CI | Hecho | |
+| Agrupación espacial (grid) para notas grandes | Ausente | Hecho | `FSpatialGrid`; culling en `f_layout_visible` |
+| Culling de bloques fuera del viewport | CI | Hecho | |
+| Guías inteligentes (snap) | CI | Hecho | `f_snap_rect`, opción `canvas.snap` |
+| Recompone (orden visual → flujo) | CI | Hecho | `f_note_recompose` |
+| Arrastrar, anclar y mover bloques | CI | Hecho | `canvas.c`: arrastre → `Placement::Free` |
+| Redimensionar bloque libre | CI | Hecho | Asa inferior derecha |
+| Selección múltiple + alineación | CI | Hecho | Marquee, Mayús/Ctrl, 6 alineaciones |
+| Agrupación / desagrupación | Documentada | Pendiente | El modelo original no guarda grupos; decisión D-003 |
+| Cuadrícula opcional | CI | Hecho | Se dibuja y persiste |
+| Restaurar posición y zoom por nota | CI | Hecho | `state.json` → `views` |
+
+## Edición de texto
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Edición inline de cada bloque de texto | CI | Hecho | `GtkTextView` superpuesto (`src/ui/editor.c`) |
+| Unicode, IME, portapapeles, saltos de línea | CI | Hecho | Lo aporta GTK; sin límite propio |
+| Marcas: negrita, cursiva, subrayado, tachado, código, resaltado | CI | Hecho | Se mapean desde/hacia spans al confirmar |
+| Superíndice/subíndice y enlaces conservados al no cambiar el texto | CI | Parcial | Si el texto no cambia se conserva el contenido original; si cambia, se reconstruye desde las marcas editables |
+| Deshacer/rehacer de la nota | CI | Hecho | Snapshots en `canvas.c` (máx. 100) |
+| Autoguardado y recuperación tras cierre súbito | CI | Parcial | Autosave + escritura atómica + versiones; journal formal pendiente |
+| Barra de formato | CI | Pendiente | |
+| Previsualización de solo lectura | CI | Pendiente | |
+| Contador de palabras | CI | Hecho | Barra de estado |
+| Atajos del editor (Ctrl+B…) | CI | Pendiente | GtkTextView ya cubre undo/copia/pega |
+
+## Bloques y medios
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Texto | CI | Hecho | Render Pango con estilos y marcas |
+| Tabla (render) | CI | Hecho | Rejilla + celdas |
+| Tabla (edición) | CI | Parcial | Solo lectura en el lienzo; editor de tabla pendiente |
+| Imagen: mostrar | CI | Hecho | Carga diferida, caché LRU con límite de 64 MB |
+| Imagen: importar / pegar / arrastrar | CI | Parcial | Importación por diálogo + arrastrar y soltar; pegar imagen pendiente |
+| Audio/vídeo/file: tarjeta y apertura externa | CI | Parcial | Se dibujan y abren externamente; reproducción integrada pendiente |
+| Tarjeta web | CI | Hecho | Título, URL, descripción, doble clic |
+| Vista web viva | CI (feature `webkit`) | Hecho | WebKitGTK 6.0 embebido, se libera al cerrar/cambiar de nota |
+| Dibujo vectorial: render | CI | Hecho | Trazos suavizados por cairo |
+| Dibujo: editor (herramientas, color, grosor, borrador, undo) | CI | Hecho | `src/ui/drawing_editor.c` |
+| Plugin | CI | Hecho | Bloques C y Lua |
+
+## Plugins
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Descubrimiento por manifiesto | CI | Hecho | `plugins/<id>/manifest.toml` |
+| Permisos declarados | CI | Pendiente | Se documentan en el manifiesto pero no se aplican |
+| Firma Ed25519 | CI | Pendiente | |
+| Runtime WASM de terceros | CI | Pendiente | Ver D-004: se sustituye por ABI C + Lua |
+| Aislamiento de fallos | CI | Parcial | Un `.so` defectuoso no impide cargar los demás; un `.so` que hace `abort()` tumba el proceso (documentado) |
+| Plugin nativo C con ABI versionada | Ausente | Rediseñado | `include/folio/plugin.h` |
+| Plugin Lua con UI declarativa | Ausente | Rediseñado | Sandbox: base/table/string/math/utf8/coroutine; sin io/os/debug; límite de 32 MB y de instrucciones |
+| Ejemplos funcionales | 5 (WASM) | 4 | Contador, Progreso, Reloj (C) y Saludo (Lua) |
+| SDK/documentación | CI | Parcial | `docs/PLUGINS.md` |
+
+## Exportación e importación
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Exportar Markdown | CI | Hecho | Con assets copiados junto al archivo |
+| Exportar HTML autónomo | CI | Hecho | CSS incluido, imágenes relativas |
+| Exportar PDF A4 paginado | CI | Hecho | Cairo/Pango |
+| Importar Markdown saneado | CI | Pendiente | |
+
+## Configuración y preferencias
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Esquema único GUI/TOML/CLI | CI | Parcial | `config.toml` editable; subconjunto de claves |
+| Precedencia y recarga en caliente | CI | Pendiente | Se aplica al guardar preferencias |
+| Persistencia de tema, cuadrícula, snap, autosave | CI | Hecho | `~/.config/folio/config.toml` |
+| Persistencia de ventana, última bóveda/nota, zoom y colores | CI | Hecho | `~/.local/state/folio/state.json` |
+| Diálogo de preferencias | CI | Hecho | Tema, cuadrícula, guías, hora de corte, zona, autosave |
+
+## Interfaz
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| Ventana de tres paneles (libros, notas, editor) | CI | Hecho | |
+| Crear/abrir bóveda | CI | Hecho | Diálogos de carpeta |
+| Crear libro / libro de hoy | CI | Hecho | |
+| Crear/eliminar nota (papelera) | CI | Hecho | Confirmación |
+| Renombrar nota por título | CI | Hecho | Entrada de título |
+| Búsqueda global | CI | Hecho | FTS5 |
+| Reordenar notas | CI | Parcial | Motor y renombrado en C; el arrastre en la lista no está conectado |
+| Mover notas entre libros | CI | Parcial | API del repositorio; DnD/«Mover a…» en UI pendiente |
+| Papelera visible / restaurar | CI | Pendiente | |
+| Estados vacíos y mensajes de error | CI | Parcial | Bienvenida y avisos; faltan estados por libro/búsqueda |
+| Accesibilidad del lienzo | PI | Parcial | Widgets GTK nativos accesibles; el canvas dibujado no expone aún semántica AT-SPI |
+| Atajos globales | CI | Parcial | Ctrl+N, Ctrl+O, Ctrl+, Ctrl+E, Ctrl+F5 |
+
+## Plataforma, build y calidad
+
+| Funcionalidad | Original | En C | Notas |
+|---|---|---|---|
+| App nativa Linux X11 | CI | Hecho | GTK4 sobre el backend X11 (probado en Xvfb privado) |
+| Build sin Rust/Cargo | No aplica | Hecho | Meson + Ninja; `rust` no participa |
+| Compilación incremental y paralela | Cargo | Hecho | Ninja; límites de jobs configurables |
+| Perfiles desarrollo/release | Cargo | Hecho | `meson --buildtype` |
+| Advertencias estrictas | clippy | Hecho | `-Wall -Wextra -Wpedantic -Wshadow -Wformat=2…` |
+| ASan/UBSan | Rust Miri/otros | Hecho | `-Dsanitizers=true` |
+| Valgrind | No | Hecho | Disponible en el entorno de pruebas |
+| Fuzzing de parsers | `fuzz_import` | Pendiente | |
+| Pruebas unitarias | CI | Hecho | 5 suites, GLib `g_test` |
+| Pruebas de integración | CI | Hecho | Bóveda, plugins C/Lua |
+| Pruebas visuales automatizadas | CI | Parcial | Capturas Xvfb + metadatos; comparación perceptual pendiente |
+| Revisión visual por agente con visión (Juni) | No existía | Bloqueado | No hay binario `juni` en el entorno (ver `VISUAL_REVIEW.md`) |
+| Pruebas adversariales | `chaos.sh`, `security.sh` | Parcial | Coordenadas extremas, archivos corruptos, plugins rotos; pendiente kill -9 durante guardado |
+| Empaquetado (deb/pacman/flatpak) | PI | Pendiente | |
+
+## Funcionalidades del original no migradas todavía (resumen honesto)
+
+Cifrado de bóveda, importación de Markdown, reproducción de audio/vídeo,
+editor de tablas, pegado de imágenes desde el portapapeles, watcher de archivos,
+journal y backups, reordenar/mover notas con arrastre, papelera visible,
+firma/permisos/WASM de plugins, barra de formato y previsualización del editor,
+accesibilidad del lienzo y empaquetado. El detalle vive en
+`IMPLEMENTATION_STATUS.md` y `KNOWN_ISSUES.md`.

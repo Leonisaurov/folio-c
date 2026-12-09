@@ -1,0 +1,1829 @@
+#include "canvas.h"
+
+#include <cairo.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#include <math.h>
+#include <string.h>
+
+#include "core/id.h"
+#include "diagnostics/diagnostics.h"
+#include "editor.h"
+#ifdef FOLIO_HAVE_WEB
+#include <webkit/webkit.h>
+#endif
+#include "layout/layout.h"
+#include "render/image.h"
+#include "render/text.h"
+
+#define IMAGE_CACHE_LIMIT (64u * 1024u * 1024u)
+#define MIN_FREE_W 80.0
+#define MIN_FREE_H 40.0
+
+typedef struct {
+  int64_t z;
+  guint index;
+} FDrawItem;
+
+struct _FCanvas {
+  GtkBox parent_instance;
+
+  GtkWidget *overlay;
+  GtkWidget *drawing;
+  FEditor *editor;
+
+  FNote *note;
+  FTheme theme;
+  FViewport viewport;
+  FLayout *layout;
+  bool layout_dirty;
+  bool show_grid;
+  bool snap;
+
+  GHashTable *selected;      /* id -> id (key owned) */
+  GHashTable *block_map;     /* id -> FBlock* (borrowed) */
+  GHashTable *measure_cache; /* "id|width" -> double* */
+  GHashTable *image_cache;   /* path -> GdkPixbuf* */
+  GQueue *image_order;
+  gsize image_bytes;
+  GArray *draw_order;        /* FDrawItem */
+
+  GPtrArray *undo; /* FNote* */
+  GPtrArray *redo; /* FNote* */
+
+  char *editing_id;
+  bool editor_active;
+
+  FAssetResolver asset_resolver;
+  gpointer asset_user_data;
+  FPluginRenderFunc plugin_render;
+  FPluginEventFunc plugin_event;
+  gpointer plugin_user_data;
+
+  bool dragging;
+  bool marquee;
+  bool panning;
+  bool resizing;
+  bool space_down;
+  bool drag_moved;
+  bool drag_snapshot_taken;
+  double press_x;
+  double press_y;
+  double pointer_x;
+  double pointer_y;
+  double pan_origin_x;
+  double pan_origin_y;
+  FPoint marquee_start;
+  FRect marquee_rect;
+  GHashTable *drag_origins; /* id -> FPlacement* */
+  char *press_block;
+  bool debug_printed;
+  bool startup_reported;
+
+#ifdef FOLIO_HAVE_WEB
+  GtkWidget *web_container;
+  GtkWidget *web_view;
+  GtkWidget *web_label;
+  char *web_block_id;
+#endif
+};
+
+enum {
+  SIGNAL_CHANGED = 0,
+  SIGNAL_SELECTION_CHANGED,
+  SIGNAL_VIEWPORT_CHANGED,
+  SIGNAL_EDIT_DRAWING,
+  SIGNAL_OPEN_WEB,
+  SIGNAL_OPEN_ASSET,
+  SIGNAL_STATUS,
+  N_SIGNALS,
+};
+
+static guint signals[N_SIGNALS];
+
+G_DEFINE_FINAL_TYPE(FCanvas, f_canvas, GTK_TYPE_BOX)
+
+static void ensure_layout(FCanvas *self);
+static void mark_changed(FCanvas *self);
+static void rebuild_block_map(FCanvas *self);
+static void push_undo(FCanvas *self);
+
+/* --------------------------------------------------------------- helpers */
+
+static void rgb(cairo_t *cr, const double color[3]) {
+  cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+}
+
+static void rgb_alpha(cairo_t *cr, const double color[3], double alpha) {
+  cairo_set_source_rgba(cr, color[0], color[1], color[2], alpha);
+}
+
+static void rounded_rect(cairo_t *cr, FRect rect, double radius) {
+  double x = rect.x;
+  double y = rect.y;
+  double w = rect.w;
+  double h = rect.h;
+  double r = MIN(radius, MIN(w / 2.0, h / 2.0));
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2, 0);
+  cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2);
+  cairo_arc(cr, x + r, y + h - r, r, M_PI / 2, M_PI);
+  cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI / 2);
+  cairo_close_path(cr);
+}
+
+static bool parse_hex(const char *text, double out[3]) {
+  if (text == NULL || text[0] != '#') {
+    return false;
+  }
+  const char *hex = text + 1;
+  size_t length = strlen(hex);
+  if (length == 3) {
+    for (int i = 0; i < 3; i++) {
+      char pair[3] = {hex[i], hex[i], 0};
+      out[i] = (double)strtol(pair, NULL, 16) / 255.0;
+    }
+    return true;
+  }
+  if (length >= 6) {
+    for (int i = 0; i < 3; i++) {
+      char pair[3] = {hex[i * 2], hex[i * 2 + 1], 0};
+      out[i] = (double)strtol(pair, NULL, 16) / 255.0;
+    }
+    return true;
+  }
+  return false;
+}
+
+static char *human_size(guint64 size) {
+  if (size >= 1024u * 1024u) {
+    return g_strdup_printf("%.1f MB", (double)size / (1024.0 * 1024.0));
+  }
+  if (size >= 1024u) {
+    return g_strdup_printf("%.1f kB", (double)size / 1024.0);
+  }
+  return g_strdup_printf("%" G_GUINT64_FORMAT " B", size);
+}
+
+static char *human_duration(guint64 ms) {
+  guint64 seconds = ms / 1000;
+  return g_strdup_printf("%" G_GUINT64_FORMAT ":%02" G_GUINT64_FORMAT,
+                         seconds / 60, seconds % 60);
+}
+
+/* ---------------------------------------------------------------- caches */
+
+static void measure_cache_clear(FCanvas *self) {
+  g_hash_table_remove_all(self->measure_cache);
+}
+
+static cairo_surface_t *load_image(FCanvas *self, const char *path) {
+  cairo_surface_t *surface = g_hash_table_lookup(self->image_cache, path);
+  if (surface != NULL) {
+    GList *node = g_queue_find_custom(self->image_order, path,
+                                     (GCompareFunc)g_strcmp0);
+    if (node != NULL) {
+      g_queue_unlink(self->image_order, node);
+      g_queue_push_tail_link(self->image_order, node);
+    }
+    return surface;
+  }
+  GdkPixbuf *pixbuf = f_image_load(path, 1600, 1600);
+  if (pixbuf == NULL) {
+    return NULL;
+  }
+  cairo_surface_t *loaded = f_image_surface(pixbuf);
+  g_object_unref(pixbuf);
+  g_hash_table_insert(self->image_cache, g_strdup(path), loaded);
+  g_queue_push_tail(self->image_order, g_strdup(path));
+  gsize bytes = (gsize)cairo_image_surface_get_width(loaded) *
+                (gsize)cairo_image_surface_get_height(loaded) * 4u;
+  self->image_bytes += bytes;
+  while (self->image_bytes > IMAGE_CACHE_LIMIT &&
+         g_queue_get_length(self->image_order) > 1) {
+    char *oldest = g_queue_pop_head(self->image_order);
+    cairo_surface_t *old = g_hash_table_lookup(self->image_cache, oldest);
+    if (old != NULL) {
+      self->image_bytes -= (gsize)cairo_image_surface_get_width(old) *
+                           (gsize)cairo_image_surface_get_height(old) * 4u;
+      g_hash_table_remove(self->image_cache, oldest);
+    }
+    g_free(oldest);
+  }
+  return loaded;
+}
+
+/* ---------------------------------------------------------------- layout */
+
+static double measure_block(const FBlock *block, double width,
+                            gpointer user_data) {
+  FCanvas *self = user_data;
+  if (block->kind == F_BLOCK_TEXT) {
+    char *key = g_strdup_printf("%s|%.2f", block->id, width);
+    double *cached = g_hash_table_lookup(self->measure_cache, key);
+    if (cached != NULL) {
+      double value = *cached;
+      g_free(key);
+      return value;
+    }
+    PangoContext *context = gtk_widget_get_pango_context(self->drawing);
+    double height = f_text_measure(context, &block->content.text, width - 16.0);
+    height = MAX(height + 10.0, 26.0);
+    double *store = g_new(double, 1);
+    *store = height;
+    g_hash_table_insert(self->measure_cache, key, store);
+    return height;
+  }
+  switch (block->kind) {
+    case F_BLOCK_TABLE:
+      return MAX(40.0, 28.0 * (double)block->content.table.rows + 12.0);
+    case F_BLOCK_IMAGE:
+      return block->content.image.has_height ? MAX(block->content.image.height, 60.0)
+                                             : 220.0;
+    case F_BLOCK_DRAWING:
+      return CLAMP(width * 0.6, 120.0, 460.0);
+    case F_BLOCK_WEB:
+      return 104.0;
+    case F_BLOCK_PLUGIN:
+      return block->content.plugin.has_height
+                 ? MAX(block->content.plugin.height, 60.0)
+                 : 140.0;
+    case F_BLOCK_FILE:
+    case F_BLOCK_AUDIO:
+    case F_BLOCK_VIDEO:
+      return 72.0;
+    case F_BLOCK_RAW:
+      return 52.0;
+    default:
+      return 120.0;
+  }
+}
+
+static gint compare_draw_item(gconstpointer a, gconstpointer b) {
+  const FDrawItem *left = a;
+  const FDrawItem *right = b;
+  if (left->z != right->z) {
+    return left->z < right->z ? -1 : 1;
+  }
+  if (left->index < right->index) return -1;
+  if (left->index > right->index) return 1;
+  return 0;
+}
+
+static void rebuild_draw_order(FCanvas *self) {
+  g_array_set_size(self->draw_order, 0);
+  if (self->layout == NULL) {
+    return;
+  }
+  for (guint i = 0; i < self->layout->boxes->len; i++) {
+    FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
+    FDrawItem item = {box->z, i};
+    g_array_append_val(self->draw_order, item);
+  }
+  g_array_sort(self->draw_order, compare_draw_item);
+}
+
+static void ensure_layout(FCanvas *self) {
+  if (!self->layout_dirty && self->layout != NULL) {
+    return;
+  }
+  if (self->layout != NULL) {
+    f_layout_free(self->layout);
+  }
+  self->layout = f_layout_note(self->note, measure_block, self);
+  self->layout_dirty = false;
+  rebuild_draw_order(self);
+}
+
+static void rebuild_block_map(FCanvas *self) {
+  g_hash_table_remove_all(self->block_map);
+  if (self->note == NULL) {
+    return;
+  }
+  for (guint i = 0; i < self->note->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(self->note->blocks, i);
+    g_hash_table_insert(self->block_map, block->id, block);
+  }
+}
+
+static FBlock *lookup_block(FCanvas *self, const char *id) {
+  if (id == NULL) {
+    return NULL;
+  }
+  return g_hash_table_lookup(self->block_map, id);
+}
+
+/* --------------------------------------------------------------- drawing */
+
+static void draw_grid(FCanvas *self, cairo_t *cr) {
+  FRect visible = f_viewport_visible_world(&self->viewport);
+  double step = 48.0;
+  double major = step * 4.0;
+  double start_x = floor(visible.x / step) * step;
+  double start_y = floor(visible.y / step) * step;
+  double line_width = 1.0 / self->viewport.scale;
+  cairo_set_line_width(cr, line_width);
+  for (double x = start_x; x <= f_rect_right(visible); x += step) {
+    bool is_major = fabs(fmod(x, major)) < 0.01;
+    rgb_alpha(cr, self->theme.grid, is_major ? 0.9 : 0.45);
+    cairo_move_to(cr, x, visible.y);
+    cairo_line_to(cr, x, f_rect_bottom(visible));
+    cairo_stroke(cr);
+  }
+  for (double y = start_y; y <= f_rect_bottom(visible); y += step) {
+    bool is_major = fabs(fmod(y, major)) < 0.01;
+    rgb_alpha(cr, self->theme.grid, is_major ? 0.9 : 0.45);
+    cairo_move_to(cr, visible.x, y);
+    cairo_line_to(cr, f_rect_right(visible), y);
+    cairo_stroke(cr);
+  }
+}
+
+static void draw_card(FCanvas *self, cairo_t *cr, FRect rect, bool filled) {
+  rounded_rect(cr, rect, self->theme.radius);
+  if (filled) {
+    cairo_set_source_rgba(cr, self->theme.paper_bg[0], self->theme.paper_bg[1],
+                         self->theme.paper_bg[2], 0.98);
+    cairo_fill_preserve(cr);
+  }
+  rgb(cr, self->theme.border);
+  cairo_set_line_width(cr, 1.0);
+  cairo_stroke(cr);
+}
+
+static void draw_pango(FCanvas *self, cairo_t *cr, const char *text,
+                       double x, double y, double width, double size,
+                       PangoWeight weight, const double color[3],
+                       bool ellipsize) {
+  PangoLayout *layout = pango_cairo_create_layout(cr);
+  pango_layout_set_text(layout, text == NULL ? "" : text, -1);
+  PangoFontDescription *font = pango_font_description_new();
+  pango_font_description_set_family(font, "Sans");
+  pango_font_description_set_size(font, (int)(size * PANGO_SCALE));
+  pango_font_description_set_weight(font, weight);
+  pango_layout_set_font_description(layout, font);
+  pango_font_description_free(font);
+  if (width > 0) {
+    pango_layout_set_width(layout, (int)(width * PANGO_SCALE));
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+    if (ellipsize) {
+      pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+      pango_layout_set_height(layout, 200 * PANGO_SCALE);
+    }
+  }
+  cairo_move_to(cr, x, y);
+  rgb(cr, color);
+  pango_cairo_show_layout(cr, layout);
+  g_object_unref(layout);
+}
+
+static void draw_text_block(FCanvas *self, cairo_t *cr, FBlock *block,
+                            FRect rect, bool free_block) {
+  cairo_save(cr);
+  if (free_block) {
+    draw_card(self, cr, rect, true);
+  }
+  rounded_rect(cr, f_rect_inset(rect, 2), 4);
+  cairo_clip(cr);
+  f_text_draw(cr, &block->content.text, rect.x + 8, rect.y + 5, rect.w - 16);
+  cairo_restore(cr);
+}
+
+static void draw_table_block(FCanvas *self, cairo_t *cr, FBlock *block,
+                             FRect rect) {
+  FTableContent *table = &block->content.table;
+  draw_card(self, cr, rect, true);
+  cairo_save(cr);
+  rounded_rect(cr, f_rect_inset(rect, 3), 6);
+  cairo_clip(cr);
+  double row_height = table->rows > 0 ? (rect.h - 8.0) / (double)table->rows : 24.0;
+  row_height = MAX(row_height, 22.0);
+  for (guint32 row = 0; row < table->rows; row++) {
+    double y = rect.y + 4 + row_height * (double)row;
+    for (guint32 col = 0; col < table->cols; col++) {
+      double width = table->cols > 0 ? (rect.w - 8.0) / (double)table->cols : rect.w;
+      double x = rect.x + 4 + width * (double)col;
+      FTableCell *cell = f_table_cell(table, row, col);
+      if (cell != NULL) {
+        for (guint p = 0; p < cell->paragraphs->len; p++) {
+          char *text =
+              f_paragraph_plain_text(g_ptr_array_index(cell->paragraphs, p));
+          draw_pango(self, cr, text, x + 4, y + 2, width - 8, 13,
+                     PANGO_WEIGHT_NORMAL, self->theme.text, true);
+          g_free(text);
+        }
+      }
+      if (col > 0) {
+        rgb_alpha(cr, self->theme.border, 0.8);
+        cairo_set_line_width(cr, 0.75);
+        cairo_move_to(cr, x, y);
+        cairo_line_to(cr, x, y + row_height);
+        cairo_stroke(cr);
+      }
+    }
+    if (row > 0) {
+      rgb_alpha(cr, self->theme.border, 0.8);
+      cairo_set_line_width(cr, 0.75);
+      cairo_move_to(cr, rect.x + 4, y);
+      cairo_line_to(cr, f_rect_right(rect) - 4, y);
+      cairo_stroke(cr);
+    }
+  }
+  cairo_restore(cr);
+}
+
+static void draw_image_block(FCanvas *self, cairo_t *cr, FBlock *block,
+                             FRect rect) {
+  FImageContent *image = &block->content.image;
+  draw_card(self, cr, rect, true);
+  char *path = self->asset_resolver != NULL
+                   ? self->asset_resolver(self->asset_user_data, image->asset)
+                   : NULL;
+  cairo_surface_t *surface = path != NULL ? load_image(self, path) : NULL;
+  double caption_height = image->caption != NULL && *image->caption != '\0' ? 20.0 : 0.0;
+  FRect area = f_rect(rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8 - caption_height);
+  if (surface != NULL) {
+    int pw = cairo_image_surface_get_width(surface);
+    int ph = cairo_image_surface_get_height(surface);
+    double scale = MIN(area.w / (double)pw, area.h / (double)ph);
+    double w = (double)pw * scale;
+    double h = (double)ph * scale;
+    cairo_save(cr);
+    rounded_rect(cr, area, 6);
+    cairo_clip(cr);
+    cairo_translate(cr, area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0);
+    cairo_scale(cr, scale, scale);
+    cairo_set_source_surface(cr, surface, 0, 0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+  } else {
+    draw_pango(self, cr, "No encontramos este archivo", area.x + 8,
+               area.y + 8, area.w - 16, 13, PANGO_WEIGHT_NORMAL,
+               self->theme.text_secondary, false);
+  }
+  if (caption_height > 0) {
+    draw_pango(self, cr, image->caption, rect.x + 8,
+               f_rect_bottom(rect) - caption_height, rect.w - 16, 12,
+               PANGO_WEIGHT_NORMAL, self->theme.text_secondary, true);
+  }
+  g_free(path);
+}
+
+static void stroke_path(cairo_t *cr, FStroke *stroke, double scale) {
+  if (stroke->points->len == 0) {
+    return;
+  }
+  double color[3] = {0.1, 0.1, 0.1};
+  parse_hex(stroke->color, color);
+  cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+  cairo_set_line_width(cr, MAX(stroke->width * scale, 0.5));
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  FStrokePoint *first = g_ptr_array_index(stroke->points, 0);
+  cairo_move_to(cr, first->x * scale, first->y * scale);
+  if (stroke->points->len == 1) {
+    cairo_line_to(cr, first->x * scale + 0.1, first->y * scale + 0.1);
+  }
+  for (guint i = 1; i < stroke->points->len; i++) {
+    FStrokePoint *point = g_ptr_array_index(stroke->points, i);
+    if (i + 1 < stroke->points->len) {
+      FStrokePoint *next = g_ptr_array_index(stroke->points, i + 1);
+      double mx = (point->x + next->x) / 2.0 * scale;
+      double my = (point->y + next->y) / 2.0 * scale;
+      cairo_curve_to(cr, point->x * scale, point->y * scale, point->x * scale, point->y * scale, mx, my);
+    } else {
+      cairo_line_to(cr, point->x * scale, point->y * scale);
+    }
+  }
+  cairo_stroke(cr);
+}
+
+static void draw_drawing_block(FCanvas *self, cairo_t *cr, FBlock *block,
+                               FRect rect) {
+  FDrawingContent *drawing = &block->content.drawing;
+  draw_card(self, cr, rect, true);
+  cairo_save(cr);
+  rounded_rect(cr, f_rect_inset(rect, 3), 6);
+  cairo_clip(cr);
+  double scale = MIN((rect.w - 8) / MAX(drawing->width, 1.0),
+                     (rect.h - 8) / MAX(drawing->height, 1.0));
+  double offset_x = rect.x + 4;
+  double offset_y = rect.y + 4;
+  if (drawing->background != NULL &&
+      strcmp(drawing->background, "transparent") != 0) {
+    double color[3] = {1, 1, 1};
+    parse_hex(drawing->background, color);
+    cairo_rectangle(cr, offset_x, offset_y, drawing->width * scale,
+                    drawing->height * scale);
+    cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+    cairo_fill(cr);
+  }
+  cairo_translate(cr, offset_x, offset_y);
+  for (guint i = 0; i < drawing->strokes->len; i++) {
+    stroke_path(cr, g_ptr_array_index(drawing->strokes, i), scale);
+  }
+  cairo_restore(cr);
+  draw_pango(self, cr, "Dibujo · doble clic para editar", rect.x + 8,
+             f_rect_bottom(rect) - 16, rect.w - 16, 10, PANGO_WEIGHT_NORMAL,
+             self->theme.text_secondary, true);
+}
+
+static void draw_web_block(FCanvas *self, cairo_t *cr, FBlock *block,
+                           FRect rect) {
+  FWebContent *web = &block->content.web;
+  draw_card(self, cr, rect, true);
+  draw_pango(self, cr, web->title != NULL && *web->title != '\0' ? web->title
+                                                                : web->url,
+             rect.x + 10, rect.y + 8, rect.w - 20, 14, PANGO_WEIGHT_BOLD,
+             self->theme.text, true);
+  draw_pango(self, cr, web->url, rect.x + 10, rect.y + 30, rect.w - 20, 11,
+             PANGO_WEIGHT_NORMAL, self->theme.accent, true);
+  if (web->description != NULL && *web->description != '\0') {
+    draw_pango(self, cr, web->description, rect.x + 10, rect.y + 50,
+               rect.w - 20, 11, PANGO_WEIGHT_NORMAL,
+               self->theme.text_secondary, true);
+  }
+  draw_pango(self, cr, "Doble clic para abrir", rect.x + 10,
+             f_rect_bottom(rect) - 18, rect.w - 20, 9, PANGO_WEIGHT_NORMAL,
+             self->theme.text_secondary, true);
+}
+
+static void draw_media_card(FCanvas *self, cairo_t *cr, FBlock *block,
+                            FRect rect) {
+  const char *title = "";
+  const char *subtitle = "";
+  char *owned_subtitle = NULL;
+  switch (block->kind) {
+    case F_BLOCK_FILE: {
+      title = block->content.file.name;
+      owned_subtitle = human_size(block->content.file.size);
+      subtitle = owned_subtitle;
+      break;
+    }
+    case F_BLOCK_AUDIO:
+      title = block->content.audio.title;
+      owned_subtitle = human_duration(block->content.audio.duration_ms);
+      subtitle = owned_subtitle;
+      break;
+    case F_BLOCK_VIDEO:
+      title = block->content.video.title;
+      owned_subtitle = human_duration(block->content.video.duration_ms);
+      subtitle = owned_subtitle;
+      break;
+    default:
+      break;
+  }
+  draw_card(self, cr, rect, true);
+  draw_pango(self, cr, title, rect.x + 10, rect.y + 10, rect.w - 20, 13,
+             PANGO_WEIGHT_BOLD, self->theme.text, true);
+  draw_pango(self, cr, subtitle, rect.x + 10, rect.y + 32, rect.w - 20, 11,
+             PANGO_WEIGHT_NORMAL, self->theme.text_secondary, true);
+  g_free(owned_subtitle);
+}
+
+static void draw_plugin_block(FCanvas *self, cairo_t *cr, FBlock *block,
+                              FRect rect) {
+  draw_card(self, cr, rect, true);
+  if (self->plugin_render != NULL) {
+    const char *state = json_object_to_json_string_ext(
+        block->content.plugin.state, JSON_C_TO_STRING_PLAIN);
+    char *error = NULL;
+    bool ok = self->plugin_render(
+        self->plugin_user_data, block->content.plugin.plugin,
+        block->content.plugin.block, block->id, state, cr,
+        f_rect_inset(rect, 3), &error);
+    if (!ok) {
+      draw_pango(self, cr, error != NULL ? error : "El plugin se detuvo",
+                 rect.x + 10, rect.y + 10, rect.w - 20, 12,
+                 PANGO_WEIGHT_NORMAL, self->theme.text_secondary, true);
+    }
+    g_free(error);
+    return;
+  }
+  char *title = g_strdup(block->content.plugin.plugin);
+  json_object *state_title = NULL;
+  if (json_object_object_get_ex(block->content.plugin.state, "title",
+                                &state_title) &&
+      state_title != NULL) {
+    g_free(title);
+    title = g_strdup(json_object_get_string(state_title));
+  }
+  draw_pango(self, cr, title, rect.x + 10, rect.y + 10, rect.w - 20, 13,
+             PANGO_WEIGHT_BOLD, self->theme.text, true);
+  draw_pango(self, cr, block->content.plugin.plugin, rect.x + 10, rect.y + 32,
+             rect.w - 20, 10, PANGO_WEIGHT_NORMAL, self->theme.text_secondary,
+             true);
+  g_free(title);
+}
+
+static void draw_raw_block(FCanvas *self, cairo_t *cr, FBlock *block,
+                           FRect rect) {
+  draw_card(self, cr, rect, true);
+  char *message = g_strdup_printf("Bloque no soportado: %s", block->type);
+  draw_pango(self, cr, message, rect.x + 10, rect.y + 10, rect.w - 20, 12,
+             PANGO_WEIGHT_NORMAL, self->theme.text_secondary, true);
+  g_free(message);
+}
+
+static void draw_block(FCanvas *self, cairo_t *cr, FBlock *block, FRect rect) {
+  bool free_block = block->placement.kind == F_PLACEMENT_FREE;
+  switch (block->kind) {
+    case F_BLOCK_TEXT:
+      draw_text_block(self, cr, block, rect, free_block);
+      break;
+    case F_BLOCK_TABLE:
+      draw_table_block(self, cr, block, rect);
+      break;
+    case F_BLOCK_IMAGE:
+      draw_image_block(self, cr, block, rect);
+      break;
+    case F_BLOCK_DRAWING:
+      draw_drawing_block(self, cr, block, rect);
+      break;
+    case F_BLOCK_WEB:
+      draw_web_block(self, cr, block, rect);
+      break;
+    case F_BLOCK_FILE:
+    case F_BLOCK_AUDIO:
+    case F_BLOCK_VIDEO:
+      draw_media_card(self, cr, block, rect);
+      break;
+    case F_BLOCK_PLUGIN:
+      draw_plugin_block(self, cr, block, rect);
+      break;
+    case F_BLOCK_RAW:
+      draw_raw_block(self, cr, block, rect);
+      break;
+  }
+}
+
+static void draw_selection(FCanvas *self, cairo_t *cr) {
+  if (g_hash_table_size(self->selected) == 0 || self->layout == NULL) {
+    return;
+  }
+  double line_width = 1.5 / self->viewport.scale;
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, self->selected);
+  bool single = g_hash_table_size(self->selected) == 1;
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FRect rect = f_layout_rect(self->layout, key);
+    if (rect.w <= 0 && rect.h <= 0) {
+      continue;
+    }
+    FRect outline = f_rect(rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4);
+    rounded_rect(cr, outline, 6);
+    rgb(cr, self->theme.accent);
+    cairo_set_line_width(cr, line_width);
+    cairo_stroke(cr);
+    FBlock *block = lookup_block(self, key);
+    if (single && block != NULL && block->placement.kind == F_PLACEMENT_FREE) {
+      double handle = 8.0 / self->viewport.scale;
+      cairo_rectangle(cr, f_rect_right(rect) - handle / 2,
+                      f_rect_bottom(rect) - handle / 2, handle, handle);
+      cairo_fill(cr);
+    }
+  }
+  if (self->marquee && self->marquee_rect.w != 0 && self->marquee_rect.h != 0) {
+    rounded_rect(cr, self->marquee_rect, 2);
+    rgb_alpha(cr, self->theme.accent, 0.12);
+    cairo_fill_preserve(cr);
+    rgb(cr, self->theme.accent);
+    cairo_set_line_width(cr, 1.0 / self->viewport.scale);
+    cairo_stroke(cr);
+  }
+}
+
+static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
+                        int height, gpointer user_data) {
+  FCanvas *self = user_data;
+  self->viewport.size = f_size((double)width, (double)height);
+  ensure_layout(self);
+
+  rgb(cr, self->theme.paper_bg);
+  cairo_paint(cr);
+
+  cairo_save(cr);
+  cairo_scale(cr, self->viewport.scale, self->viewport.scale);
+  cairo_translate(cr, -self->viewport.offset.x, -self->viewport.offset.y);
+
+  if (self->show_grid) {
+    draw_grid(self, cr);
+  }
+
+  FRect visible = f_viewport_visible_world(&self->viewport);
+  if (!self->startup_reported) {
+    self->startup_reported = true;
+    f_diag_startup_report("first-frame");
+  }
+  if (!self->debug_printed && g_getenv("FOLIO_DEBUG_CANVAS") != NULL) {
+    self->debug_printed = true;
+    g_printerr("canvas: size=%.0fx%.0f scale=%.3f offset=(%.1f,%.1f)\n",
+               (double)width, (double)height, self->viewport.scale,
+               self->viewport.offset.x, self->viewport.offset.y);
+    for (guint i = 0; i < self->layout->boxes->len; i++) {
+      FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
+      FPoint screen = f_viewport_screen_from_world(
+          &self->viewport, f_point(box->rect.x, box->rect.y));
+      g_printerr("  %s flow=%d rect=(%.0f,%.0f %.0fx%.0f) screen=(%.0f,%.0f)\n",
+                 box->id, !box->free, box->rect.x, box->rect.y, box->rect.w,
+                 box->rect.h, screen.x, screen.y);
+    }
+  }
+  for (guint i = 0; i < self->draw_order->len; i++) {
+    FDrawItem *item = &g_array_index(self->draw_order, FDrawItem, i);
+    if (item->index >= self->layout->boxes->len) {
+      continue;
+    }
+    FBlockBox *box = g_ptr_array_index(self->layout->boxes, item->index);
+    if (!f_rect_intersects(box->rect, visible)) {
+      continue;
+    }
+    FBlock *block = lookup_block(self, box->id);
+    if (block != NULL) {
+      draw_block(self, cr, block, box->rect);
+    }
+  }
+  draw_selection(self, cr);
+  cairo_restore(cr);
+}
+
+/* -------------------------------------------------------------- editing */
+
+static void commit_editor(FCanvas *self, bool commit) {
+  if (!self->editor_active) {
+    return;
+  }
+  self->editor_active = false;
+  FBlock *block = lookup_block(self, self->editing_id);
+  if (commit && block != NULL) {
+    FTextContent *content = f_editor_collect(self->editor);
+    if (content != NULL) {
+      push_undo(self);
+      f_text_content_free(&block->content.text);
+      block->content.text = *content;
+      g_free(content);
+      mark_changed(self);
+    }
+  }
+  g_clear_pointer(&self->editing_id, g_free);
+  gtk_widget_set_visible(f_editor_widget(self->editor), FALSE);
+  f_canvas_queue_draw(self);
+}
+
+static void editor_done(FEditor *editor, gpointer user_data, bool commit) {
+  FCanvas *self = user_data;
+  commit_editor(self, commit);
+}
+
+void f_canvas_begin_edit(FCanvas *canvas, const char *block_id) {
+  FBlock *block = lookup_block(canvas, block_id);
+  if (block == NULL || block->kind != F_BLOCK_TEXT) {
+    return;
+  }
+  if (canvas->editor_active) {
+    commit_editor(canvas, true);
+  }
+  ensure_layout(canvas);
+  FRect rect = f_layout_rect(canvas->layout, block_id);
+  FPoint screen = f_viewport_screen_from_world(
+      &canvas->viewport, f_point(rect.x, rect.y));
+  GtkWidget *widget = f_editor_widget(canvas->editor);
+  gtk_widget_set_margin_start(widget, (int)MAX(screen.x, 0));
+  gtk_widget_set_margin_top(widget, (int)MAX(screen.y, 0));
+  gtk_widget_set_size_request(widget,
+                              (int)MAX(rect.w * canvas->viewport.scale, 220.0),
+                              (int)MAX(rect.h * canvas->viewport.scale, 80.0));
+  g_free(canvas->editing_id);
+  canvas->editing_id = g_strdup(block_id);
+  canvas->editor_active = true;
+  f_editor_begin(canvas->editor, block, canvas->viewport.scale);
+}
+
+bool f_canvas_is_editing(FCanvas *canvas) {
+  return canvas->editor_active;
+}
+
+void f_canvas_commit_edit(FCanvas *canvas) {
+  commit_editor(canvas, true);
+}
+
+/* ----------------------------------------------------------- undo stack */
+
+static void push_undo(FCanvas *self) {
+  if (self->note == NULL) {
+    return;
+  }
+  if (self->undo->len >= 100) {
+    g_ptr_array_remove_index(self->undo, 0);
+  }
+  g_ptr_array_add(self->undo, f_note_copy(self->note));
+  g_ptr_array_set_size(self->redo, 0);
+}
+
+void f_canvas_push_undo(FCanvas *canvas) {
+  push_undo(canvas);
+}
+
+static void mark_changed(FCanvas *self) {
+  self->layout_dirty = true;
+  measure_cache_clear(self);
+  rebuild_block_map(self);
+  f_canvas_queue_draw(self);
+  g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+}
+
+void f_canvas_note_modified(FCanvas *canvas) {
+  canvas->layout_dirty = true;
+  measure_cache_clear(canvas);
+  rebuild_block_map(canvas);
+  f_canvas_queue_draw(canvas);
+  g_signal_emit(canvas, signals[SIGNAL_CHANGED], 0);
+}
+
+void f_canvas_undo(FCanvas *canvas) {
+  if (canvas->undo->len == 0 || canvas->note == NULL) {
+    return;
+  }
+  commit_editor(canvas, true);
+  FNote *snapshot = g_ptr_array_steal_index(
+      canvas->undo, canvas->undo->len - 1);
+  f_note_swap(canvas->note, snapshot);
+  g_ptr_array_add(canvas->redo, snapshot);
+  g_hash_table_remove_all(canvas->selected);
+  canvas->layout_dirty = true;
+  measure_cache_clear(canvas);
+  rebuild_block_map(canvas);
+  f_canvas_queue_draw(canvas);
+  g_signal_emit(canvas, signals[SIGNAL_SELECTION_CHANGED], 0);
+  g_signal_emit(canvas, signals[SIGNAL_CHANGED], 0);
+}
+
+void f_canvas_redo(FCanvas *canvas) {
+  if (canvas->redo->len == 0 || canvas->note == NULL) {
+    return;
+  }
+  commit_editor(canvas, true);
+  FNote *snapshot = g_ptr_array_steal_index(
+      canvas->redo, canvas->redo->len - 1);
+  f_note_swap(canvas->note, snapshot);
+  g_ptr_array_add(canvas->undo, snapshot);
+  g_hash_table_remove_all(canvas->selected);
+  canvas->layout_dirty = true;
+  measure_cache_clear(canvas);
+  rebuild_block_map(canvas);
+  f_canvas_queue_draw(canvas);
+  g_signal_emit(canvas, signals[SIGNAL_SELECTION_CHANGED], 0);
+  g_signal_emit(canvas, signals[SIGNAL_CHANGED], 0);
+}
+
+bool f_canvas_can_undo(FCanvas *canvas) {
+  return canvas->undo->len > 0;
+}
+
+bool f_canvas_can_redo(FCanvas *canvas) {
+  return canvas->redo->len > 0;
+}
+
+/* ------------------------------------------------------------- selection */
+
+static bool is_selected(FCanvas *self, const char *id) {
+  return g_hash_table_contains(self->selected, id);
+}
+
+static void emit_selection(FCanvas *self) {
+  g_signal_emit(self, signals[SIGNAL_SELECTION_CHANGED], 0);
+}
+
+void f_canvas_select(FCanvas *canvas, const char *block_id) {
+  g_hash_table_remove_all(canvas->selected);
+  if (block_id != NULL) {
+    g_hash_table_add(canvas->selected, g_strdup(block_id));
+  }
+  f_canvas_queue_draw(canvas);
+  emit_selection(canvas);
+}
+
+void f_canvas_select_all(FCanvas *canvas) {
+  g_hash_table_remove_all(canvas->selected);
+  if (canvas->note != NULL) {
+    for (guint i = 0; i < canvas->note->blocks->len; i++) {
+      FBlock *block = g_ptr_array_index(canvas->note->blocks, i);
+      g_hash_table_add(canvas->selected, g_strdup(block->id));
+    }
+  }
+  f_canvas_queue_draw(canvas);
+  emit_selection(canvas);
+}
+
+void f_canvas_clear_selection(FCanvas *canvas) {
+  g_hash_table_remove_all(canvas->selected);
+  f_canvas_queue_draw(canvas);
+  emit_selection(canvas);
+}
+
+GPtrArray *f_canvas_selected_ids(FCanvas *canvas) {
+  GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, canvas->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    g_ptr_array_add(ids, g_strdup(key));
+  }
+  return ids;
+}
+
+/* ----------------------------------------------------------- operations */
+
+void f_canvas_add_block(FCanvas *canvas, FBlock *block) {
+  if (block == NULL || canvas->note == NULL) {
+    return;
+  }
+  push_undo(canvas);
+  g_ptr_array_add(canvas->note->blocks, block);
+  f_canvas_select(canvas, block->id);
+  mark_changed(canvas);
+}
+
+void f_canvas_delete_selection(FCanvas *canvas) {
+  if (canvas->note == NULL || g_hash_table_size(canvas->selected) == 0) {
+    return;
+  }
+  push_undo(canvas);
+  for (gint i = (gint)canvas->note->blocks->len - 1; i >= 0; i--) {
+    FBlock *block = g_ptr_array_index(canvas->note->blocks, (guint)i);
+    if (is_selected(canvas, block->id)) {
+      g_ptr_array_remove_index(canvas->note->blocks, (guint)i);
+    }
+  }
+  g_hash_table_remove_all(canvas->selected);
+  mark_changed(canvas);
+  emit_selection(canvas);
+}
+
+void f_canvas_recompose(FCanvas *canvas) {
+  if (canvas->note == NULL) {
+    return;
+  }
+  push_undo(canvas);
+  f_note_recompose(canvas->note);
+  mark_changed(canvas);
+}
+
+void f_canvas_align_selection(FCanvas *canvas, int alignment) {
+  if (canvas->note == NULL || g_hash_table_size(canvas->selected) < 2) {
+    return;
+  }
+  ensure_layout(canvas);
+  FRect bounds = f_rect(0, 0, 0, 0);
+  bool first = true;
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, canvas->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FRect rect = f_layout_rect(canvas->layout, key);
+    bounds = first ? rect : f_rect_union(bounds, rect);
+    first = false;
+  }
+  bool changed = false;
+  g_hash_table_iter_init(&iter, canvas->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FBlock *block = lookup_block(canvas, key);
+    if (block == NULL || block->placement.kind != F_PLACEMENT_FREE) {
+      continue;
+    }
+    FRect rect = f_layout_rect(canvas->layout, key);
+    double x = block->placement.x;
+    double y = block->placement.y;
+    switch (alignment) {
+      case F_ALIGN_LEFT: x = bounds.x; break;
+      case F_ALIGN_CENTER_H: x = bounds.x + (bounds.w - rect.w) / 2.0; break;
+      case F_ALIGN_RIGHT: x = f_rect_right(bounds) - rect.w; break;
+      case F_ALIGN_TOP: y = bounds.y; break;
+      case F_ALIGN_CENTER_V: y = bounds.y + (bounds.h - rect.h) / 2.0; break;
+      case F_ALIGN_BOTTOM: y = f_rect_bottom(bounds) - rect.h; break;
+    }
+    if (x != block->placement.x || y != block->placement.y) {
+      changed = true;
+      block->placement.x = x;
+      block->placement.y = y;
+    }
+  }
+  if (changed) {
+    canvas->layout_dirty = true;
+    f_canvas_queue_draw(canvas);
+    g_signal_emit(canvas, signals[SIGNAL_CHANGED], 0);
+  }
+}
+
+/* ---------------------------------------------------------------- input */
+
+static FPoint pointer_world(FCanvas *self, double x, double y) {
+  return f_viewport_world_from_screen(&self->viewport, f_point(x, y));
+}
+
+static void collect_other_rects(FCanvas *self, FRect *out, guint *count) {
+  guint capacity = self->layout->boxes->len;
+  guint n = 0;
+  for (guint i = 0; i < capacity; i++) {
+    FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
+    if (!is_selected(self, box->id)) {
+      out[n++] = box->rect;
+    }
+  }
+  *count = n;
+}
+
+static bool point_in_resize_handle(FCanvas *self, FBlockBox *box, double sx,
+                                  double sy) {
+  if (g_hash_table_size(self->selected) != 1 ||
+      !is_selected(self, box->id) ||
+      box->free == false) {
+    return false;
+  }
+  FPoint corner = f_viewport_screen_from_world(
+      &self->viewport,
+      f_point(f_rect_right(box->rect), f_rect_bottom(box->rect)));
+  return fabs(sx - corner.x) <= 12 && fabs(sy - corner.y) <= 12;
+}
+
+static void activate_plugin(FCanvas *self, FBlock *block) {
+  if (self->plugin_event == NULL) {
+    return;
+  }
+  const char *state = json_object_to_json_string_ext(
+      block->content.plugin.state, JSON_C_TO_STRING_PLAIN);
+  char *error = NULL;
+  char *new_state = self->plugin_event(
+      self->plugin_user_data, block->content.plugin.plugin,
+      block->content.plugin.block, block->id, state, "{\"type\":\"activate\"}",
+      &error);
+  if (new_state != NULL) {
+    json_object *parsed = json_tokener_parse(new_state);
+    if (parsed != NULL) {
+      push_undo(self);
+      json_object_put(block->content.plugin.state);
+      block->content.plugin.state = parsed;
+      mark_changed(self);
+    }
+    g_free(new_state);
+  }
+  if (error != NULL) {
+    g_signal_emit(self, signals[SIGNAL_STATUS], 0, error);
+    g_free(error);
+  }
+}
+
+static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
+                          double y, FCanvas *self) {
+  self->pointer_x = x;
+  self->pointer_y = y;
+  gtk_widget_grab_focus(self->drawing);
+  if (self->editor_active) {
+    commit_editor(self, true);
+  }
+  ensure_layout(self);
+  FPoint world = pointer_world(self, x, y);
+  FBlockBox *hit = f_layout_hit_test(self->layout, world);
+  GdkModifierType state =
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
+  bool additive = (state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0;
+
+  if (n_press == 2) {
+    if (hit != NULL) {
+      FBlock *block = lookup_block(self, hit->id);
+      if (block != NULL) {
+        if (block->kind == F_BLOCK_TEXT) {
+          f_canvas_begin_edit(self, block->id);
+        } else if (block->kind == F_BLOCK_DRAWING) {
+          g_signal_emit(self, signals[SIGNAL_EDIT_DRAWING], 0, block->id);
+        } else if (block->kind == F_BLOCK_WEB) {
+          g_signal_emit(self, signals[SIGNAL_OPEN_WEB], 0, block->id);
+        } else if (block->kind == F_BLOCK_PLUGIN) {
+          activate_plugin(self, block);
+        } else if (block->kind == F_BLOCK_IMAGE ||
+                   block->kind == F_BLOCK_FILE ||
+                   block->kind == F_BLOCK_AUDIO ||
+                   block->kind == F_BLOCK_VIDEO) {
+          g_signal_emit(self, signals[SIGNAL_OPEN_ASSET], 0, block->id);
+        }
+      }
+    } else {
+      FBlock *block = f_block_text("");
+      f_placement_clear(&block->placement);
+      block->placement = f_placement_free(world.x, world.y, 320.0, 120.0);
+      f_canvas_add_block(self, block);
+      f_canvas_begin_edit(self, block->id);
+    }
+    return;
+  }
+
+  if (hit != NULL) {
+    if (!additive && !is_selected(self, hit->id)) {
+      g_hash_table_remove_all(self->selected);
+      g_hash_table_add(self->selected, g_strdup(hit->id));
+      emit_selection(self);
+    } else if (additive) {
+      if (is_selected(self, hit->id)) {
+        g_hash_table_remove(self->selected, hit->id);
+      } else {
+        g_hash_table_add(self->selected, g_strdup(hit->id));
+      }
+      emit_selection(self);
+    }
+    g_free(self->press_block);
+    self->press_block = g_strdup(hit->id);
+    self->resizing = point_in_resize_handle(self, hit, x, y);
+    f_canvas_queue_draw(self);
+  } else {
+    if (!additive) {
+      g_hash_table_remove_all(self->selected);
+      emit_selection(self);
+    }
+    self->marquee = true;
+    self->marquee_start = world;
+    self->marquee_rect = f_rect(world.x, world.y, 0, 0);
+  }
+  self->press_x = x;
+  self->press_y = y;
+}
+
+static void placement_origin_free(FPlacement *placement) {
+  if (placement == NULL) {
+    return;
+  }
+  f_placement_clear(placement);
+  g_free(placement);
+}
+
+static void pan_begin(GtkGestureDrag *gesture, double start_x, double start_y,
+                      FCanvas *self) {
+  self->panning = true;
+  self->pan_origin_x = self->viewport.offset.x;
+  self->pan_origin_y = self->viewport.offset.y;
+}
+
+static void pan_update(GtkGestureDrag *gesture, double offset_x,
+                       double offset_y, FCanvas *self) {
+  if (!self->panning) {
+    return;
+  }
+  self->viewport.offset.x = self->pan_origin_x - offset_x / self->viewport.scale;
+  self->viewport.offset.y = self->pan_origin_y - offset_y / self->viewport.scale;
+  g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  f_canvas_queue_draw(self);
+}
+
+static void pan_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
+                    FCanvas *self) {
+  self->panning = false;
+}
+
+static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
+                       FCanvas *self) {
+  if (self->marquee) {
+    return;
+  }
+  if (self->press_block == NULL) {
+    return;
+  }
+  self->dragging = true;
+  self->drag_moved = false;
+  self->drag_snapshot_taken = false;
+  g_hash_table_remove_all(self->drag_origins);
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, self->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FBlock *block = lookup_block(self, key);
+    if (block == NULL) {
+      continue;
+    }
+    FPlacement *origin = g_new0(FPlacement, 1);
+    *origin = f_placement_copy(&block->placement);
+    g_hash_table_insert(self->drag_origins, g_strdup(key), origin);
+  }
+}
+
+static void drag_update(GtkGestureDrag *gesture, double offset_x,
+                        double offset_y, FCanvas *self) {
+  if (self->marquee) {
+    FPoint current =
+        pointer_world(self, self->press_x + offset_x, self->press_y + offset_y);
+    self->marquee_rect =
+        f_rect(MIN(current.x, self->marquee_start.x),
+               MIN(current.y, self->marquee_start.y),
+               fabs(current.x - self->marquee_start.x),
+               fabs(current.y - self->marquee_start.y));
+    f_canvas_queue_draw(self);
+    return;
+  }
+  if (self->panning) {
+    self->viewport.offset.x = self->pan_origin_x - offset_x / self->viewport.scale;
+    self->viewport.offset.y = self->pan_origin_y - offset_y / self->viewport.scale;
+    g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+    f_canvas_queue_draw(self);
+    return;
+  }
+  if (!self->dragging) {
+    return;
+  }
+  if (!self->drag_moved &&
+      (fabs(offset_x) > 2.0 || fabs(offset_y) > 2.0)) {
+    self->drag_moved = true;
+    if (!self->drag_snapshot_taken) {
+      push_undo(self);
+      self->drag_snapshot_taken = true;
+    }
+  }
+  if (!self->drag_moved) {
+    return;
+  }
+  double dx = offset_x / self->viewport.scale;
+  double dy = offset_y / self->viewport.scale;
+
+  if (self->resizing && self->press_block != NULL) {
+    FPlacement *origin = g_hash_table_lookup(self->drag_origins,
+                                             self->press_block);
+    FBlock *block = lookup_block(self, self->press_block);
+    if (origin != NULL && block != NULL &&
+        block->placement.kind == F_PLACEMENT_FREE) {
+      block->placement.w = MAX(MIN_FREE_W, origin->w + dx);
+      block->placement.h = MAX(MIN_FREE_H, origin->h + dy);
+      self->layout_dirty = true;
+      f_canvas_queue_draw(self);
+    }
+    return;
+  }
+
+  ensure_layout(self);
+  FRect *others = g_new(FRect, self->layout->boxes->len);
+  guint other_count = 0;
+  collect_other_rects(self, others, &other_count);
+  double threshold = 6.0 / self->viewport.scale;
+  GHashTableIter iter;
+  gpointer key;
+  gpointer value;
+  g_hash_table_iter_init(&iter, self->drag_origins);
+  while (g_hash_table_iter_next(&iter, &key, &value)) {
+    FPlacement *origin = value;
+    FBlock *block = lookup_block(self, key);
+    if (block == NULL) {
+      continue;
+    }
+    if (block->placement.kind == F_PLACEMENT_FLOW) {
+      FRect rect = f_layout_rect(self->layout, key);
+      f_placement_clear(&block->placement);
+      block->placement = f_placement_free(rect.x, rect.y, rect.w, rect.h);
+      f_placement_clear(origin);
+      *origin = f_placement_copy(&block->placement);
+    }
+    FRect moved = f_rect(origin->x + dx, origin->y + dy, block->placement.w,
+                         block->placement.h);
+    if (self->snap) {
+      moved = f_snap_rect(moved, others, other_count, threshold);
+    }
+    block->placement.x = moved.x;
+    block->placement.y = moved.y;
+  }
+  g_free(others);
+  self->layout_dirty = true;
+  f_canvas_queue_draw(self);
+}
+
+static void drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
+                     FCanvas *self) {
+  if (self->marquee) {
+    self->marquee = false;
+    if (self->marquee_rect.w > 2 || self->marquee_rect.h > 2) {
+      ensure_layout(self);
+      for (guint i = 0; i < self->layout->boxes->len; i++) {
+        FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
+        if (f_rect_intersects(box->rect, self->marquee_rect)) {
+          g_hash_table_add(self->selected, g_strdup(box->id));
+        }
+      }
+      emit_selection(self);
+    }
+    f_canvas_queue_draw(self);
+  }
+  if (self->panning) {
+    self->panning = false;
+  }
+  if (self->dragging && self->drag_moved) {
+    measure_cache_clear(self);
+    g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+  }
+  self->dragging = false;
+  self->resizing = false;
+  self->drag_moved = false;
+  g_hash_table_remove_all(self->drag_origins);
+  g_clear_pointer(&self->press_block, g_free);
+}
+
+static void on_motion(GtkEventControllerMotion *controller, double x, double y,
+                      FCanvas *self) {
+  self->pointer_x = x;
+  self->pointer_y = y;
+  if (self->editor_active || self->layout == NULL) {
+    return;
+  }
+  FPoint world = pointer_world(self, x, y);
+  FBlockBox *hit = f_layout_hit_test(self->layout, world);
+  if (hit != NULL) {
+    FBlock *block = lookup_block(self, hit->id);
+    if (block != NULL &&
+        (block->kind == F_BLOCK_TEXT || block->kind == F_BLOCK_TABLE)) {
+      gtk_widget_set_cursor_from_name(self->drawing, "text");
+    } else if (point_in_resize_handle(self, hit, x, y)) {
+      gtk_widget_set_cursor_from_name(self->drawing, "nwse-resize");
+    } else {
+      gtk_widget_set_cursor_from_name(self->drawing, NULL);
+    }
+  } else {
+    gtk_widget_set_cursor_from_name(self->drawing, NULL);
+  }
+}
+
+static gboolean on_scroll(GtkEventControllerScroll *controller, double dx,
+                          double dy, FCanvas *self) {
+  GdkModifierType state =
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
+  if ((state & GDK_CONTROL_MASK) != 0) {
+    double factor = pow(1.12, -dy);
+    f_viewport_zoom_at(&self->viewport,
+                       f_point(self->pointer_x, self->pointer_y),
+                       self->viewport.scale * factor);
+  } else {
+    f_viewport_pan(&self->viewport, dx * 60.0, dy * 60.0);
+  }
+  g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  f_canvas_queue_draw(self);
+  return TRUE;
+}
+
+static void move_selection(FCanvas *self, double dx, double dy) {
+  bool any = false;
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, self->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FBlock *block = lookup_block(self, key);
+    if (block != NULL && block->placement.kind == F_PLACEMENT_FREE) {
+      any = true;
+    }
+  }
+  if (!any) {
+    return;
+  }
+  push_undo(self);
+  g_hash_table_iter_init(&iter, self->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FBlock *block = lookup_block(self, key);
+    if (block != NULL && block->placement.kind == F_PLACEMENT_FREE) {
+      block->placement.x += dx;
+      block->placement.y += dy;
+    }
+  }
+  self->layout_dirty = true;
+  f_canvas_queue_draw(self);
+  g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+}
+
+static void duplicate_selection(FCanvas *self) {
+  if (g_hash_table_size(self->selected) == 0) {
+    return;
+  }
+  push_undo(self);
+  GPtrArray *created = g_ptr_array_new_with_free_func(g_free);
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, self->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FBlock *block = lookup_block(self, key);
+    if (block == NULL) {
+      continue;
+    }
+    FBlock *copy = f_block_copy(block);
+    g_free(copy->id);
+    copy->id = f_id_new();
+    if (copy->placement.kind == F_PLACEMENT_FREE) {
+      copy->placement.x += 24;
+      copy->placement.y += 24;
+    }
+    g_ptr_array_add(self->note->blocks, copy);
+    g_ptr_array_add(created, g_strdup(copy->id));
+  }
+  g_hash_table_remove_all(self->selected);
+  for (guint i = 0; i < created->len; i++) {
+    g_hash_table_add(self->selected, g_strdup(g_ptr_array_index(created, i)));
+  }
+  g_ptr_array_unref(created);
+  mark_changed(self);
+  emit_selection(self);
+}
+
+static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
+                               guint keycode, GdkModifierType state,
+                               FCanvas *self) {
+  bool ctrl = (state & GDK_CONTROL_MASK) != 0;
+  bool shift = (state & GDK_SHIFT_MASK) != 0;
+  if (keyval == GDK_KEY_space) {
+    self->space_down = true;
+    return FALSE;
+  }
+  if (ctrl && keyval == GDK_KEY_z) {
+    if (shift) {
+      f_canvas_redo(self);
+    } else {
+      f_canvas_undo(self);
+    }
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_y) {
+    f_canvas_redo(self);
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_a) {
+    f_canvas_select_all(self);
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_d) {
+    duplicate_selection(self);
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_0) {
+    f_viewport_zoom_at(&self->viewport,
+                       f_point(self->viewport.size.width / 2,
+                               self->viewport.size.height / 2),
+                       1.0);
+    g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+    f_canvas_queue_draw(self);
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_1) {
+    f_canvas_fit_flow(self);
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_2) {
+    f_canvas_fit_all(self);
+    return TRUE;
+  }
+  if (ctrl && shift && keyval == GDK_KEY_g) {
+    self->show_grid = !self->show_grid;
+    f_canvas_queue_draw(self);
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_Delete || keyval == GDK_KEY_BackSpace) {
+    f_canvas_delete_selection(self);
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_Escape) {
+    f_canvas_clear_selection(self);
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right ||
+      keyval == GDK_KEY_Up || keyval == GDK_KEY_Down) {
+    double step = shift ? 10.0 : 1.0;
+    double dx = keyval == GDK_KEY_Left ? -step : (keyval == GDK_KEY_Right ? step : 0);
+    double dy = keyval == GDK_KEY_Up ? -step : (keyval == GDK_KEY_Down ? step : 0);
+    move_selection(self, dx, dy);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+static void on_key_released(GtkEventControllerKey *controller, guint keyval,
+                            guint keycode, GdkModifierType state,
+                            FCanvas *self) {
+  if (keyval == GDK_KEY_space) {
+    self->space_down = false;
+  }
+}
+
+/* ------------------------------------------------------------ public API */
+
+FCanvas *f_canvas_new(void) {
+  return g_object_new(F_TYPE_CANVAS, NULL);
+}
+
+void f_canvas_set_note(FCanvas *canvas, FNote *note) {
+  commit_editor(canvas, true);
+  f_canvas_close_web(canvas);
+  canvas->debug_printed = false;
+  canvas->startup_reported = false;
+  canvas->note = note;
+  g_hash_table_remove_all(canvas->selected);
+  g_ptr_array_set_size(canvas->undo, 0);
+  g_ptr_array_set_size(canvas->redo, 0);
+  canvas->layout_dirty = true;
+  measure_cache_clear(canvas);
+  rebuild_block_map(canvas);
+  f_canvas_queue_draw(canvas);
+  emit_selection(canvas);
+}
+
+FNote *f_canvas_get_note(FCanvas *canvas) {
+  return canvas->note;
+}
+
+void f_canvas_set_theme(FCanvas *canvas, FTheme theme) {
+  canvas->theme = theme;
+  f_canvas_queue_draw(canvas);
+}
+
+void f_canvas_set_asset_resolver(FCanvas *canvas, FAssetResolver resolver,
+                                gpointer user_data) {
+  canvas->asset_resolver = resolver;
+  canvas->asset_user_data = user_data;
+  g_hash_table_remove_all(canvas->image_cache);
+  g_queue_clear_full(canvas->image_order, g_free);
+  canvas->image_bytes = 0;
+  f_canvas_queue_draw(canvas);
+}
+
+void f_canvas_set_plugin_handlers(FCanvas *canvas, FPluginRenderFunc render,
+                                 FPluginEventFunc event, gpointer user_data) {
+  canvas->plugin_render = render;
+  canvas->plugin_event = event;
+  canvas->plugin_user_data = user_data;
+  f_canvas_queue_draw(canvas);
+}
+
+void f_canvas_set_grid(FCanvas *canvas, bool show) {
+  canvas->show_grid = show;
+  f_canvas_queue_draw(canvas);
+}
+
+bool f_canvas_grid(FCanvas *canvas) {
+  return canvas->show_grid;
+}
+
+void f_canvas_set_snap(FCanvas *canvas, bool snap) {
+  canvas->snap = snap;
+}
+
+double f_canvas_zoom(FCanvas *canvas) {
+  return canvas->viewport.scale;
+}
+
+void f_canvas_set_zoom(FCanvas *canvas, double zoom) {
+  f_viewport_zoom_at(&canvas->viewport,
+                     f_point(canvas->viewport.size.width / 2,
+                             canvas->viewport.size.height / 2),
+                     zoom);
+  g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  f_canvas_queue_draw(canvas);
+}
+
+void f_canvas_view(FCanvas *canvas, double *zoom, double *offset_x,
+                   double *offset_y) {
+  if (zoom != NULL) {
+    *zoom = canvas->viewport.scale;
+  }
+  if (offset_x != NULL) {
+    *offset_x = canvas->viewport.offset.x;
+  }
+  if (offset_y != NULL) {
+    *offset_y = canvas->viewport.offset.y;
+  }
+}
+
+void f_canvas_restore_view(FCanvas *canvas, double zoom, double offset_x,
+                          double offset_y) {
+  canvas->viewport.scale = f_viewport_clamp_scale(zoom);
+  canvas->viewport.offset = f_point(offset_x, offset_y);
+  f_canvas_queue_draw(canvas);
+}
+
+void f_canvas_fit_flow(FCanvas *canvas) {
+  ensure_layout(canvas);
+  f_viewport_fit(&canvas->viewport, f_layout_flow_bbox(canvas->layout), 32.0);
+  g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  f_canvas_queue_draw(canvas);
+}
+
+void f_canvas_fit_all(FCanvas *canvas) {
+  ensure_layout(canvas);
+  f_viewport_fit(&canvas->viewport, canvas->layout->bbox, 32.0);
+  g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  f_canvas_queue_draw(canvas);
+}
+
+#ifdef FOLIO_HAVE_WEB
+static void web_close_clicked(GtkButton *button, FCanvas *self) {
+  f_canvas_close_web(self);
+}
+
+static void ensure_web_container(FCanvas *self) {
+  if (self->web_container != NULL) {
+    return;
+  }
+  self->web_container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_halign(self->web_container, GTK_ALIGN_START);
+  gtk_widget_set_valign(self->web_container, GTK_ALIGN_START);
+  gtk_widget_add_css_class(self->web_container, "frame");
+  GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_add_css_class(bar, "toolbar");
+  self->web_label = gtk_label_new("");
+  gtk_label_set_ellipsize(GTK_LABEL(self->web_label), PANGO_ELLIPSIZE_MIDDLE);
+  gtk_label_set_xalign(GTK_LABEL(self->web_label), 0);
+  gtk_widget_set_hexpand(self->web_label, TRUE);
+  gtk_box_append(GTK_BOX(bar), self->web_label);
+  GtkWidget *close = gtk_button_new_from_icon_name("window-close-symbolic");
+  gtk_widget_add_css_class(close, "flat");
+  g_signal_connect(close, "clicked", G_CALLBACK(web_close_clicked), self);
+  gtk_box_append(GTK_BOX(bar), close);
+  gtk_box_append(GTK_BOX(self->web_container), bar);
+  self->web_view = webkit_web_view_new();
+  gtk_widget_set_vexpand(self->web_view, TRUE);
+  gtk_box_append(GTK_BOX(self->web_container), self->web_view);
+  gtk_widget_set_visible(self->web_container, FALSE);
+  gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), self->web_container);
+}
+
+bool f_canvas_open_web(FCanvas *canvas, const char *block_id) {
+  FBlock *block = lookup_block(canvas, block_id);
+  if (block == NULL || block->kind != F_BLOCK_WEB || block->content.web.url == NULL ||
+      *block->content.web.url == '\0') {
+    return false;
+  }
+  ensure_layout(canvas);
+  FRect rect = f_layout_rect(canvas->layout, block_id);
+  FPoint screen = f_viewport_screen_from_world(
+      &canvas->viewport, f_point(rect.x, rect.y));
+  ensure_web_container(canvas);
+  gtk_widget_set_margin_start(canvas->web_container, (int)MAX(screen.x, 0));
+  gtk_widget_set_margin_top(canvas->web_container, (int)MAX(screen.y, 0));
+  gtk_widget_set_size_request(
+      canvas->web_container,
+      (int)MAX(rect.w * canvas->viewport.scale, 420.0),
+      (int)MAX(rect.h * canvas->viewport.scale, 320.0));
+  gtk_label_set_text(GTK_LABEL(canvas->web_label), block->content.web.url);
+  webkit_web_view_load_uri(WEBKIT_WEB_VIEW(canvas->web_view),
+                           block->content.web.url);
+  gtk_widget_set_visible(canvas->web_container, TRUE);
+  g_debug("folio: vista web abierta para %s (%s)", block_id,
+          block->content.web.url);
+  g_free(canvas->web_block_id);
+  canvas->web_block_id = g_strdup(block_id);
+  return true;
+}
+
+void f_canvas_close_web(FCanvas *canvas) {
+  if (canvas->web_container == NULL) {
+    return;
+  }
+  webkit_web_view_stop_loading(WEBKIT_WEB_VIEW(canvas->web_view));
+  webkit_web_view_load_uri(WEBKIT_WEB_VIEW(canvas->web_view), "about:blank");
+  gtk_widget_set_visible(canvas->web_container, FALSE);
+  g_clear_pointer(&canvas->web_block_id, g_free);
+}
+
+#else
+
+bool f_canvas_open_web(FCanvas *canvas, const char *block_id) {
+  (void)canvas;
+  (void)block_id;
+  return false;
+}
+
+void f_canvas_close_web(FCanvas *canvas) {
+  (void)canvas;
+}
+
+#endif
+
+void f_canvas_queue_draw(FCanvas *canvas) {
+  if (canvas->drawing != NULL) {
+    gtk_widget_queue_draw(canvas->drawing);
+  }
+}
+
+FPoint f_canvas_widget_to_world(FCanvas *canvas, double x, double y) {
+  return f_viewport_world_from_screen(&canvas->viewport, f_point(x, y));
+}
+
+/* --------------------------------------------------------- GObject glue */
+
+static void f_canvas_dispose(GObject *object) {
+  FCanvas *self = F_CANVAS(object);
+  if (self->layout != NULL) {
+    f_layout_free(self->layout);
+    self->layout = NULL;
+  }
+  g_clear_pointer(&self->block_map, g_hash_table_unref);
+  g_clear_pointer(&self->selected, g_hash_table_unref);
+  g_clear_pointer(&self->measure_cache, g_hash_table_unref);
+  g_clear_pointer(&self->image_cache, g_hash_table_unref);
+  if (self->image_order != NULL) {
+    g_queue_free_full(self->image_order, g_free);
+    self->image_order = NULL;
+  }
+  g_clear_pointer(&self->draw_order, g_array_unref);
+  g_clear_pointer(&self->undo, g_ptr_array_unref);
+  g_clear_pointer(&self->redo, g_ptr_array_unref);
+  g_clear_pointer(&self->drag_origins, g_hash_table_unref);
+  g_clear_pointer(&self->editing_id, g_free);
+  g_clear_pointer(&self->press_block, g_free);
+  if (self->editor != NULL) {
+    f_editor_free(self->editor);
+    self->editor = NULL;
+  }
+  G_OBJECT_CLASS(f_canvas_parent_class)->dispose(object);
+}
+
+static void f_canvas_class_init(FCanvasClass *klass) {
+  GObjectClass *object_class = G_OBJECT_CLASS(klass);
+  object_class->dispose = f_canvas_dispose;
+  signals[SIGNAL_CHANGED] = g_signal_new(
+      "changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+      G_TYPE_NONE, 0);
+  signals[SIGNAL_SELECTION_CHANGED] = g_signal_new(
+      "selection-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+      NULL, NULL, G_TYPE_NONE, 0);
+  signals[SIGNAL_VIEWPORT_CHANGED] = g_signal_new(
+      "viewport-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+      NULL, NULL, G_TYPE_NONE, 0);
+  signals[SIGNAL_EDIT_DRAWING] = g_signal_new(
+      "edit-drawing", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+      NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+  signals[SIGNAL_OPEN_WEB] = g_signal_new(
+      "open-web", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+      NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+  signals[SIGNAL_OPEN_ASSET] = g_signal_new(
+      "open-asset", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+      NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+  signals[SIGNAL_STATUS] = g_signal_new(
+      "status", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+      G_TYPE_NONE, 1, G_TYPE_STRING);
+}
+
+static void f_canvas_init(FCanvas *self) {
+  self->theme = f_theme_for(false);
+  self->viewport = f_viewport_new(f_size(1000, 700));
+  self->layout_dirty = true;
+  self->snap = true;
+  self->selected = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  self->block_map = g_hash_table_new(g_str_hash, g_str_equal);
+  self->measure_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                              g_free);
+  self->image_cache = g_hash_table_new_full(
+      g_str_hash, g_str_equal, g_free, (GDestroyNotify)cairo_surface_destroy);
+  self->image_order = g_queue_new();
+  self->draw_order = g_array_new(FALSE, FALSE, sizeof(FDrawItem));
+  self->undo = g_ptr_array_new_with_free_func((GDestroyNotify)f_note_free);
+  self->redo = g_ptr_array_new_with_free_func((GDestroyNotify)f_note_free);
+  self->drag_origins = g_hash_table_new_full(
+      g_str_hash, g_str_equal, g_free, (GDestroyNotify)placement_origin_free);
+
+  self->drawing = gtk_drawing_area_new();
+  gtk_widget_set_hexpand(self->drawing, TRUE);
+  gtk_widget_set_vexpand(self->drawing, TRUE);
+  gtk_widget_set_focusable(self->drawing, TRUE);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(self->drawing), draw_canvas,
+                                self, NULL);
+  self->overlay = gtk_overlay_new();
+  gtk_widget_set_hexpand(self->overlay, TRUE);
+  gtk_widget_set_vexpand(self->overlay, TRUE);
+  gtk_box_append(GTK_BOX(self), self->overlay);
+  gtk_overlay_set_child(GTK_OVERLAY(self->overlay), self->drawing);
+
+  self->editor = f_editor_new(editor_done, self);
+  GtkWidget *editor_widget = f_editor_widget(self->editor);
+  gtk_widget_set_halign(editor_widget, GTK_ALIGN_START);
+  gtk_widget_set_valign(editor_widget, GTK_ALIGN_START);
+  gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), editor_widget);
+
+  GtkGesture *click = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
+  g_signal_connect(click, "pressed", G_CALLBACK(click_pressed), self);
+  gtk_widget_add_controller(self->drawing, GTK_EVENT_CONTROLLER(click));
+
+  GtkGesture *drag = gtk_gesture_drag_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag), GDK_BUTTON_PRIMARY);
+  g_signal_connect(drag, "drag-begin", G_CALLBACK(drag_begin), self);
+  g_signal_connect(drag, "drag-update", G_CALLBACK(drag_update), self);
+  g_signal_connect(drag, "drag-end", G_CALLBACK(drag_end), self);
+  gtk_widget_add_controller(self->drawing, GTK_EVENT_CONTROLLER(drag));
+
+  GtkGesture *pan = gtk_gesture_drag_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(pan), GDK_BUTTON_MIDDLE);
+  g_signal_connect(pan, "drag-begin", G_CALLBACK(pan_begin), self);
+  g_signal_connect(pan, "drag-update", G_CALLBACK(pan_update), self);
+  g_signal_connect(pan, "drag-end", G_CALLBACK(pan_end), self);
+  gtk_widget_add_controller(self->drawing, GTK_EVENT_CONTROLLER(pan));
+
+  GtkEventController *motion = gtk_event_controller_motion_new();
+  g_signal_connect(motion, "motion", G_CALLBACK(on_motion), self);
+  gtk_widget_add_controller(self->drawing, motion);
+
+  GtkEventController *scroll =
+      gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+  g_signal_connect(scroll, "scroll", G_CALLBACK(on_scroll), self);
+  gtk_widget_add_controller(self->drawing, scroll);
+
+  GtkEventController *keys = gtk_event_controller_key_new();
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);
+  g_signal_connect(keys, "key-released", G_CALLBACK(on_key_released), self);
+  gtk_widget_add_controller(self->drawing, keys);
+}

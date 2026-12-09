@@ -1,0 +1,14 @@
+MESA-EGL: warning: DRI3 error: Could not get DRI3 device
+MESA-EGL: warning: Ensure your X server supports DRI3 to get accelerated rendering
+
+(folio:20451): Gtk-WARNING **: 01:39:27.859: Unable to acquire session bus: Error spawning command line “dbus-launch --autolaunch=72f3f33d2c8bf01f068375a26b189e37 --binary-syntax --close-stderr”: Child process exited with code 1
+
+(folio:20451): Gdk-WARNING **: 01:39:35.759: The program 'folio' received an X Window System error.
+This probably reflects a bug in the program.
+The error was 'BadDrawable (invalid Pixmap or Window parameter)'.
+  (Details: serial 2429 error_code 9 request_code 14 (core protocol) minor_code 0)
+  (Note to programmers: normally, X errors are reported asynchronously;
+   that is, you will receive the error a while after causing it.
+   To debug your program, run it with the GDK_SYNCHRONIZE environment
+   variable to change this behavior. You can then get a meaningful
+   backtrace from your debugger if you break on the gdk_x_error() function.)

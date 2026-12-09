@@ -1,0 +1,15 @@
+schema = 1
+id = "org.folio.progress"
+name = "Progreso"
+version = "1.0.0"
+api = 1
+entry = "progress.so"
+enabled = true
+description = "Barra de progreso de ejemplo"
+author = "Folio"
+license = "MIT"
+
+[[blocks]]
+id = "progress"
+name = "Progreso"
+default_height = 100

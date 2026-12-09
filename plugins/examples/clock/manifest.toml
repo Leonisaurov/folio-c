@@ -1,0 +1,15 @@
+schema = 1
+id = "org.folio.clock"
+name = "Reloj"
+version = "1.0.0"
+api = 1
+entry = "clock.so"
+enabled = true
+description = "Reloj de ejemplo"
+author = "Folio"
+license = "MIT"
+
+[[blocks]]
+id = "clock"
+name = "Reloj"
+default_height = 100

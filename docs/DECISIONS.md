@@ -1,0 +1,92 @@
+# Decisiones de la migración
+
+Formato: D-NNN, fecha, decisión, motivo, consecuencias.
+
+## D-001 · GTK4 como toolkit, lienzo propio en Cairo
+2026-12-08. La app sigue siendo nativa X11 con GTK4 (biblioteca escrita en C,
+interfaz C, accesibilidad/IME/portapapeles/Diálogos del escritorio), pero todo
+el lienzo es propio: `GtkDrawingArea` + Cairo/Pango, con coordenadas,
+eventos, culling y cachés gestionados por el proyecto. Motivo: máxima paridad
+de producto con el original y mínimo riesgo; reescribir widgets en Xlib no
+aporta al usuario. Consecuencia: el motor de renderizado propio es el del
+lienzo; GTK aporta la ventana y los controles.
+
+## D-002 · La bóveda JSON del original es el formato de la versión C
+2026-12-08. Se leen y escriben los mismos `vault.toml`, `book.toml` y notas
+schema 1, preservando campos desconocidos. Motivo: integridad de datos y
+migración no destructiva. Consecuencia: no hay herramienta de migración de
+datos porque no hace falta; los datos existentes se abren directamente.
+
+## D-003 · No se inventan grupos de bloques
+2026-12-08. «Agrupar/desagrupar» del encargo no existe en el modelo original
+(`Placement` no guarda grupos). Se implementan selección múltiple y seis
+alineaciones; agrupar requeriría un campo nuevo de esquema y una decisión de
+producto. Consecuencia: documentado como pendiente de decisión.
+
+## D-004 · Plugins: ABI C nativa + Lua en lugar de WASM
+2026-12-08. El original ejecuta componentes WASM (wasmi + WIT). La versión C
+define una ABI C versionada (`include/folio/plugin.h`) y un segundo camino Lua
+con UI declarativa y sandbox. Motivo: es implementable, verificable y cubre el
+caso de uso (bloques extensibles) sin arrastrar un runtime de componentes.
+Consecuencia: los plugins WASM del original no se ejecutan; el manifiesto y la
+estructura de directorio se mantienen.
+
+## D-005 · Lua embebido con límites
+2026-12-08. Un `lua_State` por plugin, bibliotecas seguras, 32 MB de memoria y
+límite de instrucciones por render/evento. Motivo: los plugins son código no
+confiable y un bucle infinito no puede congelar la app. Consecuencia: se
+documentan las bibliotecas disponibles; `io`, `os`, `debug` y `package` no
+están expuestas.
+
+## D-006 · Los plugins C son de confianza
+2026-12-08. Un `.so` se carga en el proceso; un fallo nativo puede tumbar la
+app. Motivo: aislamiento real exigiría procesos separados con IPC, fuera del
+alcance de esta sesión. Consecuencia: se documenta explícitamente y el
+aislamiento por proceso queda como pendiente. Los Lua sí están contenidos.
+
+## D-007 · WebKitGTK 6.0 opcional y liberado al cerrar
+2026-12-08. La vista web viva se compila si WebKitGTK 6.0 está disponible
+(`-Dweb=disabled` la desactiva) y se destruye lógicamente al cerrar la vista o
+cambiar de nota. Motivo: es el único motor maduro embebible con C/GTK y no
+debe ser la base de la interfaz. Consecuencia: coste medido de ~36 MB de RSS
+cuando se enlaza WebKit; optimización pendiente (D-012).
+
+## D-008 · No se declara C más rápido sin medir
+2026-12-08. Las comparaciones usan `benchmarks/measure.sh` con el mismo entorno
+(Xvfb 1440×900, 1 vCPU). Resultado medido: el arranque es equivalente, C gana
+en CPU en reposo y en tiempo de cierre, la memoria es similar (con WebKit
+desactivado). La compilación sí es mucho más rápida. Ver `PERFORMANCE.md`.
+
+## D-009 · Configuración XDG y estado separado
+2026-12-08. `config.toml` es editable por el usuario; `state.json` es de la
+app (ventana, última nota, viewport, colores). Motivo: no mezclar preferencias
+con estado efímero y no reescribir toda la configuración por cada pan.
+Consecuencia: dos archivos documentados.
+
+## D-010 · Sin pool de hilos hasta demostrar beneficio
+2026-12-08. La UI es de un solo hilo (GTK/X11); las operaciones pesadas se
+miden antes de moverlas a hilos. En 1 vCPU no hay ganancia demostrada y sí
+riesgo de carreras. Consecuencia: la reconstrucción del índice puede bloquear
+brevemente con bóvedas enormes; queda como optimización medida.
+
+## D-011 · Las pruebas de UI siempre en Xvfb privado
+2026-12-08. `scripts/test-ui.sh` y `scripts/capture.sh` arrancan su propio
+Xvfb; nunca se usa el DISPLAY del usuario. Motivo: regla del proyecto original
+y evitar robar el foco/entrada.
+
+## D-012 · WebKit se mantiene enlazado pero no activo
+2026-12-08. Medición: enlazar WebKit cuesta ~36 MB de RSS aunque no se abra
+ninguna vista. La vista se crea bajo demanda y se libera la página al cerrar.
+Optimización futura: cargar el motor en un proceso auxiliar o con `dlopen`
+diferido. Consecuencia: documentado en `PERFORMANCE.md`.
+
+## D-013 · Valgrind requiere `ulimit -n` y debuginfod
+2026-12-08. En esta VM el límite de descriptores es gigantesco y Valgrind no
+arranca; además necesita símbolos de glibc. Se ejecuta con `ulimit -n 1024` y
+`DEBUGINFOD_URLS=https://debuginfod.archlinux.org`. Queda documentado para que
+las comprobaciones de fugas sean reproducibles.
+
+## D-014 · ASan sin LeakSanitizer en esta VM
+2026-12-08. LSan no funciona bajo el supervisor de procesos del entorno
+(ptrace). ASan/UBSan corren con `detect_leaks=0`; las fugas se comprueban con
+Valgrind. No se desactiva ninguna prueba: se cambia la herramienta de detección.

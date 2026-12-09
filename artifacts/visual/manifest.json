@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "captures": [
+    {
+      "id": "20261209T005931-first-run",
+      "date": "2026-12-09T00:59:31+00:00",
+      "scenario": "first-run",
+      "version": "1.0.0-c1",
+      "resolution": "1440x900",
+      "state": "nota de bienvenida cargada",
+      "actions": "abrir bóveda demo y capturar",
+      "expected": "Ventana de Folio con la bóveda demo y una nota visible",
+      "image": "artifacts/visual/runs/20261209T005931-first-run/screenshot.png",
+      "sha256": "abe3aa5736c35d3f2b594b5536a87e214c85e76737d742cec2d3aaaedb96f817",
+      "review_status": "pendiente",
+      "duplicate_of": null,
+      "review_report": null
+    }
+  ]
+}

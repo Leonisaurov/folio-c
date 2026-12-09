@@ -1,0 +1,7 @@
+build/
+build-*/
+artifacts/visual/runs/
+artifacts/visual/latest/
+artifacts/visual/reports/
+*.o
+*.a

@@ -1,0 +1,12 @@
+{
+  "label": "folio-c-minimal",
+  "binary": "./build-noweb/src/folio",
+  "vault": "/root/Develop/.tmp/folio-demo/vault",
+  "runs": 3,
+  "resolution": "1440x900",
+  "startup_ms_median": 3390,
+  "rss_kb_median": 157004,
+  "idle_cpu_percent_median": 0.00,
+  "close_ms_median": 84,
+  "date": "2026-12-09T01:44:25+00:00"
+}

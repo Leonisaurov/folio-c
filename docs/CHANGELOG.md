@@ -1,0 +1,52 @@
+# Changelog
+
+## 1.0.0-c1 · 2026-12-09 · primera entrega de la migración a C
+
+### Añadido
+
+- Proyecto C11 con Meson/Ninja, sin Rust ni Cargo, advertencias estrictas y
+  opción de sanitizadores.
+- Modelo de nota JSON compatible, con conservación de campos desconocidos,
+  validación y round-trip probado.
+- Bóveda y libros del formato Folio; bloqueo `flock`; escritura atómica;
+  papelera; versiones por nota; índice SQLite/FTS5 reconstruible; búsqueda.
+- Claves de orden fraccional base62 compatibles; UUIDv7; día lógico con hora
+  de corte y zonas IANA.
+- BLAKE3 propio validado contra vectores independientes; importación de
+  assets deduplicada por contenido.
+- Importación de Markdown.
+- Geometría del lienzo con viewport, zoom anclado, fit, snapping, hit-test
+  Z, recomposición e índice espacial uniforme.
+- Lienzo GTK4: texto enriquecido, tablas, imágenes, dibujo, tarjetas web y
+  plugins; zoom 25–400 %; pan; marquee; selección múltiple; arrastre;
+  anclaje; redimensionado; alineación; undo/redo por snapshots; caché de
+  medidas y de imágenes con límite; culling.
+- Editor inline de texto enriquecido y editor modal de dibujo.
+- Vista web viva con WebKitGTK 6.0, opcional y liberada al cerrar.
+- Plugins: ABI C versionada y Lua sandbox con límites; ejemplos funcionales;
+  contención de plugins defectuosos.
+- Ventana de tres paneles, búsqueda, preferencias y persistencia XDG
+  (config.toml + state.json por nota).
+- Exportación Markdown/HTML/PDF y CLI (vault init, doctor, index, search,
+  export).
+- Documentación de auditoría, arquitectura, paridad, estado, decisiones,
+  rendimiento, pruebas, revisión visual y adversarial.
+- Herramientas de revisión visual con manifiesto, deduplicación por hash,
+  comparación de píxeles y adaptador de agente con visión.
+- Banco de mediciones reproducible y comparación medida con la línea base
+  Rust.
+
+### Corregido durante el desarrollo
+
+- Doble liberación del `extra` de dibujo y del `mode`/`title`/`description` de web.
+- Fuga del `extra` de contenido de texto y de las celdas de tabla recién creadas.
+- Fuga de claves en el conjunto de assets referenciados.
+- Fuga de la ruta canónica al reabrir una bóveda existente.
+- Desplazamiento UB de valor negativo en la clave del índice espacial
+  (detectado por UBSan).
+
+### Limitaciones conocidas
+
+Ver `KNOWN_ISSUES.md`: cifrado de bóveda, WASM, firma de plugins, reproducción
+multimedia, editor de tablas, pegado de imágenes, DnD de notas en la lista,
+papelera visible y accesibilidad del lienzo.

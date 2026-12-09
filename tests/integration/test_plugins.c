@@ -1,0 +1,211 @@
+#include <glib.h>
+#include <glib/gstdio.h>
+
+#include <cairo.h>
+
+#include "layout/layout.h"
+#include "plugins/plugin.h"
+#include "store/atomic.h"
+#include "store/vault.h"
+
+static const char *build_plugins_dir(void) {
+  const char *dir = g_getenv("FOLIO_PLUGIN_BUILD_DIR");
+  g_assert_nonnull(dir);
+  return dir;
+}
+
+static char *make_tmpdir(void) {
+  GError *error = NULL;
+  char *dir = g_dir_make_tmp("folio-plugins-XXXXXX", &error);
+  g_assert_no_error(error);
+  return dir;
+}
+
+static void copy_file(const char *from, const char *to) {
+  GError *error = NULL;
+  g_assert_true(f_copy_atomic(from, to, &error));
+  g_assert_no_error(error);
+}
+
+static void install_plugin(const char *vault, const char *folder,
+                           const char *manifest_from, const char *entry_name,
+                           const char *entry_from) {
+  char *dir = g_build_filename(vault, "plugins", folder, NULL);
+  GError *error = NULL;
+  g_assert_true(f_ensure_dir(dir, &error));
+  char *manifest = g_build_filename(dir, "manifest.toml", NULL);
+  copy_file(manifest_from, manifest);
+  if (entry_from != NULL) {
+    char *entry = g_build_filename(dir, entry_name, NULL);
+    copy_file(entry_from, entry);
+    g_free(entry);
+  }
+  g_free(manifest);
+  g_free(dir);
+}
+
+static FVault *make_vault(char **dir_out) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Plugins", &error);
+  g_assert_no_error(error);
+  *dir_out = dir;
+  return vault;
+}
+
+static void test_c_plugin_renders_and_handles_events(void) {
+  char *dir = NULL;
+  FVault *vault = make_vault(&dir);
+  const char *plugins = build_plugins_dir();
+  char *manifest = g_build_filename(plugins, "counter-manifest.toml", NULL);
+  char *module = g_build_filename(plugins, "counter.so", NULL);
+  install_plugin(dir, "org.folio.counter", manifest, "counter.so", module);
+  g_free(manifest);
+  g_free(module);
+
+  GError *error = NULL;
+  FPluginRegistry *registry = f_plugins_load(vault, true, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(registry);
+  FLoadedPlugin *plugin = f_plugins_find(registry, "org.folio.counter");
+  g_assert_nonnull(plugin);
+  g_assert_null(plugin->error);
+  g_assert_cmpint(plugin->language, ==, F_PLUGIN_LANGUAGE_C);
+  g_assert_nonnull(f_plugins_block(registry, "org.folio.counter", "counter"));
+
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 200, 120);
+  cairo_t *cr = cairo_create(surface);
+  char *render_error = NULL;
+  g_assert_true(f_plugins_render(registry, "org.folio.counter", "counter",
+                                 "b1", "{\"count\":3}", cr,
+                                 f_rect(0, 0, 200, 120), &render_error));
+  g_assert_null(render_error);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+
+  char *state = f_plugins_event(registry, "org.folio.counter", "counter", "b1",
+                                "{\"count\":3}", "{\"type\":\"activate\"}",
+                                NULL);
+  g_assert_nonnull(state);
+  g_assert_nonnull(strstr(state, "4"));
+  g_free(state);
+
+  f_plugins_free(registry);
+  f_vault_free(vault);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+static void test_lua_plugin_renders_and_handles_events(void) {
+  char *dir = NULL;
+  FVault *vault = make_vault(&dir);
+  const char *plugins = build_plugins_dir();
+  char *manifest = g_build_filename(plugins, "lua-hello-manifest.toml", NULL);
+  char *script = g_build_filename(plugins, "lua-hello-plugin.lua", NULL);
+  install_plugin(dir, "org.folio.lua-greeting", manifest, "plugin.lua", script);
+  g_free(manifest);
+  g_free(script);
+
+  GError *error = NULL;
+  FPluginRegistry *registry = f_plugins_load(vault, true, &error);
+  g_assert_no_error(error);
+  FLoadedPlugin *plugin = f_plugins_find(registry, "org.folio.lua-greeting");
+  g_assert_nonnull(plugin);
+  if (!f_plugins_lua_available()) {
+    g_assert_nonnull(plugin->error);
+    g_test_message("Lua no compilado: %s", plugin->error);
+  } else {
+    g_assert_null(plugin->error);
+    g_assert_cmpint(plugin->language, ==, F_PLUGIN_LANGUAGE_LUA);
+    cairo_surface_t *surface =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 240, 100);
+    cairo_t *cr = cairo_create(surface);
+    char *render_error = NULL;
+    g_assert_true(f_plugins_render(registry, "org.folio.lua-greeting",
+                                   "greeting", "b1", "{\"count\":2}", cr,
+                                   f_rect(0, 0, 240, 100), &render_error));
+    g_assert_null(render_error);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+
+    char *state = f_plugins_event(registry, "org.folio.lua-greeting",
+                                  "greeting", "b1", "{\"count\":2}",
+                                  "{\"type\":\"activate\"}", NULL);
+    g_assert_nonnull(state);
+    g_assert_nonnull(strstr(state, "3"));
+    g_free(state);
+
+    /* The Lua sandbox must abort runaway scripts instead of hanging. */
+    char *runaway = g_build_filename(dir, "plugins", "org.folio.lua-greeting",
+                                     "plugin.lua", NULL);
+    g_file_set_contents(runaway,
+                        "function render(block) while true do end end\n", -1,
+                        NULL);
+    g_free(runaway);
+    FPluginRegistry *second = f_plugins_load(vault, true, NULL);
+    cairo_surface_t *surface2 =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 100, 60);
+    cairo_t *cr2 = cairo_create(surface2);
+    char *limit_error = NULL;
+    g_assert_false(f_plugins_render(second, "org.folio.lua-greeting", "greeting",
+                                   "b1", "{}", cr2, f_rect(0, 0, 100, 60),
+                                   &limit_error));
+    g_assert_nonnull(limit_error);
+    g_free(limit_error);
+    cairo_destroy(cr2);
+    cairo_surface_destroy(surface2);
+    f_plugins_free(second);
+  }
+  f_plugins_free(registry);
+  f_vault_free(vault);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+static void test_broken_plugin_does_not_block_others(void) {
+  char *dir = NULL;
+  FVault *vault = make_vault(&dir);
+  const char *plugins = build_plugins_dir();
+  char *manifest = g_build_filename(plugins, "counter-manifest.toml", NULL);
+  char *module = g_build_filename(plugins, "counter.so", NULL);
+  install_plugin(dir, "org.folio.counter", manifest, "counter.so", module);
+  g_free(manifest);
+  g_free(module);
+  /* Missing entry file: must load as an error, not crash. */
+  char *broken_dir = g_build_filename(dir, "plugins", "org.folio.broken", NULL);
+  GError *error = NULL;
+  g_assert_true(f_ensure_dir(broken_dir, &error));
+  g_assert_no_error(error);
+  char *broken_manifest = g_build_filename(broken_dir, "manifest.toml", NULL);
+  g_file_set_contents(broken_manifest,
+                      "schema = 1\nid = \"org.folio.broken\"\nentry = \"missing.so\"\n",
+                      -1, NULL);
+  g_free(broken_manifest);
+  g_free(broken_dir);
+
+  FPluginRegistry *registry = f_plugins_load(vault, true, &error);
+  g_assert_no_error(error);
+  FLoadedPlugin *broken = f_plugins_find(registry, "org.folio.broken");
+  g_assert_nonnull(broken);
+  g_assert_nonnull(broken->error);
+  g_assert_nonnull(f_plugins_find(registry, "org.folio.counter"));
+  f_plugins_free(registry);
+  f_vault_free(vault);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+int main(int argc, char **argv) {
+  g_test_init(&argc, &argv, NULL);
+  g_test_add_func("/plugins/c", test_c_plugin_renders_and_handles_events);
+  g_test_add_func("/plugins/lua", test_lua_plugin_renders_and_handles_events);
+  g_test_add_func("/plugins/broken", test_broken_plugin_does_not_block_others);
+  return g_test_run();
+}

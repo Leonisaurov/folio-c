@@ -1,0 +1,16 @@
+schema = 1
+id = "org.folio.lua-greeting"
+name = "Saludo Lua"
+version = "1.0.0"
+api = 1
+entry = "plugin.lua"
+language = "lua"
+enabled = true
+description = "Ejemplo de plugin Lua con UI declarativa"
+author = "Folio"
+license = "MIT"
+
+[[blocks]]
+id = "greeting"
+name = "Saludo"
+default_height = 100

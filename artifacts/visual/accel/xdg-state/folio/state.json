@@ -1,0 +1,24 @@
+{
+  "last_vault": "/root/Develop/.tmp/folio-demo/vault",
+  "last_location": {
+    "book": "ptô\u0003",
+    "note": "01a25847-e4b2-790b-932b-04b8a0aa9221"
+  },
+  "views": {
+    "c322754e-dd0d-4a8b-af68-d31beab1fade": {
+      "zoom": 0.48885472713297462,
+      "x": -662.79874213836479,
+      "y": -65.459119496855351
+    },
+    "01a25847-e4b2-790b-932b-04b8a0aa9221": {
+      "zoom": 0.9916666666666667,
+      "x": -32.268907563025209,
+      "y": -310.26050420168065
+    }
+  },
+  "window": {
+    "width": 1270,
+    "height": 810,
+    "maximized": false
+  }
+}

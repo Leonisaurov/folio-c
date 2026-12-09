@@ -1,0 +1,88 @@
+# Resultados de pruebas
+
+Fecha: 2026-12-09. Entorno: Arch Linux, 1 vCPU, Xvfb 1440×900.
+
+## Suites automáticas (Meson)
+
+| Suite | Tipo | Resultado |
+|---|---|---|
+| `test_model` | Unitaria: modelo, round-trip, campos desconocidos, tablas | OK |
+| `test_layout` | Unitaria: viewport, zoom anclado, fit, hit-test, snap, culling, coordenadas extremas | OK |
+| `test_blake3` | Unitaria: vectores independientes + streaming en trozos 1..4096 | OK |
+| `test_import` | Unitaria: Markdown → nota | OK |
+| `test_store` | Integración: bóveda, notas, orden, bloqueo, papelera, búsqueda, libro diario | OK |
+| `test_plugins` | Integración: plugin C, plugin Lua, sandbox de instrucciones, plugin roto | OK |
+| `test_adversarial` | Adversarial: 3000 mutaciones JSON, entradas hostiles, fuzz de Markdown, fallo atómico, assets | OK |
+
+Comando:
+
+```sh
+meson test -C build
+```
+
+Resultado: **7/7 OK**.
+
+## Sanitizadores
+
+```sh
+meson setup build-asan -Dsanitizers=true
+ASAN_OPTIONS=detect_leaks=0 meson test -C build-asan
+```
+
+**7/7 OK** con AddressSanitizer + UndefinedBehaviorSanitizer. UBSan encontró y
+se corrigió un desplazamiento a la izquierda de un valor negativo en el índice
+espacial (`grid_key`).
+
+LeakSanitizer no funciona bajo el supervisor de procesos de esta VM
+(ptrace), por eso `detect_leaks=0`; las fugas se comprueban con Valgrind (D-014).
+
+## Valgrind
+
+Ejecutado así (D-013):
+
+```sh
+ulimit -n 1024
+DEBUGINFOD_URLS=https://debuginfod.archlinux.org valgrind --leak-check=full \
+  --show-leak-kinds=definite build/tests/unit/test_model
+```
+
+| Binario | Fugas definitivas propias |
+|---|---|
+| test_model | 0 |
+| test_layout | 0 |
+| test_blake3 | 0 |
+| test_import | 0 |
+| test_store | 0 |
+| test_adversarial | 0 |
+| test_plugins | Solo cachés internas de Fontconfig/Pango (bibliotecas), no código propio |
+
+Se corrigieron durante este proceso tres fugas reales (extra de `TextContent`,
+array de celdas de tabla, tabla hash de assets) y un doble uso del `extra` del dibujo.
+
+## Pruebas de interfaz
+
+- Arranque real en Xvfb con una bóveda demo: ventana visible 1280×820,
+  `IsViewable`, sin errores críticos.
+- Interacción con `xdotool`: clic en el título y escritura → el JSON de la nota
+  se actualiza por autosave (verificado leyendo la nota en disco).
+- Atajo Ctrl+N: crea una nota nueva en el libro actual (verificado por el
+  número de archivos de la bóveda).
+- Ctrl+, abre el diálogo de preferencias (verificado en el árbol de ventanas
+  X11).
+- Doble clic en un bloque web: arranca `WebKitWebProcess` y `WebKitNetworkProcess`
+  y carga una página local (verificado por procesos y captura).
+
+## Pruebas visuales
+
+Capturas en `artifacts/visual/` registradas en `manifest.json` con hash y
+metadatos. No hay agente con visión disponible (`juni` no existe en el
+entorno), así que la revisión estética queda bloqueada y documentada; las
+comprobaciones objetivas (ventana visible, colores esperados, comparación de
+píxeles) sí se ejecutan. Ver `VISUAL_REVIEW.md`.
+
+## Pendiente
+
+- Fuzz formal con libFuzzer para JSON de nota y Markdown.
+- kill -9 durante guardado y recuperación.
+- Soak de varias horas.
+- Pruebas con 10 000 notas y notas de 50 MB.

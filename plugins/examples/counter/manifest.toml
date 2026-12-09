@@ -1,0 +1,15 @@
+schema = 1
+id = "org.folio.counter"
+name = "Contador"
+version = "1.0.0"
+api = 1
+entry = "counter.so"
+enabled = true
+description = "Contador interactivo de ejemplo"
+author = "Folio"
+license = "MIT"
+
+[[blocks]]
+id = "counter"
+name = "Contador"
+default_height = 120
