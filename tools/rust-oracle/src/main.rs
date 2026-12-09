@@ -1,13 +1,53 @@
-use folio_store::crypto::{save_keyring, Cipher, KdfParams};
+use folio_store::crypto::{
+    load_keyring, save_keyring, Cipher, KdfParams,
+};
 use std::path::Path;
 
+/* Rust oracle used only to cross-check the C implementation against the
+ * original. Two directions:
+ *
+ *   create DIR              creates a keyring + encrypted file, prints phrase
+ *   check DIR "phrase..."   recovers the key from the phrase, decrypts nota.enc
+ */
 fn main() {
-    let dir = std::env::args().nth(1).expect("falta el directorio");
-    let root = Path::new(&dir);
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).map(String::as_str).unwrap_or("create");
+    let dir = args.get(2).expect("falta el directorio");
+    let root = Path::new(dir);
     std::fs::create_dir_all(root.join(".folio")).unwrap();
-    let (cipher, keyring, phrase) = Cipher::create("correcta", &KdfParams::fast()).unwrap();
-    save_keyring(root, &keyring).unwrap();
-    let encrypted = cipher.encrypt(b"nota secreta desde Rust").unwrap();
-    std::fs::write(root.join("nota.enc"), &encrypted).unwrap();
-    println!("{phrase}");
+    match mode {
+        "create" => {
+            let (cipher, keyring, phrase) =
+                Cipher::create("correcta", &KdfParams::fast()).unwrap();
+            save_keyring(root, &keyring).unwrap();
+            let encrypted = cipher.encrypt(b"nota secreta desde Rust").unwrap();
+            std::fs::write(root.join("nota.enc"), &encrypted).unwrap();
+            println!("{phrase}");
+        }
+        "check" => {
+            let phrase = args.get(3).expect("falta la frase");
+            let keyring = load_keyring(root).unwrap();
+            let cipher = Cipher::from_recovery(phrase, &keyring).unwrap();
+            let encrypted = std::fs::read(root.join("nota.enc")).unwrap();
+            let plain = cipher.decrypt(&encrypted).unwrap();
+            println!("OK {}", String::from_utf8_lossy(&plain));
+        }
+        "open" => {
+            let phrase = args.get(3).expect("falta la frase");
+            let store = folio_store::repository::Store::open_with_recovery(root, phrase)
+                .expect("no se pudo abrir la bóveda C");
+            for book in store.list_books().unwrap() {
+                for summary in store.notes(&book).unwrap() {
+                    let note = store.load_note(&book, &summary.id).unwrap();
+                    println!(
+                        "BOOK {} NOTE {} TITLE {}",
+                        book.meta.title,
+                        summary.id,
+                        note.display_title()
+                    );
+                }
+            }
+        }
+        other => panic!("modo desconocido: {other}"),
+    }
 }

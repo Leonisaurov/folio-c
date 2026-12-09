@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "atomic.h"
+#include "bip39.h"
 #include "core/blake3.h"
 
 #define F_CRYPTO_MAGIC "FOLIOENC1"
@@ -215,8 +216,8 @@ static void encode_b64(json_object *root, const char *field, const void *data,
   g_free(encoded);
 }
 
-bool f_cipher_create_keyring(const char *vault_root, const char *password,
-                             GError **error) {
+char *f_cipher_create_keyring(const char *vault_root, const char *password,
+                              GError **error) {
   ensure_sodium();
   unsigned char key[F_CRYPTO_KEY_LEN];
   unsigned char salt[F_CRYPTO_SALT_LEN];
@@ -232,7 +233,7 @@ bool f_cipher_create_keyring(const char *vault_root, const char *password,
   if (rc != ARGON2_OK) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED, "Argon2id: %s",
                 argon2_error_message(rc));
-    return false;
+    return NULL;
   }
   unsigned long long wrapped_length = 0;
   if (crypto_aead_xchacha20poly1305_ietf_encrypt(
@@ -241,7 +242,7 @@ bool f_cipher_create_keyring(const char *vault_root, const char *password,
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
                 "no se pudo envolver la clave");
     sodium_memzero(kek, sizeof kek);
-    return false;
+    return NULL;
   }
   sodium_memzero(kek, sizeof kek);
 
@@ -266,6 +267,7 @@ bool f_cipher_create_keyring(const char *vault_root, const char *password,
   encode_b64(root, "recovery_hash", hash, 32);
   g_free(hash);
   (void)hash_length;
+  char *recovery = f_bip39_from_entropy(key, sizeof key);
   sodium_memzero(key, sizeof key);
 
   const char *serialized = json_object_to_json_string_ext(
@@ -279,6 +281,7 @@ bool f_cipher_create_keyring(const char *vault_root, const char *password,
     g_propagate_error(error, local);
     g_free(dir);
     g_free(text);
+    g_free(recovery);
     return false;
   }
   char *path = g_build_filename(dir, "keyring.json", NULL);
@@ -289,7 +292,44 @@ bool f_cipher_create_keyring(const char *vault_root, const char *password,
   }
   g_free(path);
   g_free(text);
-  return ok;
+  if (!ok) {
+    g_free(recovery);
+    return NULL;
+  }
+  return recovery;
+}
+
+FCipher *f_cipher_from_recovery(const char *vault_root, const char *phrase,
+                                GError **error) {
+  ensure_sodium();
+  unsigned char entropy[F_CRYPTO_KEY_LEN];
+  gsize length = 0;
+  if (!f_bip39_to_entropy(phrase, entropy, sizeof entropy, &length, error)) {
+    return NULL;
+  }
+  if (length != F_CRYPTO_KEY_LEN) {
+    sodium_memzero(entropy, sizeof entropy);
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "la frase no contiene 32 bytes de entropía");
+    return NULL;
+  }
+  FCipher *cipher = g_new0(FCipher, 1);
+  memcpy(cipher->key, entropy, sizeof cipher->key);
+  sodium_memzero(entropy, sizeof entropy);
+  if (!f_cipher_matches_keyring(cipher, vault_root)) {
+    f_cipher_free(cipher);
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "la frase de recuperación no corresponde a esta bóveda");
+    return NULL;
+  }
+  return cipher;
+}
+
+char *f_cipher_recovery_phrase(FCipher *cipher) {
+  if (cipher == NULL) {
+    return NULL;
+  }
+  return f_bip39_from_entropy(cipher->key, sizeof cipher->key);
 }
 
 bool f_cipher_matches_keyring(FCipher *cipher, const char *vault_root) {

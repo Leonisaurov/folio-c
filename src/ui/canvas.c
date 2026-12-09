@@ -95,6 +95,8 @@ enum {
   SIGNAL_SELECTION_CHANGED,
   SIGNAL_VIEWPORT_CHANGED,
   SIGNAL_EDIT_DRAWING,
+  SIGNAL_EDIT_TABLE,
+  SIGNAL_PASTE,
   SIGNAL_OPEN_WEB,
   SIGNAL_OPEN_ASSET,
   SIGNAL_STATUS,
@@ -1108,6 +1110,8 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
           f_canvas_begin_edit(self, block->id);
         } else if (block->kind == F_BLOCK_DRAWING) {
           g_signal_emit(self, signals[SIGNAL_EDIT_DRAWING], 0, block->id);
+        } else if (block->kind == F_BLOCK_TABLE) {
+          g_signal_emit(self, signals[SIGNAL_EDIT_TABLE], 0, block->id);
         } else if (block->kind == F_BLOCK_WEB) {
           g_signal_emit(self, signals[SIGNAL_OPEN_WEB], 0, block->id);
         } else if (block->kind == F_BLOCK_PLUGIN) {
@@ -1456,6 +1460,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
   }
   if (ctrl && keyval == GDK_KEY_y) {
     f_canvas_redo(self);
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_v) {
+    g_signal_emit(self, signals[SIGNAL_PASTE], 0);
     return TRUE;
   }
   if (ctrl && keyval == GDK_KEY_a) {
@@ -1833,6 +1841,12 @@ static void f_canvas_class_init(FCanvasClass *klass) {
   signals[SIGNAL_EDIT_DRAWING] = g_signal_new(
       "edit-drawing", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
       NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+  signals[SIGNAL_EDIT_TABLE] = g_signal_new(
+      "edit-table", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+      NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+  signals[SIGNAL_PASTE] = g_signal_new(
+      "paste", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+      G_TYPE_NONE, 0);
   signals[SIGNAL_OPEN_WEB] = g_signal_new(
       "open-web", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
       NULL, G_TYPE_NONE, 1, G_TYPE_STRING);

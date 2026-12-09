@@ -133,6 +133,54 @@ static void test_repository_note_lifecycle(void) {
   g_dir_close(trash);
   g_free(folio);
 
+  /* The trash lists the entry and restores it to its original place. */
+  GPtrArray *entries = f_repository_trash_list(repository, &error);
+  g_assert_no_error(error);
+  g_assert_cmpuint(entries->len, ==, 1);
+  FTrashEntry *entry = g_ptr_array_index(entries, 0);
+  g_assert_cmpstr(entry->note_id, ==, note_id);
+  g_assert_cmpstr(entry->kind, ==, "note");
+  char *entry_dir = g_strdup(entry->dir);
+  g_ptr_array_unref(entries);
+  g_assert_true(f_repository_trash_restore(repository, entry_dir, &error));
+  g_assert_no_error(error);
+  notes = f_repository_notes(repository, target_id, &error);
+  g_assert_cmpuint(notes->len, ==, 1);
+  g_ptr_array_unref(notes);
+  entries = f_repository_trash_list(repository, &error);
+  g_assert_cmpuint(entries->len, ==, 0);
+  g_ptr_array_unref(entries);
+
+  /* Purge only removes entries older than the requested days. */
+  g_assert_true(f_repository_delete_note(repository, target_id, note_id, &error));
+  g_assert_no_error(error);
+  g_assert_cmpuint(f_repository_trash_purge(repository, 30, &error), ==, 0);
+  entries = f_repository_trash_list(repository, &error);
+  g_assert_cmpuint(entries->len, ==, 1);
+  char *meta_path =
+      g_build_filename(((FTrashEntry *)g_ptr_array_index(entries, 0))->dir,
+                       "meta.json", NULL);
+  g_ptr_array_unref(entries);
+  char *meta = NULL;
+  gsize meta_length = 0;
+  g_assert_true(g_file_get_contents(meta_path, &meta, &meta_length, &error));
+  GRegex *pattern = g_regex_new("\"deleted_at\"\\s*:\\s*\"[^\"]*\"", 0, 0, NULL);
+  char *aged = g_regex_replace(pattern, meta, -1, 0,
+                               "\"deleted_at\": \"2020-01-01T00:00:00Z\"", 0,
+                               &error);
+  g_assert_no_error(error);
+  g_assert_true(g_file_set_contents(meta_path, aged, -1, &error));
+  g_assert_no_error(error);
+  g_assert_cmpuint(f_repository_trash_purge(repository, 30, &error), ==, 1);
+  entries = f_repository_trash_list(repository, &error);
+  g_assert_cmpuint(entries->len, ==, 0);
+  g_ptr_array_unref(entries);
+  g_regex_unref(pattern);
+  g_free(aged);
+  g_free(meta);
+  g_free(meta_path);
+  g_free(entry_dir);
+
   f_repository_free(repository);
   g_free(note_id);
   g_free(second_id);

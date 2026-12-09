@@ -22,12 +22,19 @@ GBytes *f_cipher_encrypt(FCipher *cipher, const void *data, gsize length,
 GBytes *f_cipher_decrypt(FCipher *cipher, const void *data, gsize length,
                         GError **error);
 
-/* True when the recovery hash of the keyring matches this key (used by tests
- * and by the future recovery-phrase flow). */
+/* True when the recovery hash of the keyring matches this key. */
 bool f_cipher_matches_keyring(FCipher *cipher, const char *vault_root);
 
+/* Recovers the vault key from its 24-word BIP39 phrase and checks it against
+ * the keyring's recovery hash. */
+FCipher *f_cipher_from_recovery(const char *vault_root, const char *phrase,
+                               GError **error);
+
+/* The 24-word BIP39 phrase of an unlocked vault key (free with g_free). */
+char *f_cipher_recovery_phrase(FCipher *cipher);
+
 /* Creates a fresh keyring with a random vault key wrapped by `password`
- * (Argon2id defaults: 64 MiB, 3 iterations, 4 lanes). The 24-word recovery
- * phrase is a pending feature; the recovery hash is stored for it. */
-bool f_cipher_create_keyring(const char *vault_root, const char *password,
-                             GError **error);
+ * (Argon2id defaults: 64 MiB, 3 iterations, 4 lanes). Returns the BIP39
+ * recovery phrase for the new key (free with g_free), or NULL on error. */
+char *f_cipher_create_keyring(const char *vault_root, const char *password,
+                              GError **error);

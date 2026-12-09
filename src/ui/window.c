@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include <glib/gstdio.h>
+
 #include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include "canvas.h"
@@ -9,6 +11,7 @@
 #include "core/time.h"
 #include "diagnostics/diagnostics.h"
 #include "drawing_editor.h"
+#include "table_editor.h"
 #include "export.h"
 #include "plugins/plugin.h"
 #include "store/assets.h"
@@ -276,6 +279,74 @@ static void append_placeholder(FWindow *self, const char *message) {
   gtk_list_box_append(GTK_LIST_BOX(self->note_list), row);
 }
 
+static GdkContentProvider *note_drag_prepare(GtkDragSource *source, double x,
+                                            double y, FWindow *self) {
+  GtkWidget *row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
+  const char *note_id = g_object_get_data(G_OBJECT(row), "note-id");
+  const char *book_id = g_object_get_data(G_OBJECT(row), "book-id");
+  if (note_id == NULL || book_id == NULL) {
+    return NULL;
+  }
+  GValue value = G_VALUE_INIT;
+  g_value_init(&value, G_TYPE_STRING);
+  g_value_take_string(&value, g_strdup_printf("%s\n%s", book_id, note_id));
+  GdkContentProvider *provider = gdk_content_provider_new_for_value(&value);
+  g_value_unset(&value);
+  return provider;
+}
+
+static gboolean note_drop(GtkDropTarget *target, const GValue *value, double x,
+                          double y, FWindow *self) {
+  if (!G_VALUE_HOLDS(value, G_TYPE_STRING) || self->repository == NULL) {
+    return FALSE;
+  }
+  const char *payload = g_value_get_string(value);
+  if (payload == NULL) {
+    return FALSE;
+  }
+  char **parts = g_strsplit(payload, "\n", 2);
+  if (parts[0] == NULL || parts[1] == NULL) {
+    g_strfreev(parts);
+    return FALSE;
+  }
+  GtkWidget *row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(target));
+  const char *target_id = g_object_get_data(G_OBJECT(row), "note-id");
+  const char *target_book = g_object_get_data(G_OBJECT(row), "book-id");
+  if (target_id == NULL || g_strcmp0(parts[1], target_id) == 0) {
+    g_strfreev(parts);
+    return FALSE;
+  }
+  GError *error = NULL;
+  bool ok;
+  if (g_strcmp0(parts[0], target_book) != 0) {
+    ok = f_repository_move_note(self->repository, parts[0], parts[1],
+                                target_book, &error);
+  } else {
+    ok = f_repository_reorder_note(self->repository, target_book, parts[1],
+                                   target_id, NULL, &error);
+  }
+  if (!ok && error != NULL) {
+    show_error(self, error->message);
+  }
+  g_clear_error(&error);
+  g_strfreev(parts);
+  if (ok) {
+    refresh_books(self);
+    refresh_notes(self);
+  }
+  return ok;
+}
+
+static void attach_note_dnd(GtkWidget *row, FWindow *self) {
+  GtkDragSource *drag = gtk_drag_source_new();
+  gtk_drag_source_set_actions(drag, GDK_ACTION_MOVE);
+  g_signal_connect(drag, "prepare", G_CALLBACK(note_drag_prepare), self);
+  gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(drag));
+  GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
+  g_signal_connect(drop, "drop", G_CALLBACK(note_drop), self);
+  gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(drop));
+}
+
 static void refresh_notes(FWindow *self) {
   self->rebuilding_rows = true;
   gtk_list_box_remove_all(GTK_LIST_BOX(self->note_list));
@@ -296,6 +367,7 @@ static void refresh_notes(FWindow *self) {
     FNoteSummary *summary = g_ptr_array_index(notes, i);
     GtkWidget *row = make_row(summary->title, summary->updated_at,
                               summary->book_id, summary->note_id);
+    attach_note_dnd(row, self);
     gtk_list_box_append(GTK_LIST_BOX(self->note_list), row);
     if (self->note_id != NULL && strcmp(summary->note_id, self->note_id) == 0) {
       gtk_list_box_select_row(GTK_LIST_BOX(self->note_list),
@@ -963,6 +1035,48 @@ typedef struct {
   bool free_placement;
 } ImageRequest;
 
+static bool insert_image_from_path(FWindow *self, const char *path,
+                                   bool free_placement, double world_x,
+                                   double world_y) {
+  if (self->repository == NULL) {
+    return false;
+  }
+  char *hash = NULL;
+  GError *local = NULL;
+  if (!f_assets_import(f_repository_vault(self->repository), path, &hash,
+                       &local)) {
+    if (local != NULL) {
+      show_error(self, local->message);
+      g_clear_error(&local);
+    }
+    return false;
+  }
+  FBlock *block = f_block_new("image");
+  g_free(block->content.image.asset);
+  block->content.image.asset = hash;
+  g_free(block->content.image.caption);
+  block->content.image.caption = g_path_get_basename(path);
+  int width = 0;
+  int height = 0;
+  if (gdk_pixbuf_get_file_info(path, &width, &height) != NULL && height > 0) {
+    block->content.image.has_width = true;
+    block->content.image.width = 320.0;
+    block->content.image.has_height = true;
+    block->content.image.height =
+        CLAMP(320.0 * (double)height / (double)width, 60.0, 480.0);
+  }
+  if (free_placement) {
+    f_placement_clear(&block->placement);
+    block->placement =
+        f_placement_free(world_x, world_y, 340.0,
+                         block->content.image.has_height
+                             ? block->content.image.height + 24.0
+                             : 240.0);
+  }
+  f_canvas_add_block(self->canvas, block);
+  return true;
+}
+
 static void on_image_chosen(GObject *source, GAsyncResult *result,
                             gpointer data) {
   ImageRequest *request = data;
@@ -972,38 +1086,9 @@ static void on_image_chosen(GObject *source, GAsyncResult *result,
                                            &error);
   if (file != NULL) {
     char *path = g_file_get_path(file);
-    if (path != NULL && self->repository != NULL) {
-      char *hash = NULL;
-      GError *local = NULL;
-      if (f_assets_import(f_repository_vault(self->repository), path, &hash,
-                          &local)) {
-        FBlock *block = f_block_new("image");
-        g_free(block->content.image.asset);
-        block->content.image.asset = hash;
-        g_free(block->content.image.caption);
-        block->content.image.caption = g_path_get_basename(path);
-        int width = 0;
-        int height = 0;
-        if (gdk_pixbuf_get_file_info(path, &width, &height) != NULL && height > 0) {
-          block->content.image.has_width = true;
-          block->content.image.width = 320.0;
-          block->content.image.has_height = true;
-          block->content.image.height =
-              CLAMP(320.0 * (double)height / (double)width, 60.0, 480.0);
-        }
-        if (request->free_placement) {
-          f_placement_clear(&block->placement);
-          block->placement =
-              f_placement_free(request->world_x, request->world_y, 340.0,
-                               block->content.image.has_height
-                                   ? block->content.image.height + 24.0
-                                   : 240.0);
-        }
-        f_canvas_add_block(self->canvas, block);
-      } else if (local != NULL) {
-        show_error(self, local->message);
-        g_clear_error(&local);
-      }
+    if (path != NULL) {
+      insert_image_from_path(self, path, request->free_placement,
+                             request->world_x, request->world_y);
     }
     g_free(path);
     g_object_unref(file);
@@ -1014,6 +1099,100 @@ static void on_image_chosen(GObject *source, GAsyncResult *result,
   g_clear_error(&error);
   g_object_unref(self);
   g_free(request);
+}
+
+static void insert_image_from_texture(FWindow *self, GdkTexture *texture,
+                                      bool free_placement, double world_x,
+                                      double world_y) {
+  char *path = NULL;
+  int fd = g_file_open_tmp("folio-paste-XXXXXX.png", &path, NULL);
+  if (fd < 0) {
+    return;
+  }
+  g_close(fd, NULL);
+  if (gdk_texture_save_to_png(texture, path)) {
+    insert_image_from_path(self, path, free_placement, world_x, world_y);
+  }
+  g_unlink(path);
+  g_free(path);
+}
+
+typedef struct {
+  FWindow *window;
+  double world_x;
+  double world_y;
+} PasteRequest;
+
+static void paste_request_free(PasteRequest *request) {
+  g_object_unref(request->window);
+  g_free(request);
+}
+
+static void on_paste_texture(GObject *source, GAsyncResult *result,
+                             gpointer data) {
+  PasteRequest *request = data;
+  GError *error = NULL;
+  GdkTexture *texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source),
+                                                         result, &error);
+  if (texture != NULL) {
+    insert_image_from_texture(request->window, texture, TRUE, request->world_x,
+                              request->world_y);
+    g_object_unref(texture);
+  }
+  g_clear_error(&error);
+  paste_request_free(request);
+}
+
+static void on_paste_files(GObject *source, GAsyncResult *result,
+                           gpointer data) {
+  PasteRequest *request = data;
+  GError *error = NULL;
+  const GValue *value =
+      gdk_clipboard_read_value_finish(GDK_CLIPBOARD(source), result, &error);
+  if (value != NULL) {
+    GdkFileList *list = g_value_get_boxed(value);
+    GSList *files = list != NULL ? gdk_file_list_get_files(list) : NULL;
+    double offset = 0;
+    for (GSList *item = files; item != NULL; item = item->next) {
+      char *path = g_file_get_path(item->data);
+      int width = 0;
+      int height = 0;
+      if (path != NULL && gdk_pixbuf_get_file_info(path, &width, &height) != NULL) {
+        insert_image_from_path(request->window, path, TRUE,
+                               request->world_x + offset,
+                               request->world_y + offset);
+        offset += 30;
+      }
+      g_free(path);
+    }
+  }
+  g_clear_error(&error);
+  paste_request_free(request);
+}
+
+static void on_canvas_paste(FCanvas *canvas, FWindow *self) {
+  if (self->repository == NULL) {
+    return;
+  }
+  GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(self->canvas));
+  GdkContentFormats *formats = gdk_clipboard_get_formats(clipboard);
+  FPoint world = f_canvas_widget_to_world(
+      self->canvas, gtk_widget_get_width(GTK_WIDGET(self->canvas)) / 2.0,
+      gtk_widget_get_height(GTK_WIDGET(self->canvas)) / 2.0);
+  PasteRequest *request = g_new0(PasteRequest, 1);
+  request->window = g_object_ref(self);
+  request->world_x = world.x;
+  request->world_y = world.y;
+  if (gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE)) {
+    gdk_clipboard_read_texture_async(clipboard, NULL, on_paste_texture,
+                                    request);
+  } else if (gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST)) {
+    gdk_clipboard_read_value_async(clipboard, GDK_TYPE_FILE_LIST,
+                                   G_PRIORITY_DEFAULT, NULL, on_paste_files,
+                                   request);
+  } else {
+    paste_request_free(request);
+  }
 }
 
 static void pick_image(FWindow *self, bool free_placement, double world_x,
@@ -1068,8 +1247,20 @@ static gboolean on_file_dropped(GtkDropTarget *target, const GValue *value,
     return FALSE;
   }
   FPoint world = f_canvas_widget_to_world(self->canvas, x, y);
-  pick_image(self, true, world.x, world.y);
+  bool inserted = insert_image_from_path(self, path, true, world.x, world.y);
   g_free(path);
+  return inserted;
+}
+
+static gboolean on_texture_dropped(GtkDropTarget *target, const GValue *value,
+                                 double x, double y, FWindow *self) {
+  if (self->repository == NULL ||
+      !G_VALUE_HOLDS(value, GDK_TYPE_TEXTURE)) {
+    return FALSE;
+  }
+  GdkTexture *texture = g_value_get_object(value);
+  FPoint world = f_canvas_widget_to_world(self->canvas, x, y);
+  insert_image_from_texture(self, texture, true, world.x, world.y);
   return TRUE;
 }
 
@@ -1087,6 +1278,13 @@ static void on_edit_drawing(FCanvas *canvas, const char *block_id, FWindow *self
   FBlock *block = current_block(self, block_id);
   if (block != NULL) {
     f_drawing_editor_open(GTK_WINDOW(self), self->canvas, block);
+  }
+}
+
+static void on_edit_table(FCanvas *canvas, const char *block_id, FWindow *self) {
+  FBlock *block = current_block(self, block_id);
+  if (block != NULL) {
+    f_table_editor_open(GTK_WINDOW(self), self->canvas, block);
   }
 }
 
@@ -1109,6 +1307,50 @@ static void on_open_web(FCanvas *canvas, const char *block_id, FWindow *self) {
   }
 }
 
+static void media_dialog_destroy(GtkWidget *widget, GtkMediaStream *media) {
+  gtk_media_stream_pause(media);
+}
+
+static void show_media_player(FWindow *self, const char *path, bool video) {
+  GtkWidget *dialog = gtk_application_window_new(GTK_APPLICATION(self->app));
+  gtk_window_set_title(GTK_WINDOW(dialog), video ? "Vídeo" : "Audio");
+  gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+  gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(self));
+  gtk_window_set_default_size(GTK_WINDOW(dialog), video ? 720 : 420,
+                              video ? 480 : 120);
+  GtkMediaStream *media = gtk_media_file_new_for_filename(path);
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_margin_start(box, 10);
+  gtk_widget_set_margin_end(box, 10);
+  gtk_widget_set_margin_top(box, 10);
+  gtk_widget_set_margin_bottom(box, 10);
+  gtk_window_set_child(GTK_WINDOW(dialog), box);
+  if (video) {
+    GtkWidget *view = gtk_video_new();
+    gtk_video_set_media_stream(GTK_VIDEO(view), GTK_MEDIA_STREAM(media));
+    gtk_video_set_autoplay(GTK_VIDEO(view), TRUE);
+    gtk_widget_set_vexpand(view, TRUE);
+    gtk_widget_set_hexpand(view, TRUE);
+    gtk_box_append(GTK_BOX(box), view);
+  } else {
+    GtkWidget *controls = gtk_media_controls_new(GTK_MEDIA_STREAM(media));
+    gtk_widget_set_vexpand(controls, TRUE);
+    gtk_box_append(GTK_BOX(box), controls);
+  }
+  GtkWidget *bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_set_hexpand(spacer, TRUE);
+  GtkWidget *close = gtk_button_new_with_label("Cerrar");
+  g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy),
+                          dialog);
+  gtk_box_append(GTK_BOX(bottom), spacer);
+  gtk_box_append(GTK_BOX(bottom), close);
+  gtk_box_append(GTK_BOX(box), bottom);
+  g_signal_connect(dialog, "destroy", G_CALLBACK(media_dialog_destroy), media);
+  gtk_media_stream_play(GTK_MEDIA_STREAM(media));
+  gtk_window_present(GTK_WINDOW(dialog));
+}
+
 static void on_open_asset(FCanvas *canvas, const char *block_id, FWindow *self) {
   FBlock *block = current_block(self, block_id);
   if (block == NULL || self->repository == NULL) {
@@ -1125,6 +1367,11 @@ static void on_open_asset(FCanvas *canvas, const char *block_id, FWindow *self) 
   char *path = f_repository_asset_path(self->repository, hash);
   if (path == NULL) {
     show_error(self, "No encontramos este archivo");
+    return;
+  }
+  if (block->kind == F_BLOCK_AUDIO || block->kind == F_BLOCK_VIDEO) {
+    show_media_player(self, path, block->kind == F_BLOCK_VIDEO);
+    g_free(path);
     return;
   }
   char *uri = g_filename_to_uri(path, NULL, NULL);
@@ -1816,6 +2063,9 @@ static GtkWidget *build_workspace(FWindow *self) {
                    G_CALLBACK(on_viewport_changed), self);
   g_signal_connect(self->canvas, "edit-drawing", G_CALLBACK(on_edit_drawing),
                    self);
+  g_signal_connect(self->canvas, "edit-table", G_CALLBACK(on_edit_table),
+                   self);
+  g_signal_connect(self->canvas, "paste", G_CALLBACK(on_canvas_paste), self);
   g_signal_connect(self->canvas, "open-web", G_CALLBACK(on_open_web), self);
   g_signal_connect(self->canvas, "open-asset", G_CALLBACK(on_open_asset), self);
   self->editor_stack = gtk_stack_new();
@@ -1836,6 +2086,12 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_stack_add_named(GTK_STACK(self->editor_stack), empty_editor, "empty");
   gtk_stack_set_visible_child_name(GTK_STACK(self->editor_stack), "empty");
   gtk_box_append(GTK_BOX(editor_pane), self->editor_stack);
+  GtkDropTarget *texture_target =
+      gtk_drop_target_new(GDK_TYPE_TEXTURE, GDK_ACTION_COPY);
+  g_signal_connect(texture_target, "drop", G_CALLBACK(on_texture_dropped),
+                   self);
+  gtk_widget_add_controller(GTK_WIDGET(self->canvas),
+                           GTK_EVENT_CONTROLLER(texture_target));
   GtkDropTarget *drop_target = gtk_drop_target_new(G_TYPE_FILE, GDK_ACTION_COPY);
   g_signal_connect(drop_target, "drop", G_CALLBACK(on_file_dropped), self);
   gtk_widget_add_controller(self->canvas_widget, GTK_EVENT_CONTROLLER(drop_target));
@@ -1861,12 +2117,16 @@ static GtkWidget *build_workspace(FWindow *self) {
 
 /* ---------------------------------------------------------- public API */
 
-static bool open_vault_with_password(FWindow *window, const char *path,
-                                    const char *password, GError **error) {
+static bool open_vault_with_credentials(FWindow *window, const char *path,
+                                       const char *password,
+                                       const char *recovery,
+                                       GError **error) {
   flush_save(window);
   save_view(window);
   FRepository *repository =
-      f_repository_open_with_password(path, password, error);
+      recovery != NULL && recovery[0] != '\0'
+          ? f_repository_open_with_recovery(path, recovery, error)
+          : f_repository_open_with_password(path, password, error);
   if (repository == NULL) {
     return false;
   }
@@ -1935,6 +2195,7 @@ typedef struct {
   char *path;
   GtkWidget *dialog;
   GtkWidget *entry;
+  GtkWidget *recovery_entry;
 } PasswordPrompt;
 
 static void password_prompt_free(PasswordPrompt *prompt) {
@@ -1942,23 +2203,28 @@ static void password_prompt_free(PasswordPrompt *prompt) {
   g_free(prompt);
 }
 
-static bool open_vault_with_password(FWindow *window, const char *path,
-                                    const char *password, GError **error);
+static bool open_vault_with_credentials(FWindow *window, const char *path,
+                                       const char *password,
+                                       const char *recovery,
+                                       GError **error);
 
 static void password_prompt_accept(GtkWidget *widget, PasswordPrompt *prompt) {
   FWindow *self = prompt->window;
   char *password =
       g_strdup(gtk_editable_get_text(GTK_EDITABLE(prompt->entry)));
+  char *recovery = g_strdup(
+      gtk_editable_get_text(GTK_EDITABLE(prompt->recovery_entry)));
   char *path = g_strdup(prompt->path);
   gtk_window_destroy(GTK_WINDOW(prompt->dialog));
   GError *error = NULL;
-  if (!open_vault_with_password(self, path, password, &error)) {
+  if (!open_vault_with_credentials(self, path, password, recovery, &error)) {
     if (error != NULL) {
       show_error(self, error->message);
       g_clear_error(&error);
     }
   }
   g_free(password);
+  g_free(recovery);
   g_free(path);
 }
 
@@ -1987,6 +2253,16 @@ static void show_password_prompt(FWindow *self, const char *path) {
   prompt->entry = gtk_password_entry_new();
   gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(prompt->entry), TRUE);
   gtk_box_append(GTK_BOX(box), prompt->entry);
+  GtkWidget *recovery_caption = gtk_label_new(
+      "O usa la frase de recuperación de 24 palabras:");
+  gtk_label_set_xalign(GTK_LABEL(recovery_caption), 0);
+  gtk_label_set_wrap(GTK_LABEL(recovery_caption), TRUE);
+  gtk_widget_add_css_class(recovery_caption, "dim-label");
+  gtk_box_append(GTK_BOX(box), recovery_caption);
+  prompt->recovery_entry = gtk_entry_new();
+  gtk_entry_set_placeholder_text(GTK_ENTRY(prompt->recovery_entry),
+                                 "abandon abandon … art");
+  gtk_box_append(GTK_BOX(box), prompt->recovery_entry);
   GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
   gtk_widget_set_halign(buttons, GTK_ALIGN_END);
   GtkWidget *cancel = gtk_button_new_with_label("Cancelar");
@@ -1996,6 +2272,8 @@ static void show_password_prompt(FWindow *self, const char *path) {
   gtk_widget_add_css_class(accept, "suggested-action");
   g_signal_connect(accept, "clicked", G_CALLBACK(password_prompt_accept), prompt);
   g_signal_connect(prompt->entry, "activate",
+                   G_CALLBACK(password_prompt_accept), prompt);
+  g_signal_connect(prompt->recovery_entry, "activate",
                    G_CALLBACK(password_prompt_accept), prompt);
   gtk_box_append(GTK_BOX(buttons), cancel);
   gtk_box_append(GTK_BOX(buttons), accept);
@@ -2016,7 +2294,7 @@ bool f_window_open_vault(FWindow *window, const char *path, GError **error) {
     show_password_prompt(window, path);
     return true;
   }
-  return open_vault_with_password(window, path, NULL, error);
+  return open_vault_with_credentials(window, path, NULL, NULL, error);
 }
 
 void f_window_show_welcome(FWindow *window) {
@@ -2063,6 +2341,148 @@ static void f_window_dispose(GObject *object) {
   G_OBJECT_CLASS(f_window_parent_class)->dispose(object);
 }
 
+typedef struct {
+  FWindow *window;
+  char *dir;
+  GtkWidget *dialog;
+} TrashRestore;
+
+static void show_trash_dialog(FWindow *self);
+
+static void trash_restore_free(TrashRestore *data) {
+  g_free(data->dir);
+  g_free(data);
+}
+
+static void trash_restore_closure_notify(gpointer data, GClosure *closure) {
+  (void)closure;
+  trash_restore_free(data);
+}
+
+static void on_trash_restore(GtkButton *button, TrashRestore *data) {
+  FWindow *self = data->window;
+  GError *error = NULL;
+  if (!f_repository_trash_restore(self->repository, data->dir, &error)) {
+    show_error(self, error == NULL ? "no se pudo restaurar" : error->message);
+    g_clear_error(&error);
+    return;
+  }
+  gtk_window_destroy(GTK_WINDOW(data->dialog));
+  refresh_books(self);
+  if (self->book_id != NULL) {
+    refresh_notes(self);
+  }
+  show_trash_dialog(self);
+}
+
+static void on_trash_purge(GtkButton *button, GtkWidget *dialog) {
+  FWindow *self = g_object_get_data(G_OBJECT(dialog), "window");
+  GError *error = NULL;
+  guint removed = f_repository_trash_purge(self->repository, 30, &error);
+  if (error != NULL) {
+    show_error(self, error->message);
+    g_clear_error(&error);
+    return;
+  }
+  (void)removed;
+  gtk_window_destroy(GTK_WINDOW(dialog));
+  show_trash_dialog(self);
+}
+
+static void show_trash_dialog(FWindow *self) {
+  if (self->repository == NULL) {
+    return;
+  }
+  GtkWidget *dialog = gtk_application_window_new(GTK_APPLICATION(self->app));
+  gtk_window_set_title(GTK_WINDOW(dialog), "Papelera");
+  gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+  gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(self));
+  gtk_window_set_default_size(GTK_WINDOW(dialog), 560, 460);
+  g_object_set_data(G_OBJECT(dialog), "window", self);
+
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+  gtk_widget_set_margin_start(box, 14);
+  gtk_widget_set_margin_end(box, 14);
+  gtk_widget_set_margin_top(box, 14);
+  gtk_widget_set_margin_bottom(box, 14);
+  gtk_window_set_child(GTK_WINDOW(dialog), box);
+
+  GPtrArray *entries = f_repository_trash_list(self->repository, NULL);
+  if (entries->len == 0) {
+    GtkWidget *empty = gtk_label_new("La papelera está vacía.");
+    gtk_widget_add_css_class(empty, "dim-label");
+    gtk_box_append(GTK_BOX(box), empty);
+  } else {
+    GtkWidget *scrolled = gtk_scrolled_window_new();
+    gtk_widget_set_vexpand(scrolled, TRUE);
+    GtkWidget *list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), list);
+    gtk_box_append(GTK_BOX(box), scrolled);
+    for (guint i = 0; i < entries->len; i++) {
+      FTrashEntry *entry = g_ptr_array_index(entries, i);
+      GtkWidget *row = gtk_list_box_row_new();
+      GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+      gtk_widget_set_margin_start(hbox, 6);
+      gtk_widget_set_margin_end(hbox, 6);
+      gtk_widget_set_margin_top(hbox, 4);
+      gtk_widget_set_margin_bottom(hbox, 4);
+      GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+      gtk_widget_set_hexpand(texts, TRUE);
+      GtkWidget *title = gtk_label_new(entry->title);
+      gtk_label_set_xalign(GTK_LABEL(title), 0);
+      gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+      gtk_widget_add_css_class(title, "heading");
+      GtkWidget *subtitle = gtk_label_new(NULL);
+      char *sub = g_strdup_printf(
+          "%s · %s", strcmp(entry->kind, "book") == 0 ? "Libro" : "Nota",
+          entry->deleted_at);
+      gtk_label_set_text(GTK_LABEL(subtitle), sub);
+      g_free(sub);
+      gtk_label_set_xalign(GTK_LABEL(subtitle), 0);
+      gtk_label_set_ellipsize(GTK_LABEL(subtitle), PANGO_ELLIPSIZE_END);
+      gtk_widget_add_css_class(subtitle, "dim-label");
+      gtk_box_append(GTK_BOX(texts), title);
+      gtk_box_append(GTK_BOX(texts), subtitle);
+      gtk_box_append(GTK_BOX(hbox), texts);
+      GtkWidget *restore = gtk_button_new_with_label("Restaurar");
+      gtk_widget_add_css_class(restore, "flat");
+      TrashRestore *data = g_new0(TrashRestore, 1);
+      data->window = self;
+      data->dir = g_strdup(entry->dir);
+      data->dialog = dialog;
+      g_signal_connect_data(restore, "clicked", G_CALLBACK(on_trash_restore),
+                            data, trash_restore_closure_notify, 0);
+      gtk_box_append(GTK_BOX(hbox), restore);
+      gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), hbox);
+      gtk_list_box_append(GTK_LIST_BOX(list), row);
+    }
+  }
+  g_ptr_array_unref(entries);
+
+  GtkWidget *bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  GtkWidget *purge = gtk_button_new_with_label("Vaciar anteriores a 30 días");
+  g_signal_connect(purge, "clicked", G_CALLBACK(on_trash_purge), dialog);
+  GtkWidget *close = gtk_button_new_with_label("Cerrar");
+  gtk_widget_add_css_class(close, "suggested-action");
+  g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy),
+                          dialog);
+  GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_set_hexpand(spacer, TRUE);
+  gtk_box_append(GTK_BOX(bottom), purge);
+  gtk_box_append(GTK_BOX(bottom), spacer);
+  gtk_box_append(GTK_BOX(bottom), close);
+  gtk_box_append(GTK_BOX(box), bottom);
+
+  attach_escape_close(dialog);
+  gtk_window_present(GTK_WINDOW(dialog));
+}
+
+static void on_trash_action(GSimpleAction *action, GVariant *parameter,
+                            gpointer data) {
+  show_trash_dialog(data);
+}
+
 static const GActionEntry WINDOW_ACTIONS[] = {
     {"open-vault", on_open_vault, NULL, NULL, NULL},
     {"create-vault", on_create_vault, NULL, NULL, NULL},
@@ -2077,6 +2497,7 @@ static const GActionEntry WINDOW_ACTIONS[] = {
     {"rebuild-index", on_rebuild_index, NULL, NULL, NULL},
     {"insert-plugin", on_insert_plugin, "s", NULL, NULL},
     {"import-markdown", on_import_markdown, NULL, NULL, NULL},
+    {"trash", on_trash_action, NULL, NULL, NULL},
     {"about", on_about, NULL, NULL, NULL},
     {"quit", on_quit, NULL, NULL, NULL},
 };
@@ -2090,6 +2511,7 @@ static GMenuModel *build_menu(void) {
   g_menu_append(file, "Libro de hoy", "win.today");
   g_menu_append(file, "Nueva nota", "win.new-note");
   g_menu_append(file, "Importar Markdown…", "win.import-markdown");
+  g_menu_append(file, "Papelera…", "win.trash");
   GMenu *export = g_menu_new();
   g_menu_append(export, "Markdown…", "win.export-md");
   g_menu_append(export, "HTML…", "win.export-html");

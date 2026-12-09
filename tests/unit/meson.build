@@ -3,6 +3,7 @@ test_names = [
   'test_layout',
   'test_blake3',
   'test_import',
+  'test_bip39',
   'test_crypto',
 ]
 
@@ -11,6 +12,9 @@ foreach name : test_names
     dependencies: [folio_core_dep, glib_dep],
   )
   test(name, exe, timeout: 120,
-    env: ['FOLIO_ENCRYPTED_FIXTURE=' + meson.project_source_root() / 'tests/fixtures/encrypted-vault'],
+    env: [
+      'FOLIO_ENCRYPTED_FIXTURE=' + meson.project_source_root() / 'tests/fixtures/encrypted-vault',
+      'FOLIO_RECOVERY_FIXTURE=' + meson.project_source_root() / 'tests/fixtures/recovery-vault',
+    ],
   )
 endforeach

@@ -1,4 +1,5 @@
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 #include "store/crypto.h"
@@ -88,10 +89,88 @@ static void test_roundtrip_and_tamper(void) {
   f_cipher_free(cipher);
 }
 
+static const char *recovery_fixture_dir(void) {
+  const char *dir = g_getenv("FOLIO_RECOVERY_FIXTURE");
+  g_assert_nonnull(dir);
+  return dir;
+}
+
+/* The Rust oracle created this fixture; the phrase in phrase.txt must
+ * recover the same vault key and decrypt nota.enc. */
+static void test_recovery_from_rust_fixture(void) {
+  char *phrase_path = g_build_filename(recovery_fixture_dir(), "phrase.txt", NULL);
+  char *phrase = NULL;
+  gsize length = 0;
+  GError *error = NULL;
+  g_assert_true(g_file_get_contents(phrase_path, &phrase, &length, &error));
+  g_assert_no_error(error);
+  g_free(phrase_path);
+  g_strstrip(phrase);
+
+  FCipher *cipher =
+      f_cipher_from_recovery(recovery_fixture_dir(), phrase, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(cipher);
+
+  char *path = g_build_filename(recovery_fixture_dir(), "nota.enc", NULL);
+  char *bytes = NULL;
+  g_assert_true(g_file_get_contents(path, &bytes, &length, &error));
+  g_assert_no_error(error);
+  g_free(path);
+  GBytes *plain = f_cipher_decrypt(cipher, bytes, length, &error);
+  g_assert_no_error(error);
+  gsize plain_length = 0;
+  const char *text = g_bytes_get_data(plain, &plain_length);
+  g_assert_cmpmem(text, plain_length, "nota secreta desde Rust", 23);
+  g_bytes_unref(plain);
+  g_free(bytes);
+  f_cipher_free(cipher);
+
+  /* A phrase from another vault must be rejected, not silently unlock. */
+  FCipher *wrong = f_cipher_from_recovery(
+      recovery_fixture_dir(),
+      "abandon abandon abandon abandon abandon abandon abandon abandon "
+      "abandon abandon abandon abandon abandon abandon abandon abandon "
+      "abandon abandon abandon abandon abandon abandon abandon art",
+      &error);
+  g_assert_null(wrong);
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  g_free(phrase);
+}
+
+static void test_create_keyring_returns_matching_phrase(void) {
+  GError *error = NULL;
+  char *dir = g_dir_make_tmp("folio-crypto-XXXXXX", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(dir);
+  char *phrase = f_cipher_create_keyring(dir, "contraseña de prueba", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(phrase);
+  FCipher *cipher = f_cipher_from_recovery(dir, phrase, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(cipher);
+  g_assert_true(f_cipher_matches_keyring(cipher, dir));
+  f_cipher_free(cipher);
+  g_free(phrase);
+  char *folio = g_build_filename(dir, ".folio", NULL);
+  char *keyring = g_build_filename(folio, "keyring.json", NULL);
+  g_assert_cmpint(g_remove(keyring), ==, 0);
+  g_assert_cmpint(g_rmdir(folio), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+  g_free(keyring);
+  g_free(folio);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/crypto/rust-fixture", test_unlock_and_decrypt_rust_fixture);
   g_test_add_func("/crypto/wrong-password", test_wrong_password_fails);
   g_test_add_func("/crypto/roundtrip", test_roundtrip_and_tamper);
+  g_test_add_func("/crypto/recovery-rust-fixture",
+                  test_recovery_from_rust_fixture);
+  g_test_add_func("/crypto/recovery-create",
+                  test_create_keyring_returns_matching_phrase);
   return g_test_run();
 }

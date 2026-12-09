@@ -63,9 +63,15 @@ bool f_note_filename_parse(const char *name, char **order_key,
 
 static FRepository *repository_open_impl(const char *root,
                                          const char *password,
+                                         const char *recovery,
                                          GError **error) {
   FVault *vault = f_vault_open(root, error);
   if (vault == NULL) {
+    return NULL;
+  }
+  if (f_vault_is_encrypted(vault) && recovery != NULL &&
+      !f_vault_unlock_cipher_recovery(vault, recovery, error)) {
+    f_vault_free(vault);
     return NULL;
   }
   if (f_vault_is_encrypted(vault) && password != NULL &&
@@ -107,13 +113,19 @@ static FRepository *repository_open_impl(const char *root,
 }
 
 FRepository *f_repository_open(const char *root, GError **error) {
-  return repository_open_impl(root, NULL, error);
+  return repository_open_impl(root, NULL, NULL, error);
 }
 
 FRepository *f_repository_open_with_password(const char *root,
                                              const char *password,
                                              GError **error) {
-  return repository_open_impl(root, password, error);
+  return repository_open_impl(root, password, NULL, error);
+}
+
+FRepository *f_repository_open_with_recovery(const char *root,
+                                             const char *phrase,
+                                             GError **error) {
+  return repository_open_impl(root, NULL, phrase, error);
 }
 
 void f_repository_free(FRepository *repository) {
@@ -506,21 +518,24 @@ bool f_repository_delete_note(FRepository *repository, const char *book_id,
   }
   char *meta_path = g_build_filename(trash_dir, "meta.json", NULL);
   json_object *meta = json_object_new_object();
+  json_object_object_add(meta, "kind", json_object_new_string("note"));
   json_object_object_add(meta, "note_id", json_object_new_string(note_id));
   json_object_object_add(meta, "book_id", json_object_new_string(book_id));
   json_object_object_add(meta, "original_path", json_object_new_string(path));
+  FNote *note = f_repository_load_note(repository, book_id, note_id, NULL);
+  json_object_object_add(meta, "title", json_object_new_string(
+      note != NULL && note->title != NULL ? note->title : note_id));
+  f_note_free(note);
   char *now = f_time_now_rfc3339();
   json_object_object_add(meta, "deleted_at", json_object_new_string(now));
   g_free(now);
   char *meta_text = f_json_to_pretty(meta);
   json_object_put(meta);
-  bool ok = f_atomic_write_string(meta_path, meta_text, error);
+  bool ok = f_vault_write_string(repository->vault, meta_path, meta_text, error);
   g_free(meta_text);
   g_free(meta_path);
   if (ok) {
-    char *basename = g_path_get_basename(path);
-    char *target = g_build_filename(trash_dir, basename, NULL);
-    g_free(basename);
+    char *target = g_strdup_printf("%s/%s.json", trash_dir, note_id);
     if (g_rename(path, target) != 0) {
       g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
                   "no se pudo mover a la papelera: %s", g_strerror(errno));
@@ -536,6 +551,247 @@ bool f_repository_delete_note(FRepository *repository, const char *book_id,
   g_free(trash_dir);
   g_free(path);
   return ok;
+}
+
+void f_trash_entry_free(FTrashEntry *entry) {
+  if (entry == NULL) {
+    return;
+  }
+  g_free(entry->dir);
+  g_free(entry->kind);
+  g_free(entry->book_id);
+  g_free(entry->note_id);
+  g_free(entry->title);
+  g_free(entry->deleted_at);
+  g_free(entry->original_path);
+  g_free(entry);
+}
+
+static char *trash_root_dir(FRepository *repository) {
+  char *folio = f_vault_folio_dir(repository->vault);
+  char *root = g_build_filename(folio, "trash", NULL);
+  g_free(folio);
+  return root;
+}
+
+static char *meta_field(json_object *meta, const char *field,
+                        const char *fallback) {
+  json_object *value = NULL;
+  if (json_object_object_get_ex(meta, field, &value) && value != NULL &&
+      json_object_is_type(value, json_type_string)) {
+    return g_strdup(json_object_get_string(value));
+  }
+  return g_strdup(fallback);
+}
+
+static json_object *read_trash_meta(FRepository *repository,
+                                    const char *entry_dir) {
+  char *meta_path = g_build_filename(entry_dir, "meta.json", NULL);
+  gsize length = 0;
+  char *bytes =
+      f_vault_read_bytes(repository->vault, meta_path, &length, NULL);
+  g_free(meta_path);
+  if (bytes == NULL) {
+    return NULL;
+  }
+  json_object *meta = json_tokener_parse(bytes);
+  g_free(bytes);
+  if (meta == NULL || !json_object_is_type(meta, json_type_object)) {
+    if (meta != NULL) {
+      json_object_put(meta);
+    }
+    return NULL;
+  }
+  return meta;
+}
+
+static gint compare_trash(gconstpointer a, gconstpointer b) {
+  const FTrashEntry *first = *(FTrashEntry *const *)a;
+  const FTrashEntry *second = *(FTrashEntry *const *)b;
+  return g_strcmp0(second->deleted_at, first->deleted_at);
+}
+
+GPtrArray *f_repository_trash_list(FRepository *repository, GError **error) {
+  (void)error;
+  GPtrArray *entries =
+      g_ptr_array_new_with_free_func((GDestroyNotify)f_trash_entry_free);
+  char *root = trash_root_dir(repository);
+  GDir *dir = g_dir_open(root, 0, NULL);
+  if (dir == NULL) {
+    g_free(root);
+    return entries;
+  }
+  const char *name = NULL;
+  while ((name = g_dir_read_name(dir)) != NULL) {
+    char *entry_dir = g_build_filename(root, name, NULL);
+    if (!g_file_test(entry_dir, G_FILE_TEST_IS_DIR)) {
+      g_free(entry_dir);
+      continue;
+    }
+    json_object *meta = read_trash_meta(repository, entry_dir);
+    if (meta == NULL) {
+      g_free(entry_dir);
+      continue;
+    }
+    FTrashEntry *entry = g_new0(FTrashEntry, 1);
+    entry->dir = entry_dir;
+    entry->kind = meta_field(meta, "kind", "note");
+    entry->book_id = meta_field(meta, "book_id", "");
+    entry->note_id = meta_field(meta, "note_id", name);
+    entry->title = meta_field(meta, "title", entry->note_id);
+    entry->deleted_at = meta_field(meta, "deleted_at", "");
+    entry->original_path = meta_field(meta, "original_path", "");
+    g_ptr_array_add(entries, entry);
+    json_object_put(meta);
+  }
+  g_dir_close(dir);
+  g_free(root);
+  g_ptr_array_sort(entries, compare_trash);
+  return entries;
+}
+
+/* Deletes only paths inside the trash entry: the caller never passes
+ * arbitrary user paths here. */
+static bool remove_entry_tree(const char *path) {
+  GDir *dir = g_dir_open(path, 0, NULL);
+  if (dir != NULL) {
+    const char *name = NULL;
+    while ((name = g_dir_read_name(dir)) != NULL) {
+      char *child = g_build_filename(path, name, NULL);
+      if (g_file_test(child, G_FILE_TEST_IS_DIR)) {
+        remove_entry_tree(child);
+      } else {
+        g_unlink(child);
+      }
+      g_free(child);
+    }
+    g_dir_close(dir);
+  }
+  return g_rmdir(path) == 0;
+}
+
+static char *first_payload(const char *entry_dir) {
+  GDir *dir = g_dir_open(entry_dir, 0, NULL);
+  if (dir == NULL) {
+    return NULL;
+  }
+  char *found = NULL;
+  const char *name = NULL;
+  while ((name = g_dir_read_name(dir)) != NULL) {
+    if (g_str_has_suffix(name, ".json") && strcmp(name, "meta.json") != 0) {
+      found = g_build_filename(entry_dir, name, NULL);
+      break;
+    }
+  }
+  g_dir_close(dir);
+  return found;
+}
+
+bool f_repository_trash_restore(FRepository *repository, const char *entry_dir,
+                               GError **error) {
+  json_object *meta = read_trash_meta(repository, entry_dir);
+  if (meta == NULL) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "entrada de papelera sin meta válido: %s", entry_dir);
+    return false;
+  }
+  char *kind = meta_field(meta, "kind", "note");
+  char *note_id = meta_field(meta, "note_id", "");
+  char *book_id = meta_field(meta, "book_id", "");
+  char *original_path = meta_field(meta, "original_path", "");
+  json_object_put(meta);
+
+  const char *root = f_vault_root(repository->vault);
+  char *payload = NULL;
+  char *target = NULL;
+  char *books_dir = f_vault_books_dir(repository->vault);
+  if (strcmp(kind, "book") == 0) {
+    payload = g_build_filename(entry_dir, "payload", NULL);
+    if (g_str_has_prefix(original_path, root)) {
+      target = g_strdup(original_path);
+    } else {
+      target = g_build_filename(books_dir, note_id, NULL);
+    }
+  } else {
+    payload = g_strdup_printf("%s/%s.json", entry_dir, note_id);
+    if (!g_file_test(payload, G_FILE_TEST_IS_REGULAR)) {
+      g_free(payload);
+      payload = first_payload(entry_dir);
+    }
+    if (g_str_has_prefix(original_path, root)) {
+      target = g_strdup(original_path);
+    } else {
+      target = g_strdup_printf("%s/%s/notes/restored-%s.json", books_dir,
+                               book_id, note_id);
+    }
+  }
+  g_free(books_dir);
+  bool ok = false;
+  if (payload == NULL || !g_file_test(payload, G_FILE_TEST_EXISTS)) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_NOENT,
+                "entrada de papelera sin contenido: %s", entry_dir);
+  } else if (g_file_test(target, G_FILE_TEST_EXISTS)) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_EXIST,
+                "la ruta original ya existe: %s", target);
+  } else {
+    char *parent = g_path_get_dirname(target);
+    if (!f_ensure_dir(parent, error)) {
+      g_free(parent);
+      goto out;
+    }
+    g_free(parent);
+    if (g_rename(payload, target) != 0) {
+      g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+                  "no se pudo restaurar: %s", g_strerror(errno));
+      goto out;
+    }
+    remove_entry_tree(entry_dir);
+    ok = true;
+  }
+out:
+  g_free(kind);
+  g_free(note_id);
+  g_free(book_id);
+  g_free(original_path);
+  g_free(payload);
+  g_free(target);
+  if (ok) {
+    GError *local = NULL;
+    f_repository_reload_books(repository, &local);
+    g_clear_error(&local);
+    if (repository->index != NULL) {
+      f_repository_rebuild_index(repository, &local);
+      g_clear_error(&local);
+    }
+  }
+  return ok;
+}
+
+guint f_repository_trash_purge(FRepository *repository, guint days,
+                              GError **error) {
+  if (days == 0) {
+    return 0;
+  }
+  guint removed = 0;
+  GPtrArray *entries = f_repository_trash_list(repository, error);
+  GDateTime *now = g_date_time_new_now_utc();
+  GDateTime *cutoff = g_date_time_add_days(now, -(gint)days);
+  for (guint i = 0; i < entries->len; i++) {
+    FTrashEntry *entry = g_ptr_array_index(entries, i);
+    GDateTime *deleted = g_date_time_new_from_iso8601(entry->deleted_at, NULL);
+    if (deleted != NULL && g_date_time_compare(deleted, cutoff) < 0) {
+      if (remove_entry_tree(entry->dir)) {
+        removed++;
+      }
+    }
+    if (deleted != NULL) {
+      g_date_time_unref(deleted);
+    }
+  }
+  g_date_time_unref(cutoff);
+  g_date_time_unref(now);
+  g_ptr_array_unref(entries);
+  return removed;
 }
 
 bool f_repository_move_note(FRepository *repository, const char *book_id,

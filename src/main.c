@@ -22,6 +22,7 @@ static void print_help(void) {
       "  folio vault init RUTA [--name N] [--encrypt]  Crea una bóveda\n"
       "  folio vault encrypt --vault RUTA  Cifra una bóveda existente\n"
       "  folio vault decrypt --vault RUTA  Descifra una bóveda\n"
+      "  folio vault recovery --vault RUTA  Muestra la frase de recuperación\n"
       "  folio doctor --vault RUTA        Valida la bóveda\n"
       "  folio index --vault RUTA         Reconstruye el índice de búsqueda\n"
       "  folio search --vault RUTA TEXTO  Busca notas\n"
@@ -50,14 +51,17 @@ static FRepository *open_repository_cli(const char *path, GError **error) {
   }
   bool encrypted = f_vault_is_encrypted(probe);
   f_vault_free(probe);
+  const char *recovery = g_getenv("FOLIO_RECOVERY");
   char *password = encrypted ? read_password() : NULL;
-  if (encrypted && password == NULL) {
+  if (encrypted && password == NULL && recovery == NULL) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES,
                 "bóveda cifrada: define FOLIO_PASSWORD o ejecuta en una terminal");
     return NULL;
   }
   FRepository *repository =
-      f_repository_open_with_password(path, password, error);
+      encrypted && recovery != NULL
+          ? f_repository_open_with_recovery(path, recovery, error)
+          : f_repository_open_with_password(path, password, error);
   g_free(password);
   return repository;
 }
@@ -117,7 +121,9 @@ static int command_vault_init(int argc, char **argv) {
       g_free(path);
       return 1;
     }
-    if (!f_vault_encrypt_in_place(vault, password, &error)) {
+    char *recovery = NULL;
+    if (!f_vault_encrypt_in_place_with_recovery(vault, password, &recovery,
+                                               &error)) {
       g_printerr("error al cifrar: %s\n", error == NULL ? "?" : error->message);
       g_clear_error(&error);
       g_free(password);
@@ -127,6 +133,9 @@ static int command_vault_init(int argc, char **argv) {
     }
     g_free(password);
     g_print("Bóveda cifrada creada en %s (id %s)\n", f_vault_root(vault), vault->id);
+    g_print("Frase de recuperación (guárdala en un lugar seguro):\n  %s\n",
+            recovery == NULL ? "(no disponible)" : recovery);
+    g_free(recovery);
   } else {
     g_print("Bóveda lista en %s (id %s)\n", f_vault_root(vault), vault->id);
   }
@@ -155,7 +164,9 @@ static int command_vault_convert(int argc, char **argv, bool encrypt) {
     f_vault_free(vault);
     return 1;
   }
-  bool ok = encrypt ? f_vault_encrypt_in_place(vault, password, &error)
+  char *recovery = NULL;
+  bool ok = encrypt ? f_vault_encrypt_in_place_with_recovery(vault, password,
+                                                             &recovery, &error)
                     : f_vault_decrypt_in_place(vault, password, &error);
   g_free(password);
   if (!ok) {
@@ -165,6 +176,51 @@ static int command_vault_convert(int argc, char **argv, bool encrypt) {
     return 1;
   }
   g_print("Bóveda %s: %s\n", encrypt ? "cifrada" : "descifrada", path);
+  if (recovery != NULL) {
+    g_print("Frase de recuperación (guárdala en un lugar seguro):\n  %s\n",
+            recovery);
+    g_free(recovery);
+  }
+  f_vault_free(vault);
+  return 0;
+}
+
+static int command_vault_recovery(int argc, char **argv) {
+  const char *path = value_of(argc, argv, "--vault");
+  if (path == NULL) {
+    g_printerr("uso: folio vault recovery --vault RUTA\n");
+    return 2;
+  }
+  GError *error = NULL;
+  FVault *vault = f_vault_open(path, &error);
+  if (vault == NULL) {
+    g_printerr("error: %s\n", error->message);
+    g_clear_error(&error);
+    return 1;
+  }
+  if (!f_vault_is_encrypted(vault)) {
+    g_printerr("la bóveda no está cifrada: no tiene frase de recuperación\n");
+    f_vault_free(vault);
+    return 1;
+  }
+  char *password = read_password();
+  if (password == NULL || !f_vault_unlock_cipher(vault, password, &error)) {
+    g_printerr("error: %s\n",
+               error == NULL ? "define FOLIO_PASSWORD" : error->message);
+    g_clear_error(&error);
+    g_free(password);
+    f_vault_free(vault);
+    return 1;
+  }
+  g_free(password);
+  char *phrase = f_cipher_recovery_phrase(f_vault_cipher(vault));
+  if (phrase == NULL) {
+    g_printerr("no se pudo generar la frase\n");
+    f_vault_free(vault);
+    return 1;
+  }
+  g_print("%s\n", phrase);
+  g_free(phrase);
   f_vault_free(vault);
   return 0;
 }
@@ -408,6 +464,10 @@ int main(int argc, char **argv) {
   if (argc > 2 && strcmp(argv[1], "vault") == 0 &&
       strcmp(argv[2], "decrypt") == 0) {
     return command_vault_convert(argc, argv, false);
+  }
+  if (argc > 2 && strcmp(argv[1], "vault") == 0 &&
+      strcmp(argv[2], "recovery") == 0) {
+    return command_vault_recovery(argc, argv);
   }
   if (argc > 1 && strcmp(argv[1], "doctor") == 0) {
     return command_doctor(argc, argv);

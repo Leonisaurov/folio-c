@@ -29,6 +29,9 @@ FRepository *f_repository_open(const char *root, GError **error);
 FRepository *f_repository_open_with_password(const char *root,
                                              const char *password,
                                              GError **error);
+FRepository *f_repository_open_with_recovery(const char *root,
+                                             const char *phrase,
+                                             GError **error);
 void f_repository_free(FRepository *repository);
 
 FVault *f_repository_vault(FRepository *repository);
@@ -48,6 +51,27 @@ FNote *f_repository_create_note(FRepository *repository, const char *book_id,
                                 const char *title, GError **error);
 bool f_repository_delete_note(FRepository *repository, const char *book_id,
                               const char *note_id, GError **error);
+/* Trash entries are compatible with the original Rust layout: one directory
+ * per deleted item with meta.json (encrypted in encrypted vaults) and the
+ * payload. */
+typedef struct {
+  char *dir;
+  char *kind; /* "note" | "book" */
+  char *book_id;
+  char *note_id;
+  char *title;
+  char *deleted_at;
+  char *original_path;
+} FTrashEntry;
+
+void f_trash_entry_free(FTrashEntry *entry);
+GPtrArray *f_repository_trash_list(FRepository *repository, GError **error);
+bool f_repository_trash_restore(FRepository *repository, const char *entry_dir,
+                               GError **error);
+/* Removes entries older than `days` (0 = disabled). Returns how many. */
+guint f_repository_trash_purge(FRepository *repository, guint days,
+                              GError **error);
+
 bool f_repository_move_note(FRepository *repository, const char *book_id,
                             const char *note_id, const char *target_book_id,
                             GError **error);

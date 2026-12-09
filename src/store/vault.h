@@ -58,8 +58,11 @@ void f_vault_unlock(FVault *vault);
 
 /* Encryption (compatible with the original keyring format). */
 bool f_vault_is_encrypted(const FVault *vault);
+FCipher *f_vault_cipher(FVault *vault);
 bool f_vault_is_unlocked(const FVault *vault);
 bool f_vault_unlock_cipher(FVault *vault, const char *password, GError **error);
+bool f_vault_unlock_cipher_recovery(FVault *vault, const char *phrase,
+                                   GError **error);
 void f_vault_lock_cipher(FVault *vault);
 
 /* Transparent read/write: decrypts/encrypts when the vault is unlocked and
@@ -75,6 +78,10 @@ bool f_vault_write_string(FVault *vault, const char *path, const char *text,
  * usable afterwards: encrypt leaves it unlocked, decrypt leaves it plain. */
 bool f_vault_encrypt_in_place(FVault *vault, const char *password,
                              GError **error);
+/* Same, returning the 24-word recovery phrase (out_recovery, optional). */
+bool f_vault_encrypt_in_place_with_recovery(FVault *vault, const char *password,
+                                           char **out_recovery,
+                                           GError **error);
 bool f_vault_decrypt_in_place(FVault *vault, const char *password,
                              GError **error);
 

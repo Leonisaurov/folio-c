@@ -137,6 +137,10 @@ void f_vault_free(FVault *vault) {
   vault_free_impl(vault);
 }
 
+FCipher *f_vault_cipher(FVault *vault) {
+  return vault == NULL ? NULL : vault->cipher;
+}
+
 bool f_vault_is_encrypted(const FVault *vault) {
   return vault != NULL && vault->encrypted;
 }
@@ -154,6 +158,19 @@ bool f_vault_unlock_cipher(FVault *vault, const char *password, GError **error) 
     return true;
   }
   vault->cipher = f_cipher_unlock(vault->root, password, error);
+  return vault->cipher != NULL;
+}
+
+bool f_vault_unlock_cipher_recovery(FVault *vault, const char *phrase,
+                                   GError **error) {
+  if (vault == NULL) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "bóveda nula");
+    return false;
+  }
+  if (!vault->encrypted || vault->cipher != NULL) {
+    return true;
+  }
+  vault->cipher = f_cipher_from_recovery(vault->root, phrase, error);
   return vault->cipher != NULL;
 }
 
@@ -302,15 +319,22 @@ static bool convert_files(GPtrArray *files, bool encrypt, FCipher *cipher,
   return true;
 }
 
-bool f_vault_encrypt_in_place(FVault *vault, const char *password,
-                             GError **error) {
+bool f_vault_encrypt_in_place_with_recovery(FVault *vault, const char *password,
+                                           char **out_recovery,
+                                           GError **error) {
   if (vault->encrypted) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
                 "la bóveda ya está cifrada");
     return false;
   }
-  if (!f_cipher_create_keyring(vault->root, password, error)) {
+  char *recovery = f_cipher_create_keyring(vault->root, password, error);
+  if (recovery == NULL) {
     return false;
+  }
+  if (out_recovery != NULL) {
+    *out_recovery = recovery;
+  } else {
+    g_free(recovery);
   }
   FCipher *cipher = f_cipher_unlock(vault->root, password, error);
   if (cipher == NULL) {
@@ -327,6 +351,11 @@ bool f_vault_encrypt_in_place(FVault *vault, const char *password,
   vault->cipher = cipher;
   f_toml_set_string(vault->meta, "encryption.mode", "password");
   return f_vault_save(vault, error);
+}
+
+bool f_vault_encrypt_in_place(FVault *vault, const char *password,
+                             GError **error) {
+  return f_vault_encrypt_in_place_with_recovery(vault, password, NULL, error);
 }
 
 bool f_vault_decrypt_in_place(FVault *vault, const char *password,
