@@ -14,6 +14,8 @@
 #include <json-c/json.h>
 
 #define ISOLATE_TIMEOUT_MS 15000
+/* CPU consumed by a single request; a plugin that burns more is killed. */
+#define ISOLATE_CPU_BUDGET_MS 2000
 
 static char *plugin_host_path(void) {
   const char *override = g_getenv("FOLIO_PLUGIN_HOST");
@@ -225,8 +227,31 @@ static gboolean ensure_host(FLoadedPlugin *plugin, char **error) {
   return TRUE;
 }
 
+/* CPU time of the worker in milliseconds, or -1. */
+static gint64 worker_cpu_ms(int pid) {
+  char *path = g_strdup_printf("/proc/%d/stat", pid);
+  char *contents = NULL;
+  gint64 result = -1;
+  if (g_file_get_contents(path, &contents, NULL, NULL)) {
+    char *close = strrchr(contents, ')');
+    if (close != NULL) {
+      char **fields = g_strsplit(close + 2, " ", -1);
+      /* after comm: state ppid ... utime(11) stime(12) in clock ticks */
+      if (g_strv_length(fields) > 12) {
+        guint64 ticks = g_ascii_strtoull(fields[11], NULL, 10) +
+                        g_ascii_strtoull(fields[12], NULL, 10);
+        result = (gint64)(ticks * 1000 / (guint64)sysconf(_SC_CLK_TCK));
+      }
+      g_strfreev(fields);
+    }
+  }
+  g_free(contents);
+  g_free(path);
+  return result;
+}
+
 /* Sends one request to the worker; a failure kills it so the next call
- * starts clean (a hung or crashed plugin never blocks the app). */
+ * starts clean (a hung, crashed or CPU-burning plugin never blocks the app). */
 static gboolean exchange(FLoadedPlugin *plugin, const char *request_json,
                          char **response_json,
                          unsigned char **response_blob,
@@ -234,9 +259,22 @@ static gboolean exchange(FLoadedPlugin *plugin, const char *request_json,
   if (!ensure_host(plugin, error)) {
     return FALSE;
   }
+  gint64 cpu_before = worker_cpu_ms(plugin->host_pid);
   gboolean ok = write_frame(plugin->host_fd, request_json) &&
                 read_frame(plugin->host_fd, response_json, response_blob,
                            response_blob_length, ISOLATE_TIMEOUT_MS, error);
+  if (ok) {
+    gint64 cpu_after = worker_cpu_ms(plugin->host_pid);
+    if (cpu_before >= 0 && cpu_after >= 0 &&
+        cpu_after - cpu_before > ISOLATE_CPU_BUDGET_MS) {
+      ok = FALSE;
+      if (error != NULL && *error == NULL) {
+        *error = g_strdup_printf(
+            "el plugin consumió %" G_GINT64_FORMAT " ms de CPU en una petición",
+            cpu_after - cpu_before);
+      }
+    }
+  }
   if (!ok) {
     f_isolated_shutdown(plugin);
   }

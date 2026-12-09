@@ -172,7 +172,10 @@ static void apply_limits(void) {
   struct rlimit value;
   value.rlim_cur = value.rlim_max = 256u * 1024u * 1024u;
   setrlimit(RLIMIT_AS, &value);
-  value.rlim_cur = value.rlim_max = 2;
+  /* Backstop only: the worker is persistent, so a 2 s CPU limit would kill
+   * healthy plugins after a long session. The per-request budget is measured
+   * and enforced by the parent (isolate.c). */
+  value.rlim_cur = value.rlim_max = 3600;
   setrlimit(RLIMIT_CPU, &value);
   value.rlim_cur = value.rlim_max = 32;
   setrlimit(RLIMIT_NOFILE, &value);

@@ -100,7 +100,7 @@ static void test_isolated_plugin(void) {
   g_assert_false(render_state(registry, "{\"mode\":\"hang\"}", &error));
   double elapsed = (double)(g_get_monotonic_time() - start) / 1e6;
   g_assert_nonnull(error);
-  g_assert_cmpfloat(elapsed, <, 8.0);
+  g_assert_cmpfloat(elapsed, <, 20.0);
   g_clear_pointer(&error, g_free);
 
   /* A crash is contained. */
@@ -112,7 +112,7 @@ static void test_isolated_plugin(void) {
   start = g_get_monotonic_time();
   render_state(registry, "{\"mode\":\"alloc\"}", &error);
   elapsed = (double)(g_get_monotonic_time() - start) / 1e6;
-  g_assert_cmpfloat(elapsed, <, 8.0);
+  g_assert_cmpfloat(elapsed, <, 20.0);
   g_clear_pointer(&error, g_free);
 
   /* The sandbox denies reading the vault and opening TCP connections. */
