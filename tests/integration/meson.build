@@ -11,6 +11,23 @@ foreach name : integration_tests
     env: [
       'FOLIO_PLUGIN_BUILD_DIR=' + meson.project_build_root() / 'plugins',
       'FOLIO_ENCRYPTED_VAULT_FIXTURE=' + meson.project_source_root() / 'tests/fixtures/encrypted-vault-full',
+      'FOLIO_PLUGIN_HOST=' + meson.project_build_root() / 'src' / 'folio-plugin-host',
     ],
   )
 endforeach
+
+# Native plugin isolation: the fixture plugin misbehaves on purpose.
+isolate_plugin = shared_module('isolate-plugin',
+  '../fixtures/isolate-plugin/plugin.c',
+  include_directories: folio_inc,
+  dependencies: [cairo_dep],
+)
+isolation_test = executable('test_isolation', 'test_isolation.c',
+  dependencies: [folio_core_dep, glib_dep],
+)
+test('isolation', isolation_test, timeout: 180,
+  env: [
+    'FOLIO_PLUGIN_HOST=' + meson.project_build_root() / 'src' / 'folio-plugin-host',
+    'FOLIO_ISOLATE_PLUGIN=' + isolate_plugin.full_path(),
+  ],
+)

@@ -41,6 +41,24 @@ integración y adversariales) más ASan/UBSan.
   transparente, cifrar/descifrar en sitio y CLI; probado con una bóveda real
   creada por el Rust original y verificada de vuelta por el Rust.
 
+## Aislamiento de plugins nativos (continuación)
+
+- `folio-plugin-host`: proceso auxiliar que carga el `.so`, aplica límites
+  (AS 256 MB, CPU 2 s, NOFILE 32, NPROC 16, FSIZE 8 MB), limpia el entorno,
+  cierra descriptores y restringe con **Landlock** (solo lectura de librerías,
+  fuentes y su directorio; sin escritura; sin TCP salvo permiso `network`).
+  Los namespaces no están disponibles en este entorno (bwrap falla con
+  EPERM), por eso se eligió Landlock.
+- Protocolo versionado por socketpair: JSON con cabecera de longitud y blob
+  binario para los píxeles; el plugin nunca ve X11, la bóveda ni las notas.
+- Worker persistente por plugin (reutiliza dlopen y fuentes); timeout de 15 s
+  con kill; un cuelgue, crash o agotamiento de memoria se convierte en error y
+  el worker se reinicia. Latencia medida: ~0,3 s de arranque y ~5 s la primera
+  pintura con texto en esta VM (fontconfig bajo Landlock), después milisegundos.
+- Prueba adversarial `tests/integration/test_isolation.c` con un plugin de
+  prueba que cuelga, falla, asigna sin límite, e intenta leer la bóveda y abrir
+  TCP: todo contenido y denegado.
+
 ## Fase II completada en esta sesión
 
 - **BIP39**: frase de 24 palabras al cifrar (`vault init --encrypt`,
@@ -79,8 +97,8 @@ integración y adversariales) más ASan/UBSan.
 
 ## Pendiente (priorizado)
 
-1. Aislamiento por proceso de los plugins nativos C (hoy corren en proceso,
-   D-006); WASM es la vía aislada.
+1. ~~Aislamiento por proceso de los plugins nativos C~~: hecho
+   (`folio-plugin-host`, ver más abajo); quedan los pendientes menores.
 - Watcher de cambios externos, journal de operaciones y backups por política.
 - Mapeo completo e interactivo de todos los nodos `UiNode` de WASM (hoy se
   dibujan; los eventos solo llegan por activación).

@@ -52,6 +52,7 @@ core_sources = files(
   'store/vault.c',
   'store/index.c',
   'store/repository.c',
+  'plugins/isolate.c',
   'plugins/plugin.c',
   'plugins/wasm_host.c',
   'settings/settings.c',
@@ -105,5 +106,12 @@ folio_ui_dep = declare_dependency(
 
 executable('folio', 'main.c',
   dependencies: [folio_ui_dep],
+  install: true,
+)
+
+# Out-of-process plugin runner: no GTK and no vault access.
+executable('folio-plugin-host', 'plugin_host.c',
+  include_directories: folio_inc,
+  dependencies: [glib_dep, gmodule_dep, json_dep, cairo_dep, pangocairo_dep],
   install: true,
 )

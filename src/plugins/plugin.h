@@ -40,6 +40,9 @@ struct FLoadedPlugin {
   GBytes *wasm_bytes;  /* WASM plugins */
   bool wasm_loaded;
   bool signed_ok; /* entry file signed by a trusted Ed25519 key */
+  bool isolated;  /* native C plugin running in folio-plugin-host */
+  int host_fd;    /* socket to the isolated worker (-1 when none) */
+  int host_pid;
   bool perm_network;
   bool perm_read_notes;
   bool perm_storage;

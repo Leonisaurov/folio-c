@@ -11,6 +11,7 @@
 
 #include "core/blake3.h"
 #include "core/toml.h"
+#include "plugins/isolate.h"
 #include "plugins/wasm_host.h"
 
 #include <sodium.h>
@@ -41,6 +42,7 @@ static void loaded_block_free(FLoadedBlock *block) {
 
 static void loaded_plugin_free(FLoadedPlugin *plugin) {
   f_wasm_plugin_unload(plugin);
+  f_isolated_shutdown(plugin);
   g_clear_pointer(&plugin->entry_bytes, g_bytes_unref);
 #ifdef FOLIO_HAVE_LUA
   if (plugin->lua_state != NULL) {
@@ -244,6 +246,18 @@ static GModule *open_entry_module(FLoadedPlugin *plugin) {
 }
 
 static void load_c_plugin(FLoadedPlugin *plugin) {
+  /* Native plugins run out of process unless explicitly disabled. */
+  if (f_isolation_available() &&
+      g_strcmp0(g_getenv("FOLIO_PLUGIN_INPROCESS"), "1") != 0) {
+    plugin->isolated = true;
+    char *check_error = NULL;
+    if (!f_isolated_check(plugin, &check_error)) {
+      plugin->error = check_error != NULL
+                          ? check_error
+                          : g_strdup("el plugin aislado no se pudo cargar");
+    }
+    return;
+  }
   GModule *module = open_entry_module(plugin);
   if (module == NULL) {
     plugin->error = g_strdup_printf("no se pudo cargar: %s", g_module_error());
@@ -829,6 +843,7 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
     return;
   }
   FLoadedPlugin *plugin = g_new0(FLoadedPlugin, 1);
+  plugin->host_fd = -1;
   plugin->dir = dir;
   plugin->id = g_strdup(f_toml_get_string(manifest, "id", folder));
   plugin->name = g_strdup(f_toml_get_string(manifest, "name", plugin->id));
@@ -888,7 +903,7 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
   if (plugin->error == NULL) {
     for (guint b = 0; b < plugin->blocks->len; b++) {
       FLoadedBlock *block = g_ptr_array_index(plugin->blocks, b);
-      if (block->vt != NULL ||
+      if (block->vt != NULL || plugin->isolated ||
           plugin->language == F_PLUGIN_LANGUAGE_LUA ||
           plugin->language == F_PLUGIN_LANGUAGE_WASM) {
         char *key = g_strdup_printf("%s:%s", plugin->id, block->type);
@@ -967,6 +982,10 @@ bool f_plugins_render(FPluginRegistry *registry, const char *plugin_id,
     }
     return false;
   }
+  if (block->plugin->isolated) {
+    return f_isolated_render(block->plugin, block_type, block_id, state_json, cr,
+                            rect, error);
+  }
   if (block->plugin->language == F_PLUGIN_LANGUAGE_WASM) {
     return f_wasm_plugin_render(block->plugin, block_id, state_json, cr, rect,
                                error);
@@ -1010,6 +1029,10 @@ char *f_plugins_event(FPluginRegistry *registry, const char *plugin_id,
       *error = g_strdup("plugin o bloque no disponible");
     }
     return NULL;
+  }
+  if (block->plugin->isolated) {
+    return f_isolated_event(block->plugin, block_type, block_id, state_json,
+                            event_json, error);
   }
   if (block->plugin->language == F_PLUGIN_LANGUAGE_WASM) {
     return f_wasm_plugin_event(block->plugin, block_id, state_json, event_json,

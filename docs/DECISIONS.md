@@ -138,3 +138,13 @@ verificados se cargan una sola vez (memfd para los `.so`) para evitar el
 TOCTOU. Consecuencia: un plugin sin firma se ejecuta sin permisos; los plugins
 nativos C siguen compartiendo el proceso (D-006) y las firmas no sustituyen al
 aislamiento.
+
+## D-020 · Aislamiento de plugins nativos por proceso + Landlock
+2026-12-09. Los plugins nativos C se ejecutan en `folio-plugin-host`, un
+proceso auxiliar por plugin con IPC por socketpair (JSON + blob binario). El
+entorno no permite crear namespaces (bwrap falla con EPERM), así que el
+sandbox usa límites de recursos, entorno limpio, cierre de descriptores y
+Landlock (ACL de sistema de archivos y TCP). El plugin no recibe X11, la
+bóveda ni las notas; el padre compone los píxeles y media los eventos.
+Consecuencia: un plugin que cuelga, falla o agota memoria no afecta a Folio.
+La firma sigue siendo procedencia, no garantía de comportamiento.

@@ -77,16 +77,26 @@ static void test_c_plugin_renders_and_handles_events(void) {
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 200, 120);
   cairo_t *cr = cairo_create(surface);
   char *render_error = NULL;
-  g_assert_true(f_plugins_render(registry, "org.folio.counter", "counter",
+  bool rendered = f_plugins_render(registry, "org.folio.counter", "counter",
                                  "b1", "{\"count\":3}", cr,
-                                 f_rect(0, 0, 200, 120), &render_error));
+                                 f_rect(0, 0, 200, 120), &render_error);
+  if (!rendered) {
+    g_printerr("counter render: %s\n",
+               render_error == NULL ? "(sin mensaje)" : render_error);
+  }
+  g_assert_true(rendered);
   g_assert_null(render_error);
   cairo_destroy(cr);
   cairo_surface_destroy(surface);
 
+  char *event_error = NULL;
   char *state = f_plugins_event(registry, "org.folio.counter", "counter", "b1",
                                 "{\"count\":3}", "{\"type\":\"activate\"}",
-                                NULL);
+                                &event_error);
+  if (state == NULL) {
+    g_printerr("event error: %s\n",
+               event_error == NULL ? "(sin mensaje)" : event_error);
+  }
   g_assert_nonnull(state);
   g_assert_nonnull(strstr(state, "4"));
   g_free(state);
