@@ -133,3 +133,21 @@ píxeles) sí se ejecutan. Ver `VISUAL_REVIEW.md`.
 Dirección C→Rust comprobada además a mano con el oráculo: una bóveda cifrada
 creada por C se abrió con `Store::open_with_recovery` del Rust original y se
 listó su nota.
+
+## Sanitizadores y Valgrind (fase II)
+
+Con `-Dsanitizers=true` (ASan+UBSan, `detect_leaks=0` porque LSan no funciona
+bajo ptrace):
+
+```text
+test_bip39: OK
+test_crypto: OK
+test_wasm: OK
+test_plugin_signature: OK
+test_store: OK
+test_adversarial: OK
+```
+
+Valgrind sobre `test_wasm`: sin fugas de Folio ni de wasm3; las únicas
+«definitely lost» están dentro de Fontconfig/Pango
+(`FcPatternObjectInsertElt`), asignaciones internas de la biblioteca.
