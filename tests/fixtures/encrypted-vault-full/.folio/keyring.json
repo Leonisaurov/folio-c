@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "kdf": "argon2id",
+  "salt": "pThPZKvyHuMEkTqMJjnS+A==",
+  "m": 65536,
+  "t": 3,
+  "p": 4,
+  "nonce": "hcidw8bBlRY9ir04Em6HTesowniplFWM",
+  "wrapped_key": "1xT4oTbTbitxo5+dPsAoNbBj0A1Pr3SMJZxoD4b+lClZjaCGsTJLq+AjQiLgxakF",
+  "recovery_hash": "JP1rYxbqkGvK1BMaigpcZ90/qwL2+ez0V57K7ZRR8gE="
+}

@@ -56,7 +56,6 @@ bool f_assets_import(FVault *vault, const char *source_path, char **hash_out,
     return false;
   }
   char *hash = f_blake3_hex(bytes, length);
-  g_free(bytes);
 
   char *extension = NULL;
   const char *dot = strrchr(source_path, '.');
@@ -76,8 +75,9 @@ bool f_assets_import(FVault *vault, const char *source_path, char **hash_out,
   g_free(extension);
   bool ok = true;
   if (!g_file_test(target, G_FILE_TEST_EXISTS)) {
-    ok = f_copy_atomic(source_path, target, error);
+    ok = f_vault_write_bytes(vault, target, bytes, length, error);
   }
+  g_free(bytes);
   if (ok && hash_out != NULL) {
     *hash_out = hash;
     hash = NULL;
@@ -86,4 +86,42 @@ bool f_assets_import(FVault *vault, const char *source_path, char **hash_out,
   g_free(target);
   g_free(dir_path);
   return ok;
+}
+
+char *f_assets_display_path(FVault *vault, const char *hash, GError **error) {
+  char *path = f_assets_path(vault, hash);
+  if (path == NULL || !f_vault_is_encrypted(vault)) {
+    return path;
+  }
+  if (!f_vault_is_unlocked(vault)) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES, "bóveda bloqueada");
+    g_free(path);
+    return NULL;
+  }
+  char *cache = g_build_filename(f_vault_root(vault), ".folio", "cache",
+                                 "plain", NULL);
+  if (!f_ensure_dir(cache, error)) {
+    g_free(cache);
+    g_free(path);
+    return NULL;
+  }
+  char *name = g_path_get_basename(path);
+  char *target = g_build_filename(cache, name, NULL);
+  if (!g_file_test(target, G_FILE_TEST_EXISTS)) {
+    gsize length = 0;
+    char *bytes = f_vault_read_bytes(vault, path, &length, error);
+    if (bytes == NULL) {
+      g_free(name);
+      g_free(cache);
+      g_free(target);
+      g_free(path);
+      return NULL;
+    }
+    f_atomic_write(target, bytes, length, error);
+    g_free(bytes);
+  }
+  g_free(name);
+  g_free(cache);
+  g_free(path);
+  return target;
 }

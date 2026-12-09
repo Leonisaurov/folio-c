@@ -10,9 +10,8 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
 
 ## Medias
 
-- **Bóvedas cifradas no soportadas todavía.** Una bóveda con
-  `[encryption] mode = "password"` no se abre. El formato está documentado en
-  `AUDIT.md`; falta implementar Argon2id + XChaCha20 y la UI de desbloqueo.
+- **Frase de recuperación pendiente.** Las bóvedas cifradas se abren con
+  contraseña, pero aún no se genera/acepta la frase BIP39 de 24 palabras.
 - **Plugins WASM del original no se ejecutan.** Se sustituyen por ABI C y Lua
   (D-004). Un bloque `plugin` de un plugin WASM muestra el aviso de plugin no
   disponible.

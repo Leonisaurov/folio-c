@@ -33,11 +33,13 @@ integración y adversariales) más ASan/UBSan.
 - Exportación Markdown/HTML/PDF y CLI (vault init, doctor, index, search,
   export).
 - Documentación, banco de mediciones y sistema de revisión visual.
+- Cifrado de bóveda compatible: desbloqueo con contraseña, lectura/escritura
+  transparente, cifrar/descifrar en sitio y CLI; probado con una bóveda real
+  creada por el Rust original y verificada de vuelta por el Rust.
 
 ## Pendiente (priorizado)
 
-1. Cifrado de bóveda compatible (Argon2id + XChaCha20; falta el mapeo al
-   keyring del original y la UI de desbloqueo).
+1. Frase de recuperación BIP39 y endurecimiento de la vista web.
 2. Pegado de imágenes desde el portapapeles.
 3. Editor de tablas y barra de formato del editor.
 4. Reproducción de audio/vídeo (o apertura externa documentada).
@@ -51,9 +53,8 @@ integración y adversariales) más ASan/UBSan.
 
 ## Siguiente paso
 
-Implementar el cifrado de bóveda compatible o, si se prioriza antes, el pegado
-de imágenes; en ambos casos añadir la prueba de integración correspondiente y
-actualizar `FEATURE_PARITY.md`.
+Pegado de imágenes desde el portapapeles (o la frase de recuperación BIP39);
+añadir la prueba correspondiente y actualizar `FEATURE_PARITY.md`.
 
 ## Reanudar
 

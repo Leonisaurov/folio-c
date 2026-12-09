@@ -78,6 +78,11 @@ static char *resolve_asset(gpointer user_data, const char *hash) {
   if (self->repository == NULL) {
     return NULL;
   }
+  FVault *vault = f_repository_vault(self->repository);
+  char *path = f_assets_display_path(vault, hash, NULL);
+  if (path != NULL) {
+    return path;
+  }
   return f_repository_asset_path(self->repository, hash);
 }
 
@@ -1727,10 +1732,12 @@ static GtkWidget *build_workspace(FWindow *self) {
 
 /* ---------------------------------------------------------- public API */
 
-bool f_window_open_vault(FWindow *window, const char *path, GError **error) {
+static bool open_vault_with_password(FWindow *window, const char *path,
+                                    const char *password, GError **error) {
   flush_save(window);
   save_view(window);
-  FRepository *repository = f_repository_open(path, error);
+  FRepository *repository =
+      f_repository_open_with_password(path, password, error);
   if (repository == NULL) {
     return false;
   }
@@ -1792,6 +1799,94 @@ bool f_window_open_vault(FWindow *window, const char *path, GError **error) {
   }
   f_diag_startup_report("vault-opened");
   return true;
+}
+
+typedef struct {
+  FWindow *window;
+  char *path;
+  GtkWidget *dialog;
+  GtkWidget *entry;
+} PasswordPrompt;
+
+static void password_prompt_free(PasswordPrompt *prompt) {
+  g_free(prompt->path);
+  g_free(prompt);
+}
+
+static bool open_vault_with_password(FWindow *window, const char *path,
+                                    const char *password, GError **error);
+
+static void password_prompt_accept(GtkWidget *widget, PasswordPrompt *prompt) {
+  FWindow *self = prompt->window;
+  char *password =
+      g_strdup(gtk_editable_get_text(GTK_EDITABLE(prompt->entry)));
+  char *path = g_strdup(prompt->path);
+  gtk_window_destroy(GTK_WINDOW(prompt->dialog));
+  GError *error = NULL;
+  if (!open_vault_with_password(self, path, password, &error)) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+  }
+  g_free(password);
+  g_free(path);
+}
+
+static void show_password_prompt(FWindow *self, const char *path) {
+  PasswordPrompt *prompt = g_new0(PasswordPrompt, 1);
+  prompt->window = self;
+  prompt->path = g_strdup(path);
+  prompt->dialog = gtk_window_new();
+  gtk_window_set_title(GTK_WINDOW(prompt->dialog), "Bóveda bloqueada");
+  gtk_window_set_modal(GTK_WINDOW(prompt->dialog), TRUE);
+  gtk_window_set_transient_for(GTK_WINDOW(prompt->dialog), GTK_WINDOW(self));
+  gtk_window_set_default_size(GTK_WINDOW(prompt->dialog), 420, -1);
+  g_object_set_data_full(G_OBJECT(prompt->dialog), "password-prompt", prompt,
+                         (GDestroyNotify)password_prompt_free);
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+  gtk_widget_set_margin_start(box, 18);
+  gtk_widget_set_margin_end(box, 18);
+  gtk_widget_set_margin_top(box, 18);
+  gtk_widget_set_margin_bottom(box, 18);
+  gtk_window_set_child(GTK_WINDOW(prompt->dialog), box);
+  GtkWidget *caption =
+      gtk_label_new("Esta bóveda está cifrada. Introduce la contraseña:");
+  gtk_label_set_xalign(GTK_LABEL(caption), 0);
+  gtk_label_set_wrap(GTK_LABEL(caption), TRUE);
+  gtk_box_append(GTK_BOX(box), caption);
+  prompt->entry = gtk_password_entry_new();
+  gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(prompt->entry), TRUE);
+  gtk_box_append(GTK_BOX(box), prompt->entry);
+  GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+  GtkWidget *cancel = gtk_button_new_with_label("Cancelar");
+  g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy),
+                           prompt->dialog);
+  GtkWidget *accept = gtk_button_new_with_label("Desbloquear");
+  gtk_widget_add_css_class(accept, "suggested-action");
+  g_signal_connect(accept, "clicked", G_CALLBACK(password_prompt_accept), prompt);
+  g_signal_connect(prompt->entry, "activate",
+                   G_CALLBACK(password_prompt_accept), prompt);
+  gtk_box_append(GTK_BOX(buttons), cancel);
+  gtk_box_append(GTK_BOX(buttons), accept);
+  gtk_box_append(GTK_BOX(box), buttons);
+  gtk_window_present(GTK_WINDOW(prompt->dialog));
+  gtk_widget_grab_focus(prompt->entry);
+}
+
+bool f_window_open_vault(FWindow *window, const char *path, GError **error) {
+  FVault *probe = f_vault_open(path, error);
+  if (probe == NULL) {
+    return false;
+  }
+  bool encrypted = f_vault_is_encrypted(probe);
+  f_vault_free(probe);
+  if (encrypted) {
+    show_password_prompt(window, path);
+    return true;
+  }
+  return open_vault_with_password(window, path, NULL, error);
 }
 
 void f_window_show_welcome(FWindow *window) {

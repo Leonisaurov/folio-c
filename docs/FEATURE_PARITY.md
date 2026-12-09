@@ -42,7 +42,8 @@ documentado).
 | Watcher de cambios externos | CI | Pendiente | |
 | Journal de operaciones multiarchivo y recuperación | CI | Pendiente | La escritura atómica por archivo sí está |
 | Cuarentena de archivos corruptos | CI | Pendiente | |
-| Cifrado de bóveda Argon2id + XChaCha20-Poly1305 | CI | Pendiente | libsodium disponible; formato del keyring por migrar |
+| Cifrado de bóveda Argon2id + XChaCha20-Poly1305 | CI | Hecho | `store/crypto.c`; abre y escribe bóvedas cifradas del original (compatibilidad bidireccional probada) |
+| Frase de recuperación BIP39 (24 palabras) | CI | Pendiente | El keyring ya guarda `recovery_hash`; falta la lista de palabras |
 | Importar notas existentes de la bóveda original | CI | Hecho | El formato es el mismo; `test_store` lee y escribe JSON real |
 
 ## Libros diarios

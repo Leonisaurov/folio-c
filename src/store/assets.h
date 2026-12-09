@@ -14,3 +14,7 @@ char *f_assets_dir_for(FVault *vault, const char *hash);
  * importing the same bytes twice returns the same hash. */
 bool f_assets_import(FVault *vault, const char *source_path, char **hash_out,
                      GError **error);
+
+/* Path that consumers (image loading, export) can read. For encrypted vaults
+ * it decrypts into .folio/cache/plain (wiped when the vault locks). */
+char *f_assets_display_path(FVault *vault, const char *hash, GError **error);

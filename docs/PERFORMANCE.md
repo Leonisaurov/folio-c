@@ -8,7 +8,7 @@ Todas las cifras son de esta VM (Arch Linux, 1 vCPU, 251 GB de RAM, Xvfb
 
 | Métrica | C (Meson/Ninja) | Rust (Cargo) |
 |---|---|---|
-| Compilación limpia release | **56,8 s**, pico 151 MB | **30 min 18 s** (deps desde cero) |
+| Compilación limpia release | **56,8–63,1 s**, pico 145–151 MB | **30 min 18 s** (deps desde cero) |
 | Compilación incremental (1 archivo UI) | **9,0 s**, pico 154 MB | **64,9 s**, pico 411 MB |
 | Sistema de build | Meson + Ninja | Cargo |
 

@@ -70,7 +70,7 @@ static char *copy_asset(FVault *vault, const char *hash, const char *export_path
   if (vault == NULL || hash == NULL || *hash == '\0') {
     return NULL;
   }
-  char *source = f_assets_path(vault, hash);
+  char *source = f_assets_display_path(vault, hash, error);
   if (source == NULL) {
     return NULL;
   }
@@ -640,7 +640,7 @@ static bool note_to_pdf(FNote *note, FVault *vault, const char *path,
         break;
       }
       case F_BLOCK_IMAGE: {
-        char *asset = f_assets_path(vault, block->content.image.asset);
+        char *asset = f_assets_display_path(vault, block->content.image.asset, NULL);
         pdf_image(&pdf, asset);
         g_free(asset);
         if (block->content.image.caption[0] != '\0') {

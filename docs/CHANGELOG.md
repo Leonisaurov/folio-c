@@ -28,7 +28,9 @@
 - Ventana de tres paneles, búsqueda, preferencias y persistencia XDG
   (config.toml + state.json por nota).
 - Exportación Markdown/HTML/PDF y CLI (vault init, doctor, index, search,
-  export).
+  export, vault encrypt/decrypt).
+- Cifrado de bóveda compatible (Argon2id + XChaCha20-Poly1305, keyring del
+  original), desbloqueo con contraseña y lectura/escritura transparente.
 - Documentación de auditoría, arquitectura, paridad, estado, decisiones,
   rendimiento, pruebas, revisión visual y adversarial.
 - Herramientas de revisión visual con manifiesto, deduplicación por hash,
@@ -47,6 +49,6 @@
 
 ### Limitaciones conocidas
 
-Ver `KNOWN_ISSUES.md`: cifrado de bóveda, WASM, firma de plugins, reproducción
-multimedia, editor de tablas, pegado de imágenes, DnD de notas en la lista,
-papelera visible y accesibilidad del lienzo.
+Ver `KNOWN_ISSUES.md`: frase de recuperación, WASM, firma de plugins,
+reproducción multimedia, editor de tablas, pegado de imágenes, DnD de notas en
+la lista, papelera visible y accesibilidad del lienzo.

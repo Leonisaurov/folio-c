@@ -205,11 +205,101 @@ static void test_daily_book_is_unique(void) {
   g_free(dir);
 }
 
+static void copy_tree(const char *from, const char *to) {
+  GError *error = NULL;
+  g_assert_true(f_ensure_dir(to, &error));
+  g_assert_no_error(error);
+  GDir *dir = g_dir_open(from, 0, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(dir);
+  const char *name = NULL;
+  while ((name = g_dir_read_name(dir)) != NULL) {
+    char *src = g_build_filename(from, name, NULL);
+    char *dst = g_build_filename(to, name, NULL);
+    if (g_file_test(src, G_FILE_TEST_IS_DIR)) {
+      copy_tree(src, dst);
+    } else {
+      g_assert_true(f_copy_atomic(src, dst, &error));
+      g_assert_no_error(error);
+    }
+    g_free(src);
+    g_free(dst);
+  }
+  g_dir_close(dir);
+}
+
+static void test_rust_encrypted_vault_compatibility(void) {
+  const char *fixture = g_getenv("FOLIO_ENCRYPTED_VAULT_FIXTURE");
+  g_assert_nonnull(fixture);
+  char *dir = make_tmpdir();
+  char *target = g_build_filename(dir, "vault", NULL);
+  copy_tree(fixture, target);
+
+  GError *error = NULL;
+  g_assert_null(f_repository_open_with_password(target, "incorrecta", &error));
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+
+  FRepository *repository =
+      f_repository_open_with_password(target, "correcta", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(repository);
+  g_assert_cmpuint(f_repository_books(repository)->len, ==, 1);
+  FBook *book = g_ptr_array_index(f_repository_books(repository), 0);
+  GPtrArray *notes = f_repository_notes(repository, book->id, &error);
+  g_assert_no_error(error);
+  g_assert_cmpuint(notes->len, ==, 1);
+  FNoteSummary *summary = g_ptr_array_index(notes, 0);
+  char *note_id = g_strdup(summary->note_id);
+  char *note_path = g_strdup(summary->path);
+  char *book_id = g_strdup(book->id);
+  g_ptr_array_unref(notes);
+
+  FNote *note = f_repository_load_note(repository, book_id, note_id, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(note);
+  g_ptr_array_add(note->blocks, f_block_text("escrito por C"));
+  g_assert_true(f_repository_save_note(repository, book_id, note, &error));
+  g_assert_no_error(error);
+  f_note_free(note);
+  f_repository_free(repository);
+
+  /* The note on disk must stay encrypted. */
+  gsize length = 0;
+  char *raw = f_read_file(note_path, &length, &error);
+  g_assert_no_error(error);
+  g_assert_cmpuint(length, >, 9);
+  g_assert_cmpmem(raw, 9, "FOLIOENC1", 9);
+  g_assert_null(g_strstr_len(raw, (gssize)length, "escrito por C"));
+  g_free(raw);
+
+  /* Reopen and check the C-written block survives. */
+  repository = f_repository_open_with_password(target, "correcta", &error);
+  g_assert_no_error(error);
+  note = f_repository_load_note(repository, book_id, note_id, &error);
+  g_assert_no_error(error);
+  char *plain = f_note_plain_text(note);
+  g_assert_nonnull(strstr(plain, "escrito por C"));
+  g_free(plain);
+  f_note_free(note);
+  f_repository_free(repository);
+  g_free(book_id);
+  g_free(note_id);
+  g_free(note_path);
+  g_free(target);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/store/vault-init", test_vault_init_idempotent);
   g_test_add_func("/store/note-lifecycle", test_repository_note_lifecycle);
   g_test_add_func("/store/lock", test_lock_is_exclusive);
   g_test_add_func("/store/daily", test_daily_book_is_unique);
+  g_test_add_func("/store/rust-encrypted-vault",
+                  test_rust_encrypted_vault_compatibility);
   return g_test_run();
 }

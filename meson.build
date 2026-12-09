@@ -43,6 +43,7 @@ sodium_dep = dependency('libsodium')
 thread_dep = dependency('threads')
 gmodule_dep = dependency('gmodule-2.0')
 lua_dep = dependency('lua', required: false)
+argon2_dep = dependency('libargon2')
 m_dep = cc.find_library('m', required: false)
 dl_dep = cc.find_library('dl', required: false)
 

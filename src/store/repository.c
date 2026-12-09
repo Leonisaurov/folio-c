@@ -61,12 +61,24 @@ bool f_note_filename_parse(const char *name, char **order_key,
   return true;
 }
 
-FRepository *f_repository_open(const char *root, GError **error) {
+static FRepository *repository_open_impl(const char *root,
+                                         const char *password,
+                                         GError **error) {
   FVault *vault = f_vault_open(root, error);
   if (vault == NULL) {
     return NULL;
   }
+  if (f_vault_is_encrypted(vault) && password != NULL &&
+      !f_vault_unlock_cipher(vault, password, error)) {
+    f_vault_free(vault);
+    return NULL;
+  }
   if (!f_vault_lock(vault, error)) {
+    f_vault_free(vault);
+    return NULL;
+  }
+  if (!f_vault_is_unlocked(vault)) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES, "bóveda bloqueada");
     f_vault_free(vault);
     return NULL;
   }
@@ -74,21 +86,34 @@ FRepository *f_repository_open(const char *root, GError **error) {
   repository->vault = vault;
   repository->books = g_ptr_array_new_with_free_func((GDestroyNotify)f_book_free);
 
-  char *folio = f_vault_folio_dir(vault);
-  char *index_path = g_build_filename(folio, "index.sqlite", NULL);
-  GError *local = NULL;
-  repository->index = f_index_open(index_path, &local);
-  if (repository->index == NULL) {
-    g_clear_error(&local);
+  /* An encrypted vault never writes a plaintext index to disk. */
+  if (!f_vault_is_encrypted(vault)) {
+    char *folio = f_vault_folio_dir(vault);
+    char *index_path = g_build_filename(folio, "index.sqlite", NULL);
+    GError *local = NULL;
+    repository->index = f_index_open(index_path, &local);
+    if (repository->index == NULL) {
+      g_clear_error(&local);
+    }
+    g_free(index_path);
+    g_free(folio);
   }
-  g_free(index_path);
-  g_free(folio);
 
   if (!f_repository_reload_books(repository, error)) {
     f_repository_free(repository);
     return NULL;
   }
   return repository;
+}
+
+FRepository *f_repository_open(const char *root, GError **error) {
+  return repository_open_impl(root, NULL, error);
+}
+
+FRepository *f_repository_open_with_password(const char *root,
+                                             const char *password,
+                                             GError **error) {
+  return repository_open_impl(root, password, error);
 }
 
 void f_repository_free(FRepository *repository) {
@@ -288,7 +313,7 @@ static bool save_note_with_key(FRepository *repository, FBook *book,
     return false;
   }
   char *json = f_note_to_pretty_json(note);
-  bool ok = f_atomic_write_string(path, json, error);
+  bool ok = f_vault_write_string(repository->vault, path, json, error);
   g_free(json);
   if (ok) {
     update_index(repository, book, path, order_key, note);
@@ -313,7 +338,7 @@ FNote *f_repository_load_note(FRepository *repository, const char *book_id,
     return NULL;
   }
   gsize length = 0;
-  char *bytes = f_read_file(path, &length, error);
+  char *bytes = f_vault_read_bytes(repository->vault, path, &length, error);
   g_free(path);
   if (bytes == NULL) {
     return NULL;
@@ -408,7 +433,7 @@ GPtrArray *f_repository_notes(FRepository *repository, const char *book_id,
     }
     char *path = g_build_filename(notes_dir, name, NULL);
     gsize length = 0;
-    char *bytes = f_read_file(path, &length, NULL);
+    char *bytes = f_vault_read_bytes(repository->vault, path, &length, NULL);
     if (bytes != NULL) {
       GError *local = NULL;
       FNote *note = f_note_parse(bytes, (gssize)length, &local);
@@ -551,7 +576,7 @@ bool f_repository_move_note(FRepository *repository, const char *book_id,
   }
   if (ok && repository->index != NULL) {
     gsize length = 0;
-    char *bytes = f_read_file(target_path, &length, NULL);
+    char *bytes = f_vault_read_bytes(repository->vault, target_path, &length, NULL);
     if (bytes != NULL) {
       FNote *note = f_note_parse(bytes, (gssize)length, NULL);
       if (note != NULL) {
@@ -671,7 +696,7 @@ bool f_repository_reorder_note(FRepository *repository, const char *book_id,
   }
   if (ok && repository->index != NULL) {
     gsize length = 0;
-    char *bytes = f_read_file(to, &length, NULL);
+    char *bytes = f_vault_read_bytes(repository->vault, to, &length, NULL);
     if (bytes != NULL) {
       FNote *note = f_note_parse(bytes, (gssize)length, NULL);
       if (note != NULL) {
@@ -710,7 +735,7 @@ static GPtrArray *search_by_scan(FRepository *repository, const char *query,
         }
         char *path = g_build_filename(notes_dir, name, NULL);
         gsize length = 0;
-        char *bytes = f_read_file(path, &length, NULL);
+        char *bytes = f_vault_read_bytes(repository->vault, path, &length, NULL);
         if (bytes != NULL) {
           FNote *note = f_note_parse(bytes, (gssize)length, NULL);
           if (note != NULL) {
@@ -759,7 +784,10 @@ GPtrArray *f_repository_search(FRepository *repository, const char *query,
 
 bool f_repository_rebuild_index(FRepository *repository, GError **error) {
   if (repository->index == NULL) {
-    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED, "índice no disponible");
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                f_vault_is_encrypted(repository->vault)
+                    ? "el índice persistente está desactivado en bóvedas cifradas"
+                    : "índice no disponible");
     return false;
   }
   return f_index_rebuild(repository->index, repository->vault, error);

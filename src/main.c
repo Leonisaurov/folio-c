@@ -2,6 +2,7 @@
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "core/model.h"
 #include "diagnostics/diagnostics.h"
@@ -18,7 +19,9 @@ static void print_help(void) {
       "Folio %s - notas libres sobre un lienzo infinito (C11)\n\n"
       "Uso:\n"
       "  folio [--vault RUTA]              Abre la interfaz gráfica\n"
-      "  folio vault init RUTA [--name N]  Crea una bóveda\n"
+      "  folio vault init RUTA [--name N] [--encrypt]  Crea una bóveda\n"
+      "  folio vault encrypt --vault RUTA  Cifra una bóveda existente\n"
+      "  folio vault decrypt --vault RUTA  Descifra una bóveda\n"
       "  folio doctor --vault RUTA        Valida la bóveda\n"
       "  folio index --vault RUTA         Reconstruye el índice de búsqueda\n"
       "  folio search --vault RUTA TEXTO  Busca notas\n"
@@ -26,6 +29,37 @@ static void print_help(void) {
       "               [--note ID] [--book ID]\n"
       "  folio --version                  Muestra la versión\n",
       FOLIO_VERSION);
+}
+
+static char *read_password(void) {
+  const char *env = g_getenv("FOLIO_PASSWORD");
+  if (env != NULL) {
+    return g_strdup(env);
+  }
+  if (!isatty(STDIN_FILENO)) {
+    return NULL;
+  }
+  char *password = getpass("Contraseña: ");
+  return password == NULL ? NULL : g_strdup(password);
+}
+
+static FRepository *open_repository_cli(const char *path, GError **error) {
+  FVault *probe = f_vault_open(path, error);
+  if (probe == NULL) {
+    return NULL;
+  }
+  bool encrypted = f_vault_is_encrypted(probe);
+  f_vault_free(probe);
+  char *password = encrypted ? read_password() : NULL;
+  if (encrypted && password == NULL) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES,
+                "bóveda cifrada: define FOLIO_PASSWORD o ejecuta en una terminal");
+    return NULL;
+  }
+  FRepository *repository =
+      f_repository_open_with_password(path, password, error);
+  g_free(password);
+  return repository;
 }
 
 static const char *value_of(int argc, char **argv, const char *name) {
@@ -69,10 +103,69 @@ static int command_vault_init(int argc, char **argv) {
     g_free(path);
     return 1;
   }
-  g_print("Bóveda lista en %s (id %s)\n", f_vault_root(vault), vault->id);
+  bool encrypt = FALSE;
+  for (int i = 0; i < argc; i++) {
+    if (strcmp(argv[i], "--encrypt") == 0) {
+      encrypt = TRUE;
+    }
+  }
+  if (encrypt) {
+    char *password = read_password();
+    if (password == NULL) {
+      g_printerr("define FOLIO_PASSWORD o ejecuta en una terminal para cifrar\n");
+      f_vault_free(vault);
+      g_free(path);
+      return 1;
+    }
+    if (!f_vault_encrypt_in_place(vault, password, &error)) {
+      g_printerr("error al cifrar: %s\n", error == NULL ? "?" : error->message);
+      g_clear_error(&error);
+      g_free(password);
+      f_vault_free(vault);
+      g_free(path);
+      return 1;
+    }
+    g_free(password);
+    g_print("Bóveda cifrada creada en %s (id %s)\n", f_vault_root(vault), vault->id);
+  } else {
+    g_print("Bóveda lista en %s (id %s)\n", f_vault_root(vault), vault->id);
+  }
   f_vault_free(vault);
   g_free(owned_name);
   g_free(path);
+  return 0;
+}
+
+static int command_vault_convert(int argc, char **argv, bool encrypt) {
+  const char *path = value_of(argc, argv, "--vault");
+  if (path == NULL) {
+    g_printerr("uso: folio vault %s --vault RUTA\n", encrypt ? "encrypt" : "decrypt");
+    return 2;
+  }
+  GError *error = NULL;
+  FVault *vault = f_vault_open(path, &error);
+  if (vault == NULL) {
+    g_printerr("error: %s\n", error->message);
+    g_clear_error(&error);
+    return 1;
+  }
+  char *password = read_password();
+  if (password == NULL) {
+    g_printerr("define FOLIO_PASSWORD o ejecuta en una terminal\n");
+    f_vault_free(vault);
+    return 1;
+  }
+  bool ok = encrypt ? f_vault_encrypt_in_place(vault, password, &error)
+                    : f_vault_decrypt_in_place(vault, password, &error);
+  g_free(password);
+  if (!ok) {
+    g_printerr("error: %s\n", error == NULL ? "?" : error->message);
+    g_clear_error(&error);
+    f_vault_free(vault);
+    return 1;
+  }
+  g_print("Bóveda %s: %s\n", encrypt ? "cifrada" : "descifrada", path);
+  f_vault_free(vault);
   return 0;
 }
 
@@ -88,6 +181,19 @@ static int command_doctor(int argc, char **argv) {
     g_printerr("error: %s\n", error->message);
     g_clear_error(&error);
     return 1;
+  }
+  if (f_vault_is_encrypted(vault)) {
+    char *password = read_password();
+    if (password == NULL ||
+        !f_vault_unlock_cipher(vault, password, &error)) {
+      g_printerr("bóveda cifrada: %s\n",
+                 error == NULL ? "define FOLIO_PASSWORD" : error->message);
+      g_clear_error(&error);
+      g_free(password);
+      f_vault_free(vault);
+      return 1;
+    }
+    g_free(password);
   }
   GPtrArray *books = f_vault_list_books(vault, &error);
   guint notes = 0;
@@ -105,8 +211,8 @@ static int command_doctor(int argc, char **argv) {
         notes++;
         char *path = g_build_filename(notes_dir, name, NULL);
         gsize length = 0;
-        char *bytes = NULL;
-        if (!g_file_get_contents(path, &bytes, &length, NULL)) {
+        char *bytes = f_vault_read_bytes(vault, path, &length, NULL);
+        if (bytes == NULL) {
           g_printerr("ilegible: %s\n", path);
           broken++;
         } else {
@@ -143,7 +249,7 @@ static int command_index(int argc, char **argv) {
     return 2;
   }
   GError *error = NULL;
-  FRepository *repository = f_repository_open(vault_path, &error);
+  FRepository *repository = open_repository_cli(vault_path, &error);
   if (repository == NULL) {
     g_printerr("error: %s\n", error->message);
     g_clear_error(&error);
@@ -178,7 +284,7 @@ static int command_search(int argc, char **argv) {
     return 2;
   }
   GError *error = NULL;
-  FRepository *repository = f_repository_open(vault_path, &error);
+  FRepository *repository = open_repository_cli(vault_path, &error);
   if (repository == NULL) {
     g_printerr("error: %s\n", error->message);
     g_clear_error(&error);
@@ -217,7 +323,7 @@ static int command_export(int argc, char **argv) {
     return 2;
   }
   GError *error = NULL;
-  FRepository *repository = f_repository_open(vault_path, &error);
+  FRepository *repository = open_repository_cli(vault_path, &error);
   if (repository == NULL) {
     g_printerr("error: %s\n", error->message);
     g_clear_error(&error);
@@ -294,6 +400,14 @@ int main(int argc, char **argv) {
   if (argc > 2 && strcmp(argv[1], "vault") == 0 &&
       strcmp(argv[2], "init") == 0) {
     return command_vault_init(argc, argv);
+  }
+  if (argc > 2 && strcmp(argv[1], "vault") == 0 &&
+      strcmp(argv[2], "encrypt") == 0) {
+    return command_vault_convert(argc, argv, true);
+  }
+  if (argc > 2 && strcmp(argv[1], "vault") == 0 &&
+      strcmp(argv[2], "decrypt") == 0) {
+    return command_vault_convert(argc, argv, false);
   }
   if (argc > 1 && strcmp(argv[1], "doctor") == 0) {
     return command_doctor(argc, argv);

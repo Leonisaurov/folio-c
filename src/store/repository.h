@@ -25,6 +25,10 @@ typedef struct FRepository FRepository;
 /* Opens the vault, takes the exclusive lock and loads the book list. The
  * index is opened best-effort; a broken index never blocks the app. */
 FRepository *f_repository_open(const char *root, GError **error);
+/* Unlocks an encrypted vault with `password` before opening it. */
+FRepository *f_repository_open_with_password(const char *root,
+                                             const char *password,
+                                             GError **error);
 void f_repository_free(FRepository *repository);
 
 FVault *f_repository_vault(FRepository *repository);

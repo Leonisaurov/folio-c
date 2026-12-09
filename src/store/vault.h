@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #include "core/toml.h"
+#include "store/crypto.h"
 
 #define F_VAULT_SCHEMA 1u
 #define F_BOOK_SCHEMA 1u
@@ -16,6 +17,8 @@ typedef struct {
   char *created_at;
   FToml *meta;
   int lock_fd;
+  bool encrypted;
+  FCipher *cipher;
 } FVault;
 
 typedef struct {
@@ -53,6 +56,28 @@ char *f_vault_folio_dir(const FVault *vault);
 bool f_vault_lock(FVault *vault, GError **error);
 void f_vault_unlock(FVault *vault);
 
+/* Encryption (compatible with the original keyring format). */
+bool f_vault_is_encrypted(const FVault *vault);
+bool f_vault_is_unlocked(const FVault *vault);
+bool f_vault_unlock_cipher(FVault *vault, const char *password, GError **error);
+void f_vault_lock_cipher(FVault *vault);
+
+/* Transparent read/write: decrypts/encrypts when the vault is unlocked and
+ * encrypted, and refuses to leak plaintext into an encrypted vault. */
+char *f_vault_read_bytes(FVault *vault, const char *path, gsize *length,
+                         GError **error);
+bool f_vault_write_bytes(FVault *vault, const char *path, const void *data,
+                         gsize length, GError **error);
+bool f_vault_write_string(FVault *vault, const char *path, const char *text,
+                          GError **error);
+
+/* Converts every content file (books, notes, assets) in place. The vault stays
+ * usable afterwards: encrypt leaves it unlocked, decrypt leaves it plain. */
+bool f_vault_encrypt_in_place(FVault *vault, const char *password,
+                             GError **error);
+bool f_vault_decrypt_in_place(FVault *vault, const char *password,
+                             GError **error);
+
 /* Books. */
 GPtrArray *f_vault_list_books(FVault *vault, GError **error); /* FBook* */
 FBook *f_vault_find_book(FVault *vault, const char *book_id, GError **error);
@@ -66,8 +91,9 @@ FBook *f_vault_daily_book(FVault *vault, const char *daily_date,
                           GError **error);
 
 /* Book lifecycle. */
-FBook *f_book_open(const char *dir, const char *folder, GError **error);
-bool f_book_save(FBook *book, GError **error);
+FBook *f_book_open(FVault *vault, const char *dir, const char *folder,
+                   GError **error);
+bool f_book_save(FVault *vault, FBook *book, GError **error);
 void f_book_free(FBook *book);
 char *f_book_notes_dir(const FBook *book);
 char *f_book_folder_name(const char *base, const char *id);

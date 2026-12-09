@@ -13,6 +13,7 @@ Fecha: 2026-12-09. Entorno: Arch Linux, 1 vCPU, Xvfb 1440×900.
 | `test_store` | Integración: bóveda, notas, orden, bloqueo, papelera, búsqueda, libro diario | OK |
 | `test_plugins` | Integración: plugin C, plugin Lua, sandbox de instrucciones, plugin roto | OK |
 | `test_adversarial` | Adversarial: 3000 mutaciones JSON, entradas hostiles, fuzz de Markdown, fallo atómico, assets | OK |
+| `test_crypto` | Unitaria: descifra un keyring y un archivo generados por el Rust original; contraseña incorrecta; roundtrip y manipulación | OK |
 
 Comando:
 
@@ -20,7 +21,7 @@ Comando:
 meson test -C build
 ```
 
-Resultado: **7/7 OK**.
+Resultado: **9/9 OK** (unitarias + integración + adversariales, incluida la compatibilidad cifrada).
 
 ## Sanitizadores
 
@@ -29,7 +30,7 @@ meson setup build-asan -Dsanitizers=true
 ASAN_OPTIONS=detect_leaks=0 meson test -C build-asan
 ```
 
-**7/7 OK** con AddressSanitizer + UndefinedBehaviorSanitizer. UBSan encontró y
+Todas las suites OK con AddressSanitizer + UndefinedBehaviorSanitizer. UBSan encontró y
 se corrigió un desplazamiento a la izquierda de un valor negativo en el índice
 espacial (`grid_key`).
 
@@ -58,6 +59,18 @@ DEBUGINFOD_URLS=https://debuginfod.archlinux.org valgrind --leak-check=full \
 
 Se corrigieron durante este proceso tres fugas reales (extra de `TextContent`,
 array de celdas de tabla, tabla hash de assets) y un doble uso del `extra` del dibujo.
+
+## Compatibilidad cifrada bidireccional
+
+1. Una bóveda completa cifrada creada por el **Rust original** (oráculo en
+   `tools/rust-oracle/`) se copia como fixture.
+2. La versión **C** la abre con la contraseña, lee la nota, añade un bloque y la
+   guarda cifrada (`tests/integration/test_store.c`,
+   `/store/rust-encrypted-vault`).
+3. El **Rust original** vuelve a abrir esa bóveda modificada y lee el texto
+   escrito por C: `escrito por C para que lo lea Rust`.
+4. La CLI C cifra y descifra en sitio la bóveda demo y `doctor` valida todas
+   las notas mientras está desbloqueada.
 
 ## Pruebas de interfaz
 

@@ -1,0 +1,7 @@
+[package]
+name = "crypto-oracle"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+folio-store = { path = "../../../../Rust/Notas/crates/folio-store" }

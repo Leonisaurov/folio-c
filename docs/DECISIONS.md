@@ -90,3 +90,13 @@ las comprobaciones de fugas sean reproducibles.
 2026-12-08. LSan no funciona bajo el supervisor de procesos del entorno
 (ptrace). ASan/UBSan corren con `detect_leaks=0`; las fugas se comprueban con
 Valgrind. No se desactiva ninguna prueba: se cambia la herramienta de detección.
+
+## D-015 · Cifrado compatible con la implementación original
+2026-12-09. Se implementa el mismo esquema (Argon2id vía libargon2 con los
+parámetros m/t/p exactos del keyring, XChaCha20-Poly1305 vía libsodium, archivo
+`FOLIOENC1 || nonce || ciphertext`) en lugar de un esquema nuevo. Motivo: poder
+abrir bóvedas existentes sin migración destructiva. Verificación: un fixture
+creado por el Rust original se descifra en C, y el Rust original lee una nota
+reescrita por C. Consecuencia: las bóvedas cifradas no usan el índice SQLite
+persistente (contendría texto plano); la búsqueda recorre notas descifradas en
+memoria. La frase BIP39 queda pendiente.

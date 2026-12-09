@@ -112,6 +112,8 @@ FVault *f_vault_open(const char *root, GError **error) {
   vault->name = g_strdup(f_toml_get_string(meta, "name", "Notas"));
   vault->created_at = g_strdup(f_toml_get_string(meta, "created_at", ""));
   vault->lock_fd = -1;
+  vault->encrypted =
+      strcmp(f_toml_get_string(meta, "encryption.mode", "none"), "password") == 0;
   return vault;
 }
 
@@ -131,7 +133,224 @@ void f_vault_free(FVault *vault) {
     return;
   }
   f_vault_unlock(vault);
+  f_vault_lock_cipher(vault);
   vault_free_impl(vault);
+}
+
+bool f_vault_is_encrypted(const FVault *vault) {
+  return vault != NULL && vault->encrypted;
+}
+
+bool f_vault_is_unlocked(const FVault *vault) {
+  return vault != NULL && (!vault->encrypted || vault->cipher != NULL);
+}
+
+bool f_vault_unlock_cipher(FVault *vault, const char *password, GError **error) {
+  if (vault == NULL) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "bóveda nula");
+    return false;
+  }
+  if (!vault->encrypted || vault->cipher != NULL) {
+    return true;
+  }
+  vault->cipher = f_cipher_unlock(vault->root, password, error);
+  return vault->cipher != NULL;
+}
+
+void f_vault_lock_cipher(FVault *vault) {
+  if (vault == NULL) {
+    return;
+  }
+  if (vault->cipher != NULL) {
+    f_cipher_free(vault->cipher);
+    vault->cipher = NULL;
+  }
+  /* Never leave decrypted copies behind. */
+  char *plain = g_build_filename(vault->root, ".folio", "cache", "plain", NULL);
+  if (g_file_test(plain, G_FILE_TEST_IS_DIR)) {
+    GError *local = NULL;
+    f_remove_tree(plain, &local);
+    g_clear_error(&local);
+  }
+  g_free(plain);
+}
+
+char *f_vault_read_bytes(FVault *vault, const char *path, gsize *length,
+                         GError **error) {
+  gsize file_length = 0;
+  char *bytes = f_read_file(path, &file_length, error);
+  if (bytes == NULL) {
+    return NULL;
+  }
+  if (vault == NULL || !vault->encrypted) {
+    if (length != NULL) {
+      *length = file_length;
+    }
+    return bytes;
+  }
+  if (vault->cipher == NULL) {
+    g_free(bytes);
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES, "bóveda bloqueada");
+    return NULL;
+  }
+  GBytes *plain =
+      f_cipher_decrypt(vault->cipher, bytes, file_length, error);
+  g_free(bytes);
+  if (plain == NULL) {
+    return NULL;
+  }
+  gsize plain_length = 0;
+  const void *data = g_bytes_get_data(plain, &plain_length);
+  char *out = g_malloc(plain_length + 1);
+  memcpy(out, data, plain_length);
+  out[plain_length] = '\0';
+  if (length != NULL) {
+    *length = plain_length;
+  }
+  g_bytes_unref(plain);
+  return out;
+}
+
+bool f_vault_write_bytes(FVault *vault, const char *path, const void *data,
+                         gsize length, GError **error) {
+  if (vault == NULL || !vault->encrypted) {
+    return f_atomic_write(path, data, length, error);
+  }
+  if (vault->cipher == NULL) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES, "bóveda bloqueada");
+    return false;
+  }
+  GBytes *encrypted = f_cipher_encrypt(vault->cipher, data, length, error);
+  if (encrypted == NULL) {
+    return false;
+  }
+  gsize encrypted_length = 0;
+  const void *encrypted_data = g_bytes_get_data(encrypted, &encrypted_length);
+  bool ok = f_atomic_write(path, encrypted_data, encrypted_length, error);
+  g_bytes_unref(encrypted);
+  return ok;
+}
+
+bool f_vault_write_string(FVault *vault, const char *path, const char *text,
+                          GError **error) {
+  return f_vault_write_bytes(vault, path, text, strlen(text), error);
+}
+
+static void collect_files(const char *dir_path, GPtrArray *out) {
+  GDir *dir = g_dir_open(dir_path, 0, NULL);
+  if (dir == NULL) {
+    return;
+  }
+  const char *name = NULL;
+  while ((name = g_dir_read_name(dir)) != NULL) {
+    if (name[0] == '.') {
+      continue;
+    }
+    char *path = g_build_filename(dir_path, name, NULL);
+    if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
+      collect_files(path, out);
+      g_free(path);
+    } else if (g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+      g_ptr_array_add(out, path);
+    } else {
+      g_free(path);
+    }
+  }
+  g_dir_close(dir);
+}
+
+static GPtrArray *content_files(FVault *vault) {
+  GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
+  char *books = f_vault_books_dir(vault);
+  collect_files(books, files);
+  g_free(books);
+  char *assets = f_vault_assets_dir(vault);
+  collect_files(assets, files);
+  g_free(assets);
+  return files;
+}
+
+static bool convert_files(GPtrArray *files, bool encrypt, FCipher *cipher,
+                          GError **error) {
+  for (guint i = 0; i < files->len; i++) {
+    const char *path = g_ptr_array_index(files, i);
+    gsize length = 0;
+    char *bytes = f_read_file(path, &length, error);
+    if (bytes == NULL) {
+      return false;
+    }
+    bool is_encrypted = f_cipher_is_encrypted_bytes(bytes, length);
+    if (encrypt == is_encrypted) {
+      g_free(bytes);
+      continue;
+    }
+    GBytes *converted = encrypt
+                            ? f_cipher_encrypt(cipher, bytes, length, error)
+                            : f_cipher_decrypt(cipher, bytes, length, error);
+    g_free(bytes);
+    if (converted == NULL) {
+      return false;
+    }
+    gsize out_length = 0;
+    const void *out = g_bytes_get_data(converted, &out_length);
+    bool ok = f_atomic_write(path, out, out_length, error);
+    g_bytes_unref(converted);
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool f_vault_encrypt_in_place(FVault *vault, const char *password,
+                             GError **error) {
+  if (vault->encrypted) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "la bóveda ya está cifrada");
+    return false;
+  }
+  if (!f_cipher_create_keyring(vault->root, password, error)) {
+    return false;
+  }
+  FCipher *cipher = f_cipher_unlock(vault->root, password, error);
+  if (cipher == NULL) {
+    return false;
+  }
+  GPtrArray *files = content_files(vault);
+  bool ok = convert_files(files, true, cipher, error);
+  g_ptr_array_unref(files);
+  if (!ok) {
+    f_cipher_free(cipher);
+    return false;
+  }
+  vault->encrypted = true;
+  vault->cipher = cipher;
+  f_toml_set_string(vault->meta, "encryption.mode", "password");
+  return f_vault_save(vault, error);
+}
+
+bool f_vault_decrypt_in_place(FVault *vault, const char *password,
+                             GError **error) {
+  if (!vault->encrypted) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "la bóveda no está cifrada");
+    return false;
+  }
+  if (!f_vault_unlock_cipher(vault, password, error)) {
+    return false;
+  }
+  FCipher *cipher = vault->cipher;
+  GPtrArray *files = content_files(vault);
+  bool ok = convert_files(files, false, cipher, error);
+  g_ptr_array_unref(files);
+  if (!ok) {
+    return false;
+  }
+  vault->encrypted = false;
+  vault->cipher = NULL;
+  f_cipher_free(cipher);
+  f_toml_set_string(vault->meta, "encryption.mode", "none");
+  return f_vault_save(vault, error);
 }
 
 const char *f_vault_root(const FVault *vault) {
@@ -253,10 +472,17 @@ static FBook *book_new_meta(const char *title, const char *kind,
   return book;
 }
 
-FBook *f_book_open(const char *dir, const char *folder, GError **error) {
+FBook *f_book_open(FVault *vault, const char *dir, const char *folder,
+                   GError **error) {
   char *config = g_build_filename(dir, "book.toml", NULL);
-  FToml *meta = f_toml_parse_file(config, error);
+  gsize length = 0;
+  char *bytes = f_vault_read_bytes(vault, config, &length, error);
   g_free(config);
+  if (bytes == NULL) {
+    return NULL;
+  }
+  FToml *meta = f_toml_parse(bytes, error);
+  g_free(bytes);
   if (meta == NULL) {
     return NULL;
   }
@@ -281,7 +507,7 @@ FBook *f_book_open(const char *dir, const char *folder, GError **error) {
   return book;
 }
 
-bool f_book_save(FBook *book, GError **error) {
+bool f_book_save(FVault *vault, FBook *book, GError **error) {
   if (book == NULL) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "libro nulo");
     return false;
@@ -311,7 +537,7 @@ bool f_book_save(FBook *book, GError **error) {
   f_toml_set_string(book->meta, "template", book->template);
   char *text = f_toml_to_string(book->meta);
   char *config = g_build_filename(book->dir, "book.toml", NULL);
-  bool ok = f_atomic_write_string(config, text, error);
+  bool ok = f_vault_write_string(vault, config, text, error);
   g_free(config);
   g_free(text);
   return ok;
@@ -359,7 +585,7 @@ GPtrArray *f_vault_list_books(FVault *vault, GError **error) {
     char *config = g_build_filename(book_dir, "book.toml", NULL);
     if (g_file_test(config, G_FILE_TEST_EXISTS)) {
       GError *local = NULL;
-      FBook *book = f_book_open(book_dir, folder, &local);
+      FBook *book = f_book_open(vault, book_dir, folder, &local);
       if (book != NULL) {
         g_ptr_array_add(books, book);
       } else {
@@ -417,7 +643,7 @@ FBook *f_vault_create_book(FVault *vault, const char *title, const char *kind,
   char *notes = f_book_notes_dir(book);
   bool ok = f_ensure_dir(notes, error);
   g_free(notes);
-  if (!ok || !f_book_save(book, error)) {
+  if (!ok || !f_book_save(vault, book, error)) {
     f_book_free(book);
     return NULL;
   }

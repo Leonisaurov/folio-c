@@ -2,7 +2,7 @@ folio_inc = include_directories('../include', '../src')
 
 core_deps = [
   glib_dep, gobject_dep, json_dep, sqlite_dep, sodium_dep, thread_dep,
-  cairo_dep, pangocairo_dep, gmodule_dep, m_dep, dl_dep,
+  cairo_dep, pangocairo_dep, gmodule_dep, argon2_dep, m_dep, dl_dep,
 ]
 core_args = []
 if lua_dep.found()
@@ -23,6 +23,7 @@ core_sources = files(
   'layout/layout.c',
   'store/atomic.c',
   'store/assets.c',
+  'store/crypto.c',
   'store/vault.c',
   'store/index.c',
   'store/repository.c',
