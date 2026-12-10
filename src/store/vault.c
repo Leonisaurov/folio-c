@@ -650,7 +650,9 @@ FBook *f_vault_find_daily_book(FVault *vault, const char *daily_date,
   FBook *found = NULL;
   for (guint i = 0; i < books->len; i++) {
     FBook *book = g_ptr_array_index(books, i);
-    if (book->daily_date != NULL && strcmp(book->daily_date, daily_date) == 0) {
+    if (book->kind != NULL && strcmp(book->kind, "daily") == 0 &&
+        book->daily_date != NULL &&
+        strcmp(book->daily_date, daily_date) == 0) {
       found = book;
       g_ptr_array_steal_index(books, i);
       break;
@@ -688,4 +690,69 @@ FBook *f_vault_daily_book(FVault *vault, const char *daily_date,
   }
   return f_vault_create_book(vault, title, "daily", daily_date, daily_timezone,
                              error);
+}
+
+GPtrArray *f_vault_backfill_daily(FVault *vault, const char *from_date,
+                                  const char *to_date, const char *timezone,
+                                  const char *title_format, GError **error) {
+  if (!f_time_is_iso_date(from_date) || !f_time_is_iso_date(to_date) ||
+      strcmp(from_date, to_date) > 0) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Rango de backfill inválido: %s .. %s",
+                from_date != NULL ? from_date : "(nulo)",
+                to_date != NULL ? to_date : "(nulo)");
+    return NULL;
+  }
+  const char *pattern =
+      title_format != NULL && *title_format != '\0' ? title_format : "%d/%m/%Y";
+  GPtrArray *created = g_ptr_array_new_with_free_func(g_free);
+  char *cursor = g_strdup(from_date);
+  guint count = 0;
+  while (strcmp(cursor, to_date) <= 0) {
+    if (++count > 3660) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "El rango de backfill supera los 3660 días");
+      g_ptr_array_unref(created);
+      g_free(cursor);
+      return NULL;
+    }
+    GError *book_error = NULL;
+    FBook *existing = f_vault_find_daily_book(vault, cursor, &book_error);
+    if (book_error != NULL) {
+      g_propagate_error(error, book_error);
+      g_ptr_array_unref(created);
+      g_free(cursor);
+      return NULL;
+    }
+    if (existing != NULL) {
+      f_book_free(existing);
+    } else {
+      char *title = f_time_title_for_date(cursor, pattern);
+      if (title == NULL) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                    "Formato de título diario inválido");
+        g_ptr_array_unref(created);
+        g_free(cursor);
+        return NULL;
+      }
+      FBook *book = f_vault_create_book(vault, title, "daily", cursor,
+                                        timezone, &book_error);
+      g_free(title);
+      if (book == NULL) {
+        if (book_error != NULL) {
+          g_propagate_error(error, book_error);
+        }
+        g_ptr_array_unref(created);
+        g_free(cursor);
+        return NULL;
+      }
+      g_ptr_array_add(created, g_strdup(book->id));
+      f_book_free(book);
+    }
+    char *next = f_time_add_days(cursor, 1);
+    g_free(cursor);
+    cursor = next;
+  }
+  g_free(cursor);
+  return created;
 }

@@ -1107,3 +1107,35 @@ FBook *f_repository_daily_book(FRepository *repository, const char *daily_date,
   g_ptr_array_sort(repository->books, (GCompareFunc)compare_books);
   return created;
 }
+
+GPtrArray *f_repository_backfill_daily(FRepository *repository,
+                                       const char *from_date,
+                                       const char *to_date,
+                                       const char *timezone,
+                                       const char *title_format,
+                                       GError **error) {
+  GPtrArray *created = f_vault_backfill_daily(repository->vault, from_date,
+                                              to_date, timezone, title_format,
+                                              error);
+  if (created == NULL) {
+    return NULL;
+  }
+  for (guint i = 0; i < created->len; i++) {
+    const char *id = g_ptr_array_index(created, i);
+    bool present = false;
+    for (guint b = 0; b < repository->books->len && !present; b++) {
+      FBook *book = g_ptr_array_index(repository->books, b);
+      present = strcmp(book->id, id) == 0;
+    }
+    if (!present) {
+      GError *find_error = NULL;
+      FBook *book = f_vault_find_book(repository->vault, id, &find_error);
+      g_clear_error(&find_error);
+      if (book != NULL) {
+        g_ptr_array_add(repository->books, book);
+      }
+    }
+  }
+  g_ptr_array_sort(repository->books, (GCompareFunc)compare_books);
+  return created;
+}

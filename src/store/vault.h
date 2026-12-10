@@ -96,6 +96,12 @@ FBook *f_vault_create_book(FVault *vault, const char *title, const char *kind,
 FBook *f_vault_daily_book(FVault *vault, const char *daily_date,
                           const char *daily_timezone, const char *title,
                           GError **error);
+/* Creates every missing daily book in [from_date, to_date] (ISO dates,
+ * inclusive, at most 3660 days). Existing days are never duplicated or
+ * touched. Returns the created book ids (char*, caller owns) or NULL. */
+GPtrArray *f_vault_backfill_daily(FVault *vault, const char *from_date,
+                                  const char *to_date, const char *timezone,
+                                  const char *title_format, GError **error);
 
 /* Book lifecycle. */
 FBook *f_book_open(FVault *vault, const char *dir, const char *folder,

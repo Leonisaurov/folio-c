@@ -16,6 +16,25 @@ char *f_time_now_utc(void);
  * time (entries before the cutoff belong to the previous date). */
 char *f_time_logical_date(int cutoff_hour);
 
+/* Logical date (see above) computed in an IANA timezone (NULL or "system"
+ * means the local zone). The comparison is by civil hour in that zone and
+ * the previous day is a calendar subtraction, so DST transitions (23/25-hour
+ * days, repeated wall hour at fall-back) resolve correctly. */
+char *f_time_logical_date_in_zone(const char *timezone, int cutoff_hour);
+
+/* Logical date for an explicit instant (test hook / backfill): pure. */
+char *f_time_logical_date_at(GDateTime *instant, const char *timezone,
+                             int cutoff_hour);
+
+/* Renders a daily-title pattern for an ISO date. Supported codes: %Y %y %m
+ * %d %e %B %b %A %a %F %j %%. Month/weekday names are Spanish. Returns NULL
+ * for an invalid date or pattern. */
+char *f_time_title_for_date(const char *iso_date, const char *pattern);
+
+/* Test hook: pin "now" (the reference is copied; pass NULL to clear). The
+ * production code paths never call this. */
+void f_time_set_now_for_tests(GDateTime *now);
+
 /* "YYYY-MM-DD" of today in the given IANA timezone (NULL/empty = local).
  * Timezone switching is process-global; the app is single-threaded at the
  * points where it is used. */

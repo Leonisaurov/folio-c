@@ -7,6 +7,7 @@ test_names = [
   'test_wasm',
   'test_plugin_signature',
   'test_crypto',
+  'test_time',
 ]
 
 foreach name : test_names

@@ -24,6 +24,9 @@ static void print_help(void) {
       "  folio vault encrypt --vault RUTA  Cifra una bóveda existente\n"
       "  folio vault decrypt --vault RUTA  Descifra una bóveda\n"
       "  folio vault recovery --vault RUTA  Muestra la frase de recuperación\n"
+      "  folio daily backfill --vault RUTA --from AAAA-MM-DD --to AAAA-MM-DD\n"
+      "               [--timezone ZONA] [--title-format FMT]  Crea los libros\n"
+      "               diarios que falten en el rango (sin duplicados)\n"
       "  folio doctor --vault RUTA [--repair]  Valida la bóveda y, con\n"
       "                               --repair, pone las notas corruptas en cuarentena\n"
       "  folio index --vault RUTA         Reconstruye el índice de búsqueda\n"
@@ -224,6 +227,44 @@ static int command_vault_recovery(int argc, char **argv) {
   g_print("%s\n", phrase);
   g_free(phrase);
   f_vault_free(vault);
+  return 0;
+}
+
+static int command_daily_backfill(int argc, char **argv) {
+  const char *path = value_of(argc, argv, "--vault");
+  const char *from = value_of(argc, argv, "--from");
+  const char *to = value_of(argc, argv, "--to");
+  const char *timezone = value_of(argc, argv, "--timezone");
+  const char *title_format = value_of(argc, argv, "--title-format");
+  if (path == NULL || from == NULL || to == NULL) {
+    g_printerr(
+        "uso: folio daily backfill --vault RUTA --from AAAA-MM-DD --to "
+        "AAAA-MM-DD [--timezone ZONA] [--title-format FMT]\n");
+    return 2;
+  }
+  GError *error = NULL;
+  FRepository *repository = open_repository_cli(path, &error);
+  if (repository == NULL) {
+    g_printerr("error: %s\n",
+               error == NULL ? "(sin detalle)" : error->message);
+    g_clear_error(&error);
+    return 1;
+  }
+  GPtrArray *created = f_repository_backfill_daily(
+      repository, from, to, timezone, title_format, &error);
+  if (created == NULL) {
+    g_printerr("error: %s\n",
+               error == NULL ? "(sin detalle)" : error->message);
+    g_clear_error(&error);
+    f_repository_free(repository);
+    return 1;
+  }
+  g_print("creados %u libros diarios\n", created->len);
+  for (guint i = 0; i < created->len; i++) {
+    g_print("%s\n", (const char *)g_ptr_array_index(created, i));
+  }
+  g_ptr_array_unref(created);
+  f_repository_free(repository);
   return 0;
 }
 
@@ -503,6 +544,10 @@ int main(int argc, char **argv) {
   if (argc > 2 && strcmp(argv[1], "vault") == 0 &&
       strcmp(argv[2], "recovery") == 0) {
     return command_vault_recovery(argc, argv);
+  }
+  if (argc > 2 && strcmp(argv[1], "daily") == 0 &&
+      strcmp(argv[2], "backfill") == 0) {
+    return command_daily_backfill(argc, argv);
   }
   if (argc > 1 && strcmp(argv[1], "doctor") == 0) {
     return command_doctor(argc, argv);

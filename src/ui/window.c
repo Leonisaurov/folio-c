@@ -1264,12 +1264,21 @@ static void on_today(GSimpleAction *action, GVariant *parameter, gpointer data) 
   if (self->repository == NULL) {
     return;
   }
+  if (!f_settings_bool(self->settings, "daily.enabled", TRUE)) {
+    show_error(self, "Los libros diarios están desactivados en Preferencias.");
+    return;
+  }
   int cutoff = (int)f_settings_int(self->settings, "daily.cutoff_hour", 4);
   const char *timezone =
       f_settings_string(self->settings, "daily.timezone", "system");
-  char *date = f_time_logical_date(cutoff);
-  char *title = f_time_title_spanish(cutoff);
+  const char *title_format =
+      f_settings_string(self->settings, "daily.title_format", "%d/%m/%Y");
   const char *zone = strcmp(timezone, "system") == 0 ? NULL : timezone;
+  char *date = f_time_logical_date_in_zone(zone, cutoff);
+  char *title = f_time_title_for_date(date, title_format);
+  if (title == NULL) {
+    title = f_time_title_for_date(date, "%d/%m/%Y");
+  }
   GError *error = NULL;
   FBook *book = f_repository_daily_book(self->repository, date, zone, title,
                                         &error);
@@ -2019,6 +2028,8 @@ typedef struct {
   GtkWidget *backups;
   GtkWidget *backup_keep;
   GtkWidget *backup_interval;
+  GtkWidget *daily_title_format;
+  GtkWidget *daily_enabled;
 } Preferences;
 
 static void preferences_free(Preferences *prefs) {
@@ -2053,6 +2064,22 @@ static void on_preferences_save(GtkButton *button, Preferences *prefs) {
   f_settings_set_int(self->settings, "backups.interval_minutes",
                      (int64_t)gtk_spin_button_get_value_as_int(
                          GTK_SPIN_BUTTON(prefs->backup_interval)));
+  {
+    const char *format =
+        gtk_editable_get_text(GTK_EDITABLE(prefs->daily_title_format));
+    char *probe = f_time_title_for_date("2026-01-15", format);
+    if (probe == NULL) {
+      show_error(self,
+                 "Formato de título diario inválido. Códigos: "
+                 "%Y %y %m %d %e %B %b %A %a %F %j %%");
+      return;
+    }
+    g_free(probe);
+    f_settings_set_string(self->settings, "daily.title_format", format);
+  }
+  f_settings_set_bool(
+      self->settings, "daily.enabled",
+      gtk_switch_get_active(GTK_SWITCH(prefs->daily_enabled)));
   f_settings_save(self->settings, NULL);
   apply_theme(self);
   f_canvas_set_grid(self->canvas,
@@ -2160,6 +2187,21 @@ static void on_preferences(GSimpleAction *action, GVariant *parameter,
       GTK_SPIN_BUTTON(prefs->backup_interval),
       (double)f_settings_int(self->settings, "backups.interval_minutes", 60));
   prefs_row(grid, 8, "Intervalo entre copias (min)", prefs->backup_interval);
+
+  prefs->daily_title_format = gtk_entry_new();
+  gtk_editable_set_text(
+      GTK_EDITABLE(prefs->daily_title_format),
+      f_settings_string(self->settings, "daily.title_format", "%d/%m/%Y"));
+  gtk_widget_set_tooltip_text(
+      prefs->daily_title_format,
+      "Códigos: %Y año, %m mes, %d día, %B mes en texto, %A día de la semana, %F fecha ISO");
+  prefs_row(grid, 9, "Formato de título diario", prefs->daily_title_format);
+
+  prefs->daily_enabled = gtk_switch_new();
+  gtk_switch_set_active(
+      GTK_SWITCH(prefs->daily_enabled),
+      f_settings_bool(self->settings, "daily.enabled", true));
+  prefs_row(grid, 10, "Libros diarios activados", prefs->daily_enabled);
 
   GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
   gtk_widget_set_halign(buttons, GTK_ALIGN_END);

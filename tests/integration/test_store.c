@@ -269,6 +269,76 @@ static void test_daily_book_is_unique(void) {
   g_free(dir);
 }
 
+static void test_daily_backfill(void) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Retro", &error);
+  g_assert_no_error(error);
+  f_vault_free(vault);
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+
+  /* Pre-create the middle day; backfill must skip it, never duplicate. */
+  FBook *middle = f_repository_daily_book(repository, "2026-03-29",
+                                          "Europe/Madrid", "29/03/2026",
+                                          &error);
+  g_assert_no_error(error);
+  (void)middle;
+
+  GPtrArray *created = f_repository_backfill_daily(
+      repository, "2026-03-28", "2026-03-30", "Europe/Madrid", "%F", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(created);
+  g_assert_cmpuint(created->len, ==, 2); /* 28 and 30; 29 already existed */
+  g_ptr_array_unref(created);
+
+  /* Idempotent: a second run over the same range creates nothing. */
+  created = f_repository_backfill_daily(repository, "2026-03-28", "2026-03-30",
+                                        "Europe/Madrid", "%F", &error);
+  g_assert_no_error(error);
+  g_assert_cmpuint(created->len, ==, 0);
+  g_ptr_array_unref(created);
+
+  /* Invalid ranges are rejected. */
+  created = f_repository_backfill_daily(repository, "2026-03-30", "2026-03-28",
+                                        NULL, "%F", &error);
+  g_assert_null(created);
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  created = f_repository_backfill_daily(repository, "2026-02-31", "2026-03-01",
+                                        NULL, "%F", &error);
+  g_assert_null(created);
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+
+  /* Titles come from the pattern; exactly three daily books on disk. */
+  f_repository_free(repository);
+  repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  GPtrArray *books = f_repository_books(repository);
+  guint daily = 0;
+  bool saw_28 = false, saw_30 = false;
+  for (guint i = 0; i < books->len; i++) {
+    FBook *book = g_ptr_array_index(books, i);
+    if (book->daily_date != NULL) {
+      daily++;
+      saw_28 = saw_28 || strcmp(book->daily_date, "2026-03-28") == 0;
+      saw_30 = saw_30 || strcmp(book->daily_date, "2026-03-30") == 0;
+      if (strcmp(book->daily_date, "2026-03-28") == 0) {
+        g_assert_cmpstr(book->title, ==, "2026-03-28");
+        g_assert_cmpstr(book->daily_timezone, ==, "Europe/Madrid");
+      }
+    }
+  }
+  g_assert_cmpuint(daily, ==, 3);
+  g_assert_true(saw_28 && saw_30);
+  f_repository_free(repository);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
 static void copy_tree(const char *from, const char *to) {
   GError *error = NULL;
   g_assert_true(f_ensure_dir(to, &error));
@@ -363,6 +433,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/store/note-lifecycle", test_repository_note_lifecycle);
   g_test_add_func("/store/lock", test_lock_is_exclusive);
   g_test_add_func("/store/daily", test_daily_book_is_unique);
+  g_test_add_func("/store/daily-backfill", test_daily_backfill);
   g_test_add_func("/store/rust-encrypted-vault",
                   test_rust_encrypted_vault_compatibility);
   return g_test_run();

@@ -93,6 +93,14 @@ bool f_repository_rebuild_index(FRepository *repository, GError **error);
 FBook *f_repository_daily_book(FRepository *repository, const char *daily_date,
                                const char *timezone, const char *title,
                                GError **error);
+/* Backfill wrapper: creates missing daily books and folds them into the
+ * repository's book list. Returns created ids (char*, caller owns). */
+GPtrArray *f_repository_backfill_daily(FRepository *repository,
+                                       const char *from_date,
+                                       const char *to_date,
+                                       const char *timezone,
+                                       const char *title_format,
+                                       GError **error);
 
 /* Parses "<order_key>_<uuid>.json" names. */
 bool f_note_filename_parse(const char *name, char **order_key, char **note_id);
