@@ -1829,6 +1829,9 @@ static void duplicate_selection(FCanvas *self) {
   if (g_hash_table_size(self->selected) == 0) {
     return;
   }
+  /* Duplicating a whole group mirrors it as a new independent group (new
+   * ids, same relative offsets); partial duplicates stay ungrouped. */
+  bool mirror_group = selected_single_group(self) != NULL;
   push_undo(self);
   GPtrArray *created = g_ptr_array_new_with_free_func(g_free);
   GHashTableIter iter;
@@ -1853,9 +1856,19 @@ static void duplicate_selection(FCanvas *self) {
   for (guint i = 0; i < created->len; i++) {
     g_hash_table_add(self->selected, g_strdup(g_ptr_array_index(created, i)));
   }
+  if (mirror_group && created->len >= 2) {
+    char *gid = f_note_create_group(self->note, created);
+    g_free(gid);
+  }
   g_ptr_array_unref(created);
   mark_changed(self);
   emit_selection(self);
+}
+
+void f_canvas_duplicate_selection(FCanvas *canvas) {
+  if (canvas != NULL) {
+    duplicate_selection(canvas);
+  }
 }
 
 static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,

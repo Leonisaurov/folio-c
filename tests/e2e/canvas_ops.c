@@ -156,6 +156,46 @@ int main(int argc, char **argv) {
   g_assert_true(saw_drawing);
   g_assert_true(saw_text);
 
+  /* Duplicating a whole group mirrors it as a new independent group with
+   * fresh ids; undo/redo and ungrouping behave per group. */
+  f_canvas_select_all(canvas);
+  g_assert_true(f_canvas_group_selection(canvas));
+  g_assert_cmpuint(note->groups->len, ==, 1);
+  char *orig_gid =
+      g_strdup(((FGroup *)g_ptr_array_index(note->groups, 0))->id);
+  f_canvas_duplicate_selection(canvas);
+  g_assert_cmpuint(note->blocks->len, ==, 6);
+  g_assert_cmpuint(note->groups->len, ==, 2);
+  FGroup *mirror = g_ptr_array_index(note->groups, 1);
+  g_assert_cmpstr(mirror->id, !=, orig_gid);
+  g_assert_cmpuint(mirror->block_ids->len, ==, 3);
+  for (guint i = 0; i < mirror->block_ids->len; i++) {
+    const char *copy_id = g_ptr_array_index(mirror->block_ids, i);
+    g_assert_nonnull(f_note_block_by_id(note, copy_id));
+    g_assert_cmpstr(copy_id, !=, text_id);
+    g_assert_cmpstr(copy_id, !=, table_id);
+    g_assert_cmpstr(copy_id, !=, drawing_id);
+  }
+  char *mirror_member0 = g_strdup(g_ptr_array_index(mirror->block_ids, 0));
+  f_canvas_undo(canvas);
+  g_assert_cmpuint(note->blocks->len, ==, 3);
+  g_assert_cmpuint(note->groups->len, ==, 1);
+  f_canvas_redo(canvas);
+  g_assert_cmpuint(note->blocks->len, ==, 6);
+  g_assert_cmpuint(note->groups->len, ==, 2);
+  /* Selecting a copy expands to the mirror group; ungrouping removes only
+   * that group, then the original group is ungrouped too (a11y below). */
+  f_canvas_select(canvas, mirror_member0);
+  g_assert_true(f_canvas_selection_is_group(canvas));
+  g_assert_true(f_canvas_ungroup_selection(canvas));
+  g_assert_cmpuint(note->groups->len, ==, 1);
+  f_canvas_select(canvas, text_id);
+  g_assert_true(f_canvas_selection_is_group(canvas));
+  g_assert_true(f_canvas_ungroup_selection(canvas));
+  g_assert_cmpuint(note->groups->len, ==, 0);
+  g_free(mirror_member0);
+  g_free(orig_gid);
+
   f_note_free(reloaded);
   f_canvas_set_note(canvas, NULL);
 

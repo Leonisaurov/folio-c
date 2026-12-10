@@ -269,6 +269,72 @@ static void test_daily_book_is_unique(void) {
   g_free(dir);
 }
 
+static void test_daily_rename_no_duplicate(void) {
+  /* Mirror of the Rust rename_book_does_not_create_duplicate test: a daily
+   * book's identity is its logical date, never its visible title. Renaming
+   * the title (however done) must not make create/open/backfill duplicate
+   * it, and the renamed title must be preserved. */
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Renombrar", &error);
+  g_assert_no_error(error);
+  f_vault_free(vault);
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+
+  FBook *first = f_repository_daily_book(repository, "2026-10-29",
+                                         "Europe/Madrid", "29/10/2026", &error);
+  g_assert_no_error(error);
+  char *id = g_strdup(first->id);
+
+  /* Rename the visible title only (identity fields untouched). */
+  FVault *vault2 = f_repository_vault(repository);
+  FBook *loaded = f_vault_find_book(vault2, id, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(loaded);
+  g_free(loaded->title);
+  loaded->title = g_strdup("Mi día");
+  g_assert_true(f_book_save(vault2, loaded, &error));
+  f_book_free(loaded);
+
+  /* Reopen from disk and ask for the same logical day again. */
+  f_repository_free(repository);
+  repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  FBook *again = f_repository_daily_book(repository, "2026-10-29",
+                                         "America/New_York", "10/29/2026",
+                                         &error);
+  g_assert_no_error(error);
+  g_assert_cmpstr(again->id, ==, id);
+  g_assert_cmpstr(again->title, ==, "Mi día");
+
+  /* Backfill over the renamed day creates nothing. */
+  GPtrArray *created = f_repository_backfill_daily(
+      repository, "2026-10-28", "2026-10-30", "Europe/Madrid", "%F", &error);
+  g_assert_no_error(error);
+  g_assert_cmpuint(created->len, ==, 2); /* 28 and 30 only */
+  g_ptr_array_unref(created);
+
+  f_repository_free(repository);
+  repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  GPtrArray *books = f_repository_books(repository);
+  guint on_29th = 0;
+  for (guint i = 0; i < books->len; i++) {
+    FBook *book = g_ptr_array_index(books, i);
+    if (book->daily_date != NULL && strcmp(book->daily_date, "2026-10-29") == 0) {
+      on_29th++;
+    }
+  }
+  g_assert_cmpuint(on_29th, ==, 1);
+  g_free(id);
+  f_repository_free(repository);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
 static void test_daily_backfill(void) {
   char *dir = make_tmpdir();
   GError *error = NULL;
@@ -433,6 +499,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/store/note-lifecycle", test_repository_note_lifecycle);
   g_test_add_func("/store/lock", test_lock_is_exclusive);
   g_test_add_func("/store/daily", test_daily_book_is_unique);
+  g_test_add_func("/store/daily-rename", test_daily_rename_no_duplicate);
   g_test_add_func("/store/daily-backfill", test_daily_backfill);
   g_test_add_func("/store/rust-encrypted-vault",
                   test_rust_encrypted_vault_compatibility);

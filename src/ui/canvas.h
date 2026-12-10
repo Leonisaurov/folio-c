@@ -85,6 +85,7 @@ bool f_canvas_can_redo(FCanvas *canvas);
 
 void f_canvas_add_block(FCanvas *canvas, FBlock *block); /* takes ownership */
 void f_canvas_delete_selection(FCanvas *canvas);
+void f_canvas_duplicate_selection(FCanvas *canvas);
 bool f_canvas_group_selection(FCanvas *canvas);
 bool f_canvas_ungroup_selection(FCanvas *canvas);
 bool f_canvas_selection_is_group(FCanvas *canvas);
