@@ -39,6 +39,7 @@ struct FLoadedPlugin {
   GBytes *entry_bytes; /* verified bytes of the entry file, read once */
   GBytes *wasm_bytes;  /* WASM plugins */
   bool wasm_loaded;
+  gpointer ui_regions; /* WASM widget hit regions (wasm_host.c) */
   bool signed_ok; /* entry file signed by a trusted Ed25519 key */
   bool isolated;  /* native C plugin running in folio-plugin-host */
   int host_fd;    /* socket to the isolated worker (-1 when none) */
@@ -94,5 +95,12 @@ void f_plugins_event_async(FPluginRegistry *registry, const char *plugin_id,
                            const char *state_json, const char *event_json,
                            FPluginEventDone done, gpointer data,
                            char **error);
+
+/* Hit-tests a declarative plugin widget at block-local coordinates. On a hit
+ * returns an allocated event JSON to feed back into the event path. */
+bool f_plugins_hit(FPluginRegistry *registry, const char *plugin_id,
+                   const char *block_type, const char *block_id,
+                   const char *state_json, double x, double y,
+                   char **event_json);
 
 bool f_plugins_lua_available(void);

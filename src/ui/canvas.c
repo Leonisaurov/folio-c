@@ -58,7 +58,13 @@ struct _FCanvas {
   FPluginRenderFunc plugin_render;
   FPluginEventFunc plugin_event;
   FPluginEventAsyncFunc plugin_event_async;
+  FPluginHitFunc plugin_hit;
   gpointer plugin_user_data;
+
+  GtkWidget *a11y_list;   /* per-block accessible mirror */
+  guint a11y_idle;
+  char *a11y_signature;
+  guint a11y_serial;
 
   bool dragging;
   bool marquee;
@@ -112,6 +118,7 @@ static void ensure_layout(FCanvas *self);
 static void mark_changed(FCanvas *self);
 static void rebuild_block_map(FCanvas *self);
 static void push_undo(FCanvas *self);
+static void a11y_schedule(FCanvas *self);
 
 /* --------------------------------------------------------------- helpers */
 
@@ -761,6 +768,7 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
   }
   draw_selection(self, cr);
   cairo_restore(cr);
+  a11y_schedule(self);
 }
 
 /* -------------------------------------------------------------- editing */
@@ -841,6 +849,8 @@ void f_canvas_push_undo(FCanvas *canvas) {
 }
 
 static void mark_changed(FCanvas *self) {
+  self->a11y_serial++;
+  a11y_schedule(self);
   self->layout_dirty = true;
   measure_cache_clear(self);
   rebuild_block_map(self);
@@ -849,6 +859,8 @@ static void mark_changed(FCanvas *self) {
 }
 
 void f_canvas_note_modified(FCanvas *canvas) {
+  canvas->a11y_serial++;
+  a11y_schedule(canvas);
   canvas->layout_dirty = true;
   measure_cache_clear(canvas);
   rebuild_block_map(canvas);
@@ -866,6 +878,7 @@ void f_canvas_undo(FCanvas *canvas) {
   f_note_swap(canvas->note, snapshot);
   g_ptr_array_add(canvas->redo, snapshot);
   g_hash_table_remove_all(canvas->selected);
+  canvas->a11y_serial++;
   canvas->layout_dirty = true;
   measure_cache_clear(canvas);
   rebuild_block_map(canvas);
@@ -884,6 +897,7 @@ void f_canvas_redo(FCanvas *canvas) {
   f_note_swap(canvas->note, snapshot);
   g_ptr_array_add(canvas->undo, snapshot);
   g_hash_table_remove_all(canvas->selected);
+  canvas->a11y_serial++;
   canvas->layout_dirty = true;
   measure_cache_clear(canvas);
   rebuild_block_map(canvas);
@@ -906,51 +920,12 @@ static bool is_selected(FCanvas *self, const char *id) {
   return g_hash_table_contains(self->selected, id);
 }
 
-static const char *block_kind_name(FBlockKind kind) {
-  switch (kind) {
-    case F_BLOCK_TEXT: return "bloque de texto";
-    case F_BLOCK_TABLE: return "tabla";
-    case F_BLOCK_IMAGE: return "imagen";
-    case F_BLOCK_FILE: return "archivo";
-    case F_BLOCK_AUDIO: return "audio";
-    case F_BLOCK_VIDEO: return "vídeo";
-    case F_BLOCK_WEB: return "tarjeta web";
-    case F_BLOCK_DRAWING: return "dibujo";
-    case F_BLOCK_PLUGIN: return "plugin";
-    case F_BLOCK_RAW: return "bloque";
-  }
-  return "elemento";
-}
-
-/* Screen readers get the selection through AT-SPI announcements; the canvas
- * itself is a keyboard-navigable drawing area with a label and description. */
-static void announce_selection(FCanvas *self) {
-  guint count = g_hash_table_size(self->selected);
-  if (count == 0) {
-    return;
-  }
-  char *message = NULL;
-  if (count == 1) {
-    GHashTableIter iter;
-    gpointer key = NULL;
-    g_hash_table_iter_init(&iter, self->selected);
-    if (g_hash_table_iter_next(&iter, &key, NULL)) {
-      FBlock *block = lookup_block(self, key);
-      message = g_strdup_printf(
-          "%s seleccionado", block != NULL ? block_kind_name(block->kind)
-                                            : "elemento");
-    }
-  }
-  if (message == NULL) {
-    message = g_strdup_printf("%u elementos seleccionados", count);
-  }
-  gtk_accessible_announce(GTK_ACCESSIBLE(self->drawing), message,
-                          GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
-  g_free(message);
-}
+/* Selection reaches screen readers through the per-block accessible rows
+ * (see a11y_rebuild) and the status signal; gtk_accessible_announce is not
+ * used because it dereferences a missing AT backend when no accessibility
+ * bus is running. */
 
 static void emit_selection(FCanvas *self) {
-  announce_selection(self);
   g_signal_emit(self, signals[SIGNAL_SELECTION_CHANGED], 0);
 }
 
@@ -1106,15 +1081,15 @@ static bool point_in_resize_handle(FCanvas *self, FBlockBox *box, double sx,
   return fabs(sx - corner.x) <= 12 && fabs(sy - corner.y) <= 12;
 }
 
-static void activate_plugin(FCanvas *self, FBlock *block) {
+static void dispatch_plugin_event(FCanvas *self, FBlock *block,
+                                  const char *event_json) {
   const char *state = json_object_to_json_string_ext(
       block->content.plugin.state, JSON_C_TO_STRING_PLAIN);
   if (self->plugin_event_async != NULL) {
     char *error = NULL;
     self->plugin_event_async(
         self->plugin_user_data, block->content.plugin.plugin,
-        block->content.plugin.block, block->id, state,
-        "{\"type\":\"activate\"}", &error);
+        block->content.plugin.block, block->id, state, event_json, &error);
     if (error != NULL) {
       g_signal_emit(self, signals[SIGNAL_STATUS], 0, error);
       g_free(error);
@@ -1127,8 +1102,7 @@ static void activate_plugin(FCanvas *self, FBlock *block) {
   char *error = NULL;
   char *new_state = self->plugin_event(
       self->plugin_user_data, block->content.plugin.plugin,
-      block->content.plugin.block, block->id, state, "{\"type\":\"activate\"}",
-      &error);
+      block->content.plugin.block, block->id, state, event_json, &error);
   if (new_state != NULL) {
     json_object *parsed = json_tokener_parse(new_state);
     if (parsed != NULL) {
@@ -1145,6 +1119,10 @@ static void activate_plugin(FCanvas *self, FBlock *block) {
   }
 }
 
+static void activate_plugin(FCanvas *self, FBlock *block) {
+  dispatch_plugin_event(self, block, "{\"type\":\"activate\"}");
+}
+
 static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
                           double y, FCanvas *self) {
   self->pointer_x = x;
@@ -1159,6 +1137,25 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
   GdkModifierType state =
       gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
   bool additive = (state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0;
+
+  /* A click on a declarative widget (button, checkbox, slider) goes to the
+   * plugin instead of starting a selection drag. */
+  if (n_press == 1 && hit != NULL && self->plugin_hit != NULL) {
+    FBlock *block = lookup_block(self, hit->id);
+    if (block != NULL && block->kind == F_BLOCK_PLUGIN) {
+      const char *plugin_state = json_object_to_json_string_ext(
+          block->content.plugin.state, JSON_C_TO_STRING_PLAIN);
+      char *event_json = self->plugin_hit(
+          self->plugin_user_data, block->content.plugin.plugin,
+          block->content.plugin.block, block->id, plugin_state,
+          world.x - hit->rect.x, world.y - hit->rect.y);
+      if (event_json != NULL) {
+        dispatch_plugin_event(self, block, event_json);
+        g_free(event_json);
+        return;
+      }
+    }
+  }
 
   if (n_press == 2) {
     if (hit != NULL) {
@@ -1593,6 +1590,8 @@ void f_canvas_set_note(FCanvas *canvas, FNote *note) {
   canvas->debug_printed = false;
   canvas->startup_reported = false;
   canvas->note = note;
+  canvas->a11y_serial++;
+  a11y_schedule(canvas);
   g_hash_table_remove_all(canvas->selected);
   g_ptr_array_set_size(canvas->undo, 0);
   g_ptr_array_set_size(canvas->redo, 0);
@@ -1633,6 +1632,10 @@ void f_canvas_set_plugin_handlers(FCanvas *canvas, FPluginRenderFunc render,
 void f_canvas_set_plugin_event_async(FCanvas *canvas,
                                      FPluginEventAsyncFunc event) {
   canvas->plugin_event_async = event;
+}
+
+void f_canvas_set_plugin_hit(FCanvas *canvas, FPluginHitFunc hit) {
+  canvas->plugin_hit = hit;
 }
 
 void f_canvas_plugin_event_done(FCanvas *canvas, const char *block_id,
@@ -1901,6 +1904,11 @@ static void f_canvas_dispose(GObject *object) {
   g_clear_pointer(&self->drag_origins, g_hash_table_unref);
   g_clear_pointer(&self->editing_id, g_free);
   g_clear_pointer(&self->press_block, g_free);
+  if (self->a11y_idle != 0) {
+    g_source_remove(self->a11y_idle);
+    self->a11y_idle = 0;
+  }
+  g_clear_pointer(&self->a11y_signature, g_free);
   if (self->editor != NULL) {
     f_editor_free(self->editor);
     self->editor = NULL;
@@ -1938,6 +1946,141 @@ static void f_canvas_class_init(FCanvasClass *klass) {
   signals[SIGNAL_STATUS] = g_signal_new(
       "status", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
       G_TYPE_NONE, 1, G_TYPE_STRING);
+}
+
+/* --------------------------------------------------- accessibility mirror */
+
+/* GTK4 has no public API for virtual accessible children, so the canvas
+ * exposes one real list item per visible block in an input-transparent
+ * overlay: screen readers get block-level objects instead of a single
+ * drawing area. */
+static char *describe_block(FBlock *block) {
+  switch (block->kind) {
+    case F_BLOCK_TEXT: {
+      char *plain = f_block_plain_text(block);
+      char *text = g_strdup(plain != NULL ? plain : "");
+      g_strdelimit(text, "\n\r\t", ' ');
+      char *result = g_strdup_printf("Texto: %.160s", text);
+      g_free(text);
+      g_free(plain);
+      return result;
+    }
+    case F_BLOCK_TABLE:
+      return g_strdup("Tabla");
+    case F_BLOCK_IMAGE:
+      return g_strdup_printf(
+          "Imagen%s%s", block->content.image.alt != NULL ? ": " : "",
+          block->content.image.alt != NULL ? block->content.image.alt : "");
+    case F_BLOCK_FILE:
+      return g_strdup_printf(
+          "Archivo: %s",
+          block->content.file.name != NULL ? block->content.file.name : "");
+    case F_BLOCK_AUDIO:
+      return g_strdup_printf(
+          "Audio: %s",
+          block->content.audio.title != NULL ? block->content.audio.title : "");
+    case F_BLOCK_VIDEO:
+      return g_strdup_printf(
+          "Vídeo: %s",
+          block->content.video.title != NULL ? block->content.video.title : "");
+    case F_BLOCK_WEB:
+      return g_strdup_printf(
+          "Página web: %s",
+          block->content.web.url != NULL ? block->content.web.url : "");
+    case F_BLOCK_DRAWING:
+      return g_strdup("Dibujo");
+    case F_BLOCK_PLUGIN:
+      return g_strdup_printf(
+          "Plugin: %s",
+          block->content.plugin.plugin != NULL ? block->content.plugin.plugin
+                                               : "");
+    case F_BLOCK_RAW:
+    default:
+      return g_strdup_printf("Bloque %s",
+                             block->type != NULL ? block->type : "?");
+  }
+}
+
+static void a11y_row_activated(GtkListBox *box, GtkListBoxRow *row,
+                               FCanvas *self) {
+  (void)box;
+  const char *id = g_object_get_data(G_OBJECT(row), "block-id");
+  if (id == NULL) {
+    return;
+  }
+  g_hash_table_remove_all(self->selected);
+  g_hash_table_add(self->selected, g_strdup(id));
+  emit_selection(self);
+  FBlock *block = lookup_block(self, id);
+  if (block != NULL && block->kind == F_BLOCK_TEXT) {
+    f_canvas_begin_edit(self, id);
+  }
+  f_canvas_queue_draw(self);
+}
+
+static void a11y_rebuild(FCanvas *self) {
+  if (self->a11y_list == NULL) {
+    return;
+  }
+  ensure_layout(self);
+  char *signature = g_strdup_printf(
+      "%u|%.3f|%.3f|%.3f|%u", self->a11y_serial, self->viewport.scale,
+      self->viewport.offset.x, self->viewport.offset.y,
+      self->layout != NULL ? self->layout->boxes->len : 0);
+  if (g_strcmp0(signature, self->a11y_signature) == 0) {
+    g_free(signature);
+    return;
+  }
+  g_free(self->a11y_signature);
+  self->a11y_signature = signature;
+  GtkWidget *child = gtk_widget_get_first_child(self->a11y_list);
+  while (child != NULL) {
+    GtkWidget *next = gtk_widget_get_next_sibling(child);
+    gtk_list_box_remove(GTK_LIST_BOX(self->a11y_list), child);
+    child = next;
+  }
+  if (self->note == NULL || self->layout == NULL) {
+    return;
+  }
+  FRect visible = f_viewport_visible_world(&self->viewport);
+  guint rows = 0;
+  for (guint i = 0; i < self->layout->boxes->len && rows < 200; i++) {
+    FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
+    if (!f_rect_intersects(box->rect, visible)) {
+      continue;
+    }
+    FBlock *block = lookup_block(self, box->id);
+    if (block == NULL) {
+      continue;
+    }
+    char *description = describe_block(block);
+    GtkWidget *row = gtk_list_box_row_new();
+    g_object_set_data_full(G_OBJECT(row), "block-id", g_strdup(block->id),
+                           g_free);
+    gtk_widget_set_can_target(row, FALSE);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(row),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL, description,
+                                   -1);
+    GtkWidget *label = gtk_label_new(description);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), label);
+    gtk_list_box_append(GTK_LIST_BOX(self->a11y_list), row);
+    g_free(description);
+    rows++;
+  }
+}
+
+static gboolean a11y_idle_cb(gpointer data) {
+  FCanvas *self = data;
+  self->a11y_idle = 0;
+  a11y_rebuild(self);
+  return G_SOURCE_REMOVE;
+}
+
+static void a11y_schedule(FCanvas *self) {
+  if (self->a11y_idle == 0) {
+    self->a11y_idle = g_idle_add(a11y_idle_cb, self);
+  }
 }
 
 static void f_canvas_init(FCanvas *self) {
@@ -1982,6 +2125,16 @@ static void f_canvas_init(FCanvas *self) {
   gtk_widget_set_halign(editor_widget, GTK_ALIGN_START);
   gtk_widget_set_valign(editor_widget, GTK_ALIGN_START);
   gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), editor_widget);
+
+  self->a11y_list = gtk_list_box_new();
+  gtk_widget_set_can_target(self->a11y_list, FALSE);
+  gtk_widget_set_opacity(self->a11y_list, 0.0);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(self->a11y_list),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                 "Bloques de la nota", -1);
+  g_signal_connect(self->a11y_list, "row-activated",
+                   G_CALLBACK(a11y_row_activated), self);
+  gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), self->a11y_list);
 
   GtkGesture *click = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);

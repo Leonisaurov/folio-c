@@ -28,6 +28,11 @@ typedef bool (*FPluginEventAsyncFunc)(gpointer user_data, const char *plugin_id,
                                       const char *block_id,
                                       const char *state_json,
                                       const char *event_json, char **error);
+/* Hit-tests a declarative widget at block-local coordinates; returns an
+ * allocated event JSON when something was hit. */
+typedef char *(*FPluginHitFunc)(gpointer user_data, const char *plugin_id,
+                                const char *block_type, const char *block_id,
+                                const char *state_json, double x, double y);
 
 FCanvas *f_canvas_new(void);
 
@@ -42,6 +47,7 @@ void f_canvas_set_plugin_handlers(FCanvas *canvas, FPluginRenderFunc render,
                                  FPluginEventFunc event, gpointer user_data);
 void f_canvas_set_plugin_event_async(FCanvas *canvas,
                                      FPluginEventAsyncFunc event);
+void f_canvas_set_plugin_hit(FCanvas *canvas, FPluginHitFunc hit);
 /* Applies the result of an async plugin event (state and/or error owned by
  * the caller). */
 void f_canvas_plugin_event_done(FCanvas *canvas, const char *block_id,

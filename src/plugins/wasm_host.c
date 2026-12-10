@@ -245,6 +245,10 @@ bool f_wasm_plugin_load(FLoadedPlugin *plugin) {
 
 void f_wasm_plugin_unload(FLoadedPlugin *plugin) {
   g_clear_pointer(&plugin->wasm_bytes, g_bytes_unref);
+  if (plugin->ui_regions != NULL) {
+    g_hash_table_destroy(plugin->ui_regions);
+    plugin->ui_regions = NULL;
+  }
   plugin->wasm_loaded = false;
 }
 
@@ -292,6 +296,109 @@ static double node_number(json_object *node, const char *field,
     return (double)json_object_get_int64(value);
   }
   return fallback;
+}
+
+/* ------------------------------------------------------- hit regions */
+
+typedef struct {
+  char *id;
+  char *kind; /* "button" | "checkbox" | "slider" */
+  bool disabled;
+  bool checked;
+  double min;
+  double max;
+  double x;
+  double y;
+  double width;
+  double height;
+} FUiRegion;
+
+static void ui_region_free(FUiRegion *region) {
+  g_free(region->id);
+  g_free(region->kind);
+  g_free(region);
+}
+
+/* The node tree is rendered synchronously on the main thread, so the current
+ * region list can travel in a file-static instead of through every helper. */
+static GPtrArray *render_regions;
+
+static void record_region(const char *kind, json_object *node, double x,
+                          double y, double width, double height) {
+  const char *id = node_string(node, "id", "");
+  if (render_regions == NULL || *id == '\0') {
+    return;
+  }
+  FUiRegion *region = g_new0(FUiRegion, 1);
+  region->id = g_strdup(id);
+  region->kind = g_strdup(kind);
+  region->x = x;
+  region->y = y;
+  region->width = width;
+  region->height = height;
+  json_object *disabled = NULL;
+  region->disabled = json_object_object_get_ex(node, "disabled", &disabled) &&
+                     json_object_get_boolean(disabled);
+  json_object *checked = NULL;
+  region->checked = json_object_object_get_ex(node, "checked", &checked) &&
+                    json_object_get_boolean(checked);
+  region->min = node_number(node, "min", 0);
+  region->max = node_number(node, "max", 1);
+  g_ptr_array_add(render_regions, region);
+}
+
+static GHashTable *ensure_regions(FLoadedPlugin *plugin) {
+  if (plugin->ui_regions == NULL) {
+    plugin->ui_regions = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
+  }
+  return plugin->ui_regions;
+}
+
+bool f_wasm_plugin_hit(FLoadedPlugin *plugin, const char *block_id, double x,
+                       double y, char **event_json) {
+  if (plugin->ui_regions == NULL || block_id == NULL) {
+    return false;
+  }
+  GPtrArray *regions = g_hash_table_lookup(plugin->ui_regions, block_id);
+  if (regions == NULL) {
+    return false;
+  }
+  /* Last drawn wins: the renderer walks the tree in order. */
+  for (guint i = regions->len; i > 0; i--) {
+    FUiRegion *region = g_ptr_array_index(regions, i - 1);
+    if (region->disabled || x < region->x || x > region->x + region->width ||
+        y < region->y || y > region->y + region->height) {
+      continue;
+    }
+    json_object *event = json_object_new_object();
+    json_object_object_add(event, "type", json_object_new_string("ui"));
+    json_object_object_add(event, "id", json_object_new_string(region->id));
+    if (strcmp(region->kind, "checkbox") == 0) {
+      json_object *payload = json_object_new_object();
+      json_object_object_add(payload, "checked",
+                             json_object_new_boolean(!region->checked));
+      json_object_object_add(event, "payload", payload);
+    } else if (strcmp(region->kind, "slider") == 0) {
+      double fraction = region->width > 0
+                            ? CLAMP((x - region->x) / region->width, 0, 1)
+                            : 0;
+      json_object *payload = json_object_new_object();
+      json_object_object_add(
+          payload, "value",
+          json_object_new_double(region->min +
+                                 fraction * (region->max - region->min)));
+      json_object_object_add(event, "payload", payload);
+    } else {
+      json_object_object_add(event, "payload", NULL); /* JSON null */
+    }
+    *event_json =
+        g_strdup(json_object_to_json_string_ext(event,
+                                               JSON_C_TO_STRING_PLAIN));
+    json_object_put(event);
+    return true;
+  }
+  return false;
 }
 
 static void render_node(json_object *node, cairo_t *cr, double x, double y,
@@ -464,6 +571,8 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
     cairo_stroke(cr);
     draw_text(cr, text->str, x + 8, y + 18, 13, false, color);
     g_string_free(text, TRUE);
+    record_region(strcmp(type, "checkbox") == 0 ? "checkbox" : "button", node,
+                  x, y, MIN(width, 220), 28);
     *height = 32;
   } else if (strcmp(type, "slider") == 0) {
     double value = node_number(node, "value", 0);
@@ -476,6 +585,7 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
     cairo_set_source_rgb(cr, 0.21, 0.52, 0.89);
     cairo_rectangle(cr, x, y + 10, width * fraction, 6);
     cairo_fill(cr);
+    record_region("slider", node, x, y, width, 28);
     *height = 28;
   } else if (strcmp(type, "progress") == 0) {
     double value = node_number(node, "value", 0);
@@ -540,11 +650,19 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
 bool f_wasm_plugin_render(FLoadedPlugin *plugin, const char *block_id,
                          const char *state_json, cairo_t *cr, FRect rect,
                          char **error) {
-  char *request = g_strdup_printf(
-      "{\"command\":\"render\",\"block_state\":%s,\"payload\":{}}",
-      state_json != NULL && *state_json != '\0' ? state_json : "null");
-  char *response_text = wasm_call(plugin, request, error);
-  g_free(request);
+  json_object *request = json_object_new_object();
+  json_object_object_add(request, "command", json_object_new_string("render"));
+  json_object *state =
+      state_json != NULL && *state_json != '\0'
+          ? json_tokener_parse(state_json)
+          : NULL;
+  json_object_object_add(request, "block_state", state);
+  json_object_object_add(request, "payload", json_object_new_object());
+  char *request_text = g_strdup(
+      json_object_to_json_string_ext(request, JSON_C_TO_STRING_PLAIN));
+  json_object_put(request);
+  char *response_text = wasm_call(plugin, request_text, error);
+  g_free(request_text);
   if (response_text == NULL) {
     return false;
   }
@@ -563,8 +681,19 @@ bool f_wasm_plugin_render(FLoadedPlugin *plugin, const char *block_id,
     cairo_set_source_rgb(cr, 0.99, 0.99, 0.98);
     cairo_rectangle(cr, 0, 0, rect.w, rect.h);
     cairo_fill(cr);
+    GPtrArray *regions =
+        g_ptr_array_new_with_free_func((GDestroyNotify)ui_region_free);
+    GPtrArray *previous = render_regions;
+    render_regions = regions;
     double height = 0;
     render_node(ui, cr, 10, 8, MAX(rect.w - 20, 10), &height);
+    render_regions = previous;
+    if (block_id != NULL) {
+      g_hash_table_replace(ensure_regions(plugin), g_strdup(block_id),
+                           regions);
+    } else {
+      g_ptr_array_unref(regions);
+    }
     cairo_restore(cr);
   }
   if (response != NULL) {
@@ -576,22 +705,44 @@ bool f_wasm_plugin_render(FLoadedPlugin *plugin, const char *block_id,
 char *f_wasm_plugin_event(FLoadedPlugin *plugin, const char *block_id,
                          const char *state_json, const char *event_json,
                          char **error) {
-  char *request = g_strdup_printf(
-      "{\"command\":\"event\",\"block_state\":%s,\"payload\":%s}",
-      state_json != NULL && *state_json != '\0' ? state_json : "null",
-      event_json != NULL && *event_json != '\0' ? event_json : "{}");
-  char *response_text = wasm_call(plugin, request, error);
-  g_free(request);
+  (void)block_id;
+  json_object *event =
+      json_tokener_parse(event_json != NULL && *event_json != '\0' ? event_json
+                                                                   : "{}");
+  const char *command = "event";
+  json_object *payload = event;
+  if (event != NULL && strcmp(node_string(event, "type", ""), "ui") == 0) {
+    command = node_string(event, "id", "event");
+    payload = NULL;
+    json_object_object_get_ex(event, "payload", &payload);
+  }
+  json_object *request = json_object_new_object();
+  json_object_object_add(request, "command", json_object_new_string(command));
+  json_object *block_state =
+      state_json != NULL && *state_json != '\0'
+          ? json_tokener_parse(state_json)
+          : NULL;
+  json_object_object_add(request, "block_state", block_state);
+  json_object_object_add(request, "payload",
+                         payload != NULL ? json_object_get(payload) : NULL);
+  char *request_text = g_strdup(
+      json_object_to_json_string_ext(request, JSON_C_TO_STRING_PLAIN));
+  json_object_put(request);
+  if (event != NULL) {
+    json_object_put(event);
+  }
+  char *response_text = wasm_call(plugin, request_text, error);
+  g_free(request_text);
   if (response_text == NULL) {
     return NULL;
   }
   json_object *response = json_tokener_parse(response_text);
   g_free(response_text);
-  char *state = NULL;
+  char *state_out = NULL;
   json_object *value = NULL;
   if (response != NULL &&
       json_object_object_get_ex(response, "state", &value)) {
-    state = g_strdup(json_object_to_json_string_ext(
+    state_out = g_strdup(json_object_to_json_string_ext(
         value, JSON_C_TO_STRING_PLAIN));
   } else {
     fail(error, "respuesta WASM sin state");
@@ -599,5 +750,5 @@ char *f_wasm_plugin_event(FLoadedPlugin *plugin, const char *block_id,
   if (response != NULL) {
     json_object_put(response);
   }
-  return state;
+  return state_out;
 }

@@ -1107,8 +1107,7 @@ void f_plugins_event_async(FPluginRegistry *registry, const char *plugin_id,
                            const char *block_type, const char *block_id,
                            const char *state_json, const char *event_json,
                            FPluginEventDone done, gpointer data,
-                           char **error) {
-  FLoadedBlock *block = f_plugins_block(registry, plugin_id, block_type);
+                           char **error) {  FLoadedBlock *block = f_plugins_block(registry, plugin_id, block_type);
   if (block == NULL) {
     if (error != NULL) {
       *error = g_strdup("plugin o bloque no disponible");
@@ -1135,4 +1134,19 @@ void f_plugins_event_async(FPluginRegistry *registry, const char *plugin_id,
     g_free(state);
     g_free(event_error);
   }
+}
+
+bool f_plugins_hit(FPluginRegistry *registry, const char *plugin_id,
+                   const char *block_type, const char *block_id,
+                   const char *state_json, double x, double y,
+                   char **event_json) {
+  (void)state_json;
+  FLoadedBlock *block = f_plugins_block(registry, plugin_id, block_type);
+  if (block == NULL || block_id == NULL) {
+    return false;
+  }
+  if (block->plugin->language == F_PLUGIN_LANGUAGE_WASM) {
+    return f_wasm_plugin_hit(block->plugin, block_id, x, y, event_json);
+  }
+  return false;
 }

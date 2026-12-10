@@ -5,7 +5,6 @@
 #include "plugins/plugin.h"
 #include "store/vault.h"
 #include "plugins/wasm_host.h"
-
 static const char *fixture_dir(void) {
   const char *dir = g_getenv("FOLIO_WASM_FIXTURE");
   g_assert_nonnull(dir);
@@ -160,11 +159,54 @@ static void test_wasm_through_registry(void) {
   g_free(dir);
 }
 
+static void test_wasm_widget_hit(void) {
+  FLoadedPlugin *plugin = make_plugin("widgets.wasm", false);
+  g_assert_true(f_wasm_plugin_load(plugin));
+  g_assert_null(plugin->error);
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 160);
+  cairo_t *cr = cairo_create(surface);
+  char *error = NULL;
+  g_assert_true(f_wasm_plugin_render(plugin, "block-w", NULL, cr,
+                                    f_rect(0, 0, 320, 160), &error));
+  g_assert_null(error);
+
+  char *event = NULL;
+  g_assert_true(f_wasm_plugin_hit(plugin, "block-w", 20, 15, &event));
+  g_assert_nonnull(strstr(event, "\"id\":\"increment\""));
+  g_assert_nonnull(strstr(event, "\"payload\":null"));
+  g_clear_pointer(&event, g_free);
+
+  g_assert_true(f_wasm_plugin_hit(plugin, "block-w", 20, 50, &event));
+  g_assert_nonnull(strstr(event, "\"id\":\"toggle\""));
+  g_assert_nonnull(strstr(event, "\"checked\":true"));
+  g_clear_pointer(&event, g_free);
+
+  g_assert_true(f_wasm_plugin_hit(plugin, "block-w", 20, 90, &event));
+  g_assert_nonnull(strstr(event, "\"id\":\"level\""));
+  g_assert_nonnull(strstr(event, "\"value\":"));
+  /* The widget event is routed back through the plugin request. */
+  char *state = f_wasm_plugin_event(plugin, "block-w", "{\"count\":0}", event,
+                                   &error);
+  g_assert_null(error);
+  g_assert_nonnull(state);
+  g_free(state);
+  g_clear_pointer(&event, g_free);
+
+  g_assert_false(f_wasm_plugin_hit(plugin, "block-w", 500, 500, &event));
+  g_assert_null(event);
+
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  free_plugin(plugin);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/wasm/render-event", test_wasm_render_and_event);
   g_test_add_func("/wasm/invalid-module", test_wasm_invalid_module);
   g_test_add_func("/wasm/gas-limit", test_wasm_gas_limit);
   g_test_add_func("/wasm/through-registry", test_wasm_through_registry);
+  g_test_add_func("/wasm/widget-hit", test_wasm_widget_hit);
   return g_test_run();
 }

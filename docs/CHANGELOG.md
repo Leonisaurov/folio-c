@@ -1,5 +1,26 @@
 # Changelog
 
+## WASM interactivo, AT-SPI por bloque y fuzzing formal · 2026-12-10
+
+### Añadido
+- Interacción individual de widgets WASM: botón, checkbox y slider del árbol
+  declarativo reciben el puntero y devuelven el evento al plugin
+  (`{"type":"ui","id":...}`) por el pipeline asíncrono.
+- AT-SPI por bloque: espejo accesible con una fila por bloque visible
+  (etiqueta descriptiva, activación selecciona/edita), transparente a la
+  entrada del ratón.
+- Fuzzing formal: arnés `folio_fuzz` (targets de nota JSON, TOML, Markdown,
+  nombre de archivo y BIP39) con corpus de semillas reales y campañas
+  deterministas; `scripts/fuzz.sh`. 300 000 iteraciones con ASan/UBSan sin
+  fallos.
+
+### Corregido
+- `gtk_accessible_announce` crasheaba sin backend de accesibilidad en el
+  contenedor: se retira; la selección se comunica por señal, estado y las
+  filas accesibles por bloque.
+- El parser TOML podía fijar dos veces el mismo `GError` (destapado por el
+  fuzz).
+
 ## Watcher, conflictos y backups · 2026-12-10
 
 ### Añadido

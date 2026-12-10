@@ -208,7 +208,7 @@ conflicto. Todo lo listado como hecho tiene prueba ejecutada.
 | Firma de plugins | Sí | Hecho | Ed25519; `tests/unit/test_plugin_signature` |
 | Permisos efectivos de plugins | Sí | Hecho | Solo con firma válida; modo estricto opcional |
 | Aislamiento de plugins | WASM sandbox | Hecho | WASM: sin WASI, memoria/gas limitados; nativos C: `folio-plugin-host` con Landlock + seccomp, capacidades vaciadas, supervisión de CPU en vuelo y render asíncrono (D-020, D-021) |
-| Accesibilidad AT-SPI del lienzo | Parcial | Parcial | Nodo accesible con etiqueta, descripción y anuncios de selección; sin árbol por bloque |
+| Accesibilidad AT-SPI del lienzo | Parcial | Hecho | Espejo accesible con una fila por bloque visible (etiqueta por tipo/contenido, activación selecciona y edita); el lienzo conserva etiqueta, descripción y navegación por teclado |
 | Comparación perceptual de capturas | No existía | Hecho | SSIM/PHASH/DSSIM en `tools/visual-review/visual_review.py` |
 | Benchmarks de 100–10 000 elementos | No existía | Hecho | `tests/performance/layout_bench` |
 | Pruebas de larga duración | No existía | Hecho | `tests/longrun/test_soak` (300 ciclos) + soak de WebKit |

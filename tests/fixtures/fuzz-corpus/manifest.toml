@@ -1,0 +1,13 @@
+schema = 1
+id = "org.ejemplo.contador"
+name = "Contador"
+version = "1.0.0"
+api = 1
+entry = "contador.so"
+enabled = true
+description = "Cuenta clics"
+
+[[blocks]]
+id = "contador"
+name = "Contador"
+default_height = 120

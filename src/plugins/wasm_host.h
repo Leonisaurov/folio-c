@@ -19,3 +19,7 @@ bool f_wasm_plugin_render(FLoadedPlugin *plugin, const char *block_id,
 char *f_wasm_plugin_event(FLoadedPlugin *plugin, const char *block_id,
                          const char *state_json, const char *event_json,
                          char **error);
+/* Hit-tests the widgets of the last render of `block_id`; on a hit returns an
+ * allocated event JSON ({"type":"ui","id":...,"payload":...}). */
+bool f_wasm_plugin_hit(FLoadedPlugin *plugin, const char *block_id, double x,
+                       double y, char **event_json);

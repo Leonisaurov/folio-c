@@ -38,13 +38,11 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
   tiempo (D-020, D-021). El `.so` se carga dentro de ese auxiliar: un plugin
   malicioso puede atacar a su propio host, pero no a Folio ni a la bóveda, y
   la firma acredita procedencia, no comportamiento.
-- **Interacción de la UI WASM**: el host dibuja todos los nodos declarativos
-  (columna, fila, etiqueta, encabezado, botón, checkbox, slider, progreso,
-  separador, espaciador, tabla, gráfico y diagrama), pero los eventos solo
-  llegan por activación del bloque; botones/checkbox/slider no son
-  interactivos individualmente.
-- **AT-SPI del lienzo**: es un único nodo accesible (etiqueta, descripción y
-  anuncios de selección). Los bloques no son objetos accesibles individuales.
+- **Interacción de la UI WASM**: el host dibuja todos los nodos declarativos y
+  botón/checkbox/slider son interactivos (evento `ui` con id y payload); el
+  resto de nodos sigue siendo solo visual.
+- **AT-SPI del lienzo**: una fila accesible por bloque visible (hasta 200);
+  los bloques fuera de pantalla no se exponen hasta hacerse visibles.
 - **Normalización BIP39**: se normalizan mayúsculas y todo el espacio en
   blanco Unicode; no se aplica NFKD completo (la lista inglesa es ASCII, así
   que solo afecta a separadores).

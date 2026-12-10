@@ -158,7 +158,53 @@ int main(int argc, char **argv) {
 
   f_note_free(reloaded);
   f_canvas_set_note(canvas, NULL);
-  g_object_unref(canvas);
+
+  /* The per-block accessible mirror is real: a list with one row per visible
+   * block, activatable from assistive technology. */
+  f_canvas_set_note(canvas, note);
+  GtkWidget *window = gtk_window_new();
+  gtk_window_set_default_size(GTK_WINDOW(window), 900, 700);
+  gtk_window_set_child(GTK_WINDOW(window), GTK_WIDGET(canvas));
+  gtk_window_present(GTK_WINDOW(window));
+  GtkWidget *a11y_list = NULL;
+  guint a11y_rows = 0;
+  for (int i = 0; i < 400 && a11y_rows < 3; i++) {
+    g_main_context_iteration(NULL, FALSE);
+    g_usleep(5000);
+    if (a11y_list == NULL) {
+      for (GtkWidget *child = gtk_widget_get_first_child(GTK_WIDGET(canvas));
+           child != NULL; child = gtk_widget_get_next_sibling(child)) {
+        if (!GTK_IS_OVERLAY(child)) {
+          continue;
+        }
+        for (GtkWidget *overlay_child = gtk_widget_get_first_child(child);
+             overlay_child != NULL;
+             overlay_child = gtk_widget_get_next_sibling(overlay_child)) {
+          if (GTK_IS_LIST_BOX(overlay_child)) {
+            a11y_list = overlay_child;
+            break;
+          }
+        }
+      }
+    }
+    if (a11y_list != NULL) {
+      a11y_rows = 0;
+      for (GtkWidget *row = gtk_widget_get_first_child(a11y_list);
+           row != NULL; row = gtk_widget_get_next_sibling(row)) {
+        a11y_rows++;
+      }
+    }
+  }
+  g_assert_nonnull(a11y_list);
+  g_assert_cmpuint(a11y_rows, >=, 3);
+  g_signal_emit_by_name(a11y_list, "row-activated",
+                        gtk_widget_get_first_child(a11y_list));
+  GPtrArray *a11y_selected = f_canvas_selected_ids(canvas);
+  g_assert_cmpuint(a11y_selected->len, ==, 1);
+  g_ptr_array_unref(a11y_selected);
+
+  /* The window owns the canvas: destroying it releases both. */
+  gtk_window_destroy(GTK_WINDOW(window));
   f_note_free(note);
   f_repository_free(repository);
   g_free(text_id);

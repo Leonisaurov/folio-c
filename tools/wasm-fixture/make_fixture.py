@@ -95,6 +95,16 @@ def main():
     loop = b"\x03\x40\x0c\x00\x0b\x41\x00\x0b"
     with open(os.path.join(root, "loop.wasm"), "wb") as file:
         file.write(build(loop, response))
+    # Static widget tree for the hit-testing tests.
+    widgets = (
+        '{"state":{"count":0},"ui":{"type":"column","children":['
+        '{"type":"button","id":"increment","label":"+"},'
+        '{"type":"checkbox","id":"toggle","label":"hecho","checked":false},'
+        '{"type":"slider","id":"level","min":0,"max":10,"value":5}]}}'
+    )
+    handler = b"\x41" + sleb(len(widgets)) + b"\x0b"
+    with open(os.path.join(root, "widgets.wasm"), "wb") as file:
+        file.write(build(handler, widgets))
     print("fixtures written in", os.path.abspath(root))
 
 

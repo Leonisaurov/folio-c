@@ -144,8 +144,10 @@ static char *parse_basic_string(const char *text, GError **error) {
   GString *out = g_string_new(NULL);
   size_t length = strlen(text);
   if (length < 2 || text[0] != '"' || text[length - 1] != '"') {
-    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
-                "cadena TOML mal formada: %s", text);
+    if (error != NULL && *error == NULL) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "cadena TOML mal formada: %s", text);
+    }
     g_string_free(out, TRUE);
     return NULL;
   }

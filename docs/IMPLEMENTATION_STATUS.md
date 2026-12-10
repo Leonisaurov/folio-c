@@ -109,17 +109,13 @@ integración y adversariales) más ASan/UBSan.
 
 - Journal de operaciones multiarchivo y recuperación; cuarentena de archivos
   corruptos.
-- Mapeo completo e interactivo de todos los nodos `UiNode` de WASM (hoy se
-  dibujan; los eventos solo llegan por activación).
-- AT-SPI por bloque del lienzo (hoy es un nodo accesible con anuncios).
 - Paquete de distro (deb/pacman/flatpak); la instalación Meson ya está
   verificada.
-- Fuzz formal con libFuzzer y carreras de concurrencia dirigidas.
+- Auditoría visual integral con Junie y optimización medida en uso real.
 
 ## Siguiente paso
 
-Interacción individual de los widgets WASM (botones, checkbox, slider) sobre
-el pipeline asíncrono de eventos ya existente.
+Paquete de distro reproducible (deb + PKGBUILD) y auditoría visual con Junie.
 
 ## Reanudar
 

@@ -201,5 +201,5 @@ claves (pruebas).
   dentro de ese auxiliar: un plugin malicioso puede atacar a su propio host. La
   firma acredita procedencia, no comportamiento. WASM sigue siendo el backend
   más contenido.
-- El renderizador WASM dibuja los nodos declarativos; la interacción se limita
-  a la activación del bloque.
+- El renderizador WASM dibuja los nodos declarativos; botón, checkbox y slider
+  son interactivos (el clic devuelve `{"type":"ui","id":...}` al plugin).
