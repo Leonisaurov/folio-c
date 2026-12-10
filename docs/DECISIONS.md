@@ -23,6 +23,15 @@ datos porque no hace falta; los datos existentes se abren directamente.
 alineaciones; agrupar requeriría un campo nuevo de esquema y una decisión de
 producto. Consecuencia: documentado como pendiente de decisión.
 
+## D-022 · Grupos persistentes como campo de primer nivel de la nota
+2026-12-10 (fase RC1 final; sustituye a D-003). La decisión de producto se
+tomó: sí hay grupos. Representación: `"groups":[{"id","block_ids"}]` en la
+raíz de la nota, nunca dentro de `placement` (en Rust solo `Free` conserva
+extras; un `group_id` en `flow` podría perderse al reescribir). El Rust
+original conserva el campo vía `Note.extra` (flatten), así que la
+compatibilidad bidireccional no pierde información. La membresía es por id
+de bloque (inmune a `recompose`).
+
 ## D-004 · Plugins: ABI C nativa + Lua en lugar de WASM
 2026-12-08. El original ejecuta componentes WASM (wasmi + WIT). La versión C
 define una ABI C versionada (`include/folio/plugin.h`) y un segundo camino Lua

@@ -6,6 +6,12 @@
 
 struct FEditor {
   GtkWidget *scroll;
+  GtkWidget *container; /* bar + scroll; the widget canvas places */
+  GtkWidget *bar;
+  GtkWidget *toggles[8];
+  GtkWidget *style_drop;
+  bool refreshing_bar;
+  bool focus_check_pending;
   GtkWidget *view;
   GtkTextBuffer *buffer;
   GtkCssProvider *css;
@@ -16,6 +22,19 @@ struct FEditor {
   bool active;
   char *zoom_class;
 };
+
+/* Mark vocabulary shared by tags, the format bar and span collection.
+ * Order is the mask bit order; append-only (signature compatibility). */
+static const char *const EDITOR_MARK_NAMES[] = {
+    "bold",    "italic",       "underline", "strikethrough",
+    "code",    "highlight",    "superscript", "subscript", NULL};
+
+/* Paragraph-style tags the editor can set and read back on collect. "code"
+ * is intentionally absent: the inline "code" mark tag shares the name, so a
+ * code paragraph cannot be told apart from fully inline-coded text. */
+static const char *const EDITOR_STYLE_TAGS[] = {
+    "body", "h1", "h2", "h3", "quote", "code_block", "list_item",
+    "ordered_list_item", "checklist_item", NULL};
 
 static void ensure_tags(FEditor *editor) {
   GtkTextTagTable *table = gtk_text_buffer_get_tag_table(editor->buffer);
@@ -34,6 +53,19 @@ static void ensure_tags(FEditor *editor) {
                              "paragraph-background", "#f0f0f0", NULL);
   gtk_text_buffer_create_tag(editor->buffer, "highlight", "background",
                              "#ffe080", NULL);
+  gtk_text_buffer_create_tag(editor->buffer, "superscript", "rise", 12000,
+                             "scale", 0.7, NULL);
+  gtk_text_buffer_create_tag(editor->buffer, "subscript", "rise", -12000,
+                             "scale", 0.7, NULL);
+  /* Empty tags for style names load_buffer applies by name, so a paragraph
+   * style never warns "unknown tag" even when it adds no typography. */
+  gtk_text_buffer_create_tag(editor->buffer, "body", NULL);
+  gtk_text_buffer_create_tag(editor->buffer, "list_item", "indent", -16,
+                             "left-margin", 32, NULL);
+  gtk_text_buffer_create_tag(editor->buffer, "ordered_list_item", "indent",
+                             -16, "left-margin", 32, NULL);
+  gtk_text_buffer_create_tag(editor->buffer, "checklist_item", "indent", -16,
+                             "left-margin", 32, NULL);
   gtk_text_buffer_create_tag(editor->buffer, "h1", "scale", PANGO_SCALE_XX_LARGE,
                              "weight", PANGO_WEIGHT_BOLD, NULL);
   gtk_text_buffer_create_tag(editor->buffer, "h2", "scale", PANGO_SCALE_X_LARGE,
@@ -183,10 +215,18 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
   if ((state & GDK_CONTROL_MASK) != 0) {
     const char *tag = NULL;
     switch (keyval) {
-      case GDK_KEY_b: tag = "bold"; break;
-      case GDK_KEY_i: tag = "italic"; break;
-      case GDK_KEY_u: tag = "underline"; break;
-      case GDK_KEY_s: tag = "strikethrough"; break;
+      case GDK_KEY_b:
+      case GDK_KEY_B: tag = "bold"; break;
+      case GDK_KEY_i:
+      case GDK_KEY_I: tag = "italic"; break;
+      case GDK_KEY_u:
+      case GDK_KEY_U: tag = "underline"; break;
+      case GDK_KEY_s:
+      case GDK_KEY_S: tag = "strikethrough"; break;
+      case GDK_KEY_e:
+      case GDK_KEY_E: tag = "code"; break;
+      case GDK_KEY_h:
+      case GDK_KEY_H: tag = "highlight"; break;
       default: break;
     }
     if (tag != NULL) {
@@ -208,15 +248,279 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
   return FALSE;
 }
 
-static void on_focus_leave(GtkEventControllerFocus *controller,
-                           gpointer user_data) {
+static gboolean focus_leave_idle(gpointer user_data) {
   FEditor *editor = user_data;
+  editor->focus_check_pending = false;
   if (!editor->active || editor->committing) {
-    return;
+    return G_SOURCE_REMOVE;
+  }
+  /* Ignore focus moving into the style dropdown's popup (or anywhere inside
+   * our own container): that is the format bar being used, not the user
+   * leaving the editor. Deferred to idle so the new focus is settled. */
+  GtkRoot *root = GTK_ROOT(gtk_widget_get_root(editor->view));
+  GtkWidget *focus = root != NULL ? gtk_root_get_focus(root) : NULL;
+  for (GtkWidget *w = focus; w != NULL; w = gtk_widget_get_parent(w)) {
+    if (w == editor->container || w == editor->style_drop) {
+      return G_SOURCE_REMOVE;
+    }
+    if (GTK_IS_POPOVER(w) &&
+        gtk_widget_get_parent(w) == editor->style_drop) {
+      return G_SOURCE_REMOVE;
+    }
   }
   if (editor->done != NULL) {
     editor->done(editor, editor->user_data, true);
   }
+  return G_SOURCE_REMOVE;
+}
+
+static void on_focus_leave(GtkEventControllerFocus *controller,
+                           gpointer user_data) {
+  (void)controller;
+  FEditor *editor = user_data;
+  if (!editor->active || editor->committing || editor->focus_check_pending) {
+    return;
+  }
+  editor->focus_check_pending = true;
+  g_idle_add(focus_leave_idle, editor);
+}
+
+static guint mark_mask_at(GtkTextIter *iter);
+static void refresh_bar(FEditor *editor);
+
+/* ---------------------------------------------------------- format bar */
+
+/* Style tag at an iter (first char of its paragraph), or NULL. */
+static const char *style_tag_at(GtkTextIter *iter) {
+  GtkTextIter line = *iter;
+  gtk_text_iter_set_line_offset(&line, 0);
+  GtkTextIter end = line;
+  if (!gtk_text_iter_ends_line(&end)) {
+    gtk_text_iter_forward_to_line_end(&end);
+  }
+  if (gtk_text_iter_equal(&line, &end)) {
+    return NULL;
+  }
+  GSList *tags = gtk_text_iter_get_tags(&line);
+  const char *found = NULL;
+  for (GSList *item = tags; item != NULL && found == NULL; item = item->next) {
+    char *name = NULL;
+    g_object_get(item->data, "name", &name, NULL);
+    for (guint s = 0; EDITOR_STYLE_TAGS[s] != NULL && found == NULL; s++) {
+      if (name != NULL && strcmp(name, EDITOR_STYLE_TAGS[s]) == 0) {
+        found = EDITOR_STYLE_TAGS[s];
+      }
+    }
+    g_free(name);
+  }
+  g_slist_free(tags);
+  return found;
+}
+
+static int style_drop_index(const char *tag) {
+  /* Dropdown order: Normal, H1, H2, H3, Quote, List, Ordered list. */
+  if (tag == NULL || strcmp(tag, "body") == 0) {
+    return 0;
+  }
+  if (strcmp(tag, "h1") == 0) return 1;
+  if (strcmp(tag, "h2") == 0) return 2;
+  if (strcmp(tag, "h3") == 0) return 3;
+  if (strcmp(tag, "quote") == 0) return 4;
+  if (strcmp(tag, "list_item") == 0 || strcmp(tag, "checklist_item") == 0) {
+    return 5;
+  }
+  if (strcmp(tag, "ordered_list_item") == 0) return 6;
+  return 0;
+}
+
+static const char *style_tag_for_drop(guint index) {
+  static const char *const tags[] = {"body", "h1", "h2", "h3", "quote",
+                                     "list_item", "ordered_list_item"};
+  return index < 7 ? tags[index] : "body";
+}
+
+static void refresh_bar(FEditor *editor) {
+  if (!editor->active || editor->bar == NULL) {
+    return;
+  }
+  GtkTextIter iter;
+  GtkTextIter sel_end;
+  if (gtk_text_buffer_get_selection_bounds(editor->buffer, &iter, &sel_end)) {
+    /* reflect the selection start */
+  } else {
+    gtk_text_buffer_get_iter_at_mark(
+        editor->buffer, &iter, gtk_text_buffer_get_insert(editor->buffer));
+  }
+  guint mask = mark_mask_at(&iter);
+  editor->refreshing_bar = true;
+  for (guint m = 0; EDITOR_MARK_NAMES[m] != NULL; m++) {
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(editor->toggles[m]),
+                                 (mask & (1u << m)) != 0);
+  }
+  guint drop = (guint)style_drop_index(style_tag_at(&iter));
+  gtk_drop_down_set_selected(GTK_DROP_DOWN(editor->style_drop), drop);
+  editor->refreshing_bar = false;
+}
+
+/* Signal handlers must declare every signal argument before user_data. */
+static void on_bar_insert_text(GtkTextBuffer *buffer, GtkTextIter *location,
+                               const char *text, guint inserted_len,
+                               gpointer user_data) {
+  (void)buffer;
+  (void)location;
+  (void)text;
+  (void)inserted_len;
+  refresh_bar(user_data);
+}
+
+static void on_bar_delete_range(GtkTextBuffer *buffer, GtkTextIter *start,
+                                GtkTextIter *end, gpointer user_data) {
+  (void)buffer;
+  (void)start;
+  (void)end;
+  refresh_bar(user_data);
+}
+
+static void on_bar_mark_set(GtkTextBuffer *buffer, GtkTextIter *location,
+                            const char *name, GtkTextMark *mark,
+                            gpointer user_data) {
+  (void)buffer;
+  (void)location;
+  (void)name;
+  (void)mark;
+  refresh_bar(user_data);
+}
+
+static void on_toggle_pressed(GtkGestureClick *gesture, int n_press, double x,
+                              double y, GtkWidget *button) {
+  (void)gesture;
+  (void)x;
+  (void)y;
+  if (n_press != 1) {
+    return;
+  }
+  FEditor *editor = g_object_get_data(G_OBJECT(button), "folio-editor");
+  guint index =
+      (guint)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "folio-mark"));
+  const char *tag = EDITOR_MARK_NAMES[index];
+  if (editor != NULL && tag != NULL) {
+    toggle_mark(editor, tag);
+    refresh_bar(editor);
+  }
+  /* Handled in capture phase (see make_toggle): the button never activates
+   * or grabs focus, so the text selection under the cursor is preserved. */
+  gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+
+static void on_style_changed(GtkDropDown *dropdown, GParamSpec *pspec,
+                             gpointer user_data) {
+  (void)pspec;
+  FEditor *editor = user_data;
+  if (editor->refreshing_bar || !editor->active) {
+    return;
+  }
+  const char *tag =
+      style_tag_for_drop(gtk_drop_down_get_selected(dropdown));
+  GtkTextBuffer *buffer = editor->buffer;
+  GtkTextIter start;
+  GtkTextIter end;
+  if (!gtk_text_buffer_get_selection_bounds(buffer, &start, &end)) {
+    gtk_text_buffer_get_iter_at_mark(buffer, &start,
+                                     gtk_text_buffer_get_insert(buffer));
+    end = start;
+  }
+  gtk_text_iter_set_line_offset(&start, 0);
+  if (!gtk_text_iter_ends_line(&end)) {
+    gtk_text_iter_forward_to_line_end(&end);
+  } else if (!gtk_text_iter_is_end(&end)) {
+    /* selection ending at a line start belongs to the previous line */
+    GtkTextIter probe = end;
+    gtk_text_iter_backward_char(&probe);
+    if (gtk_text_iter_get_char(&probe) != '\n') {
+      gtk_text_iter_forward_to_line_end(&end);
+    }
+  }
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table(buffer);
+  for (guint s = 0; EDITOR_STYLE_TAGS[s] != NULL; s++) {
+    GtkTextTag *t = gtk_text_tag_table_lookup(table, EDITOR_STYLE_TAGS[s]);
+    if (t != NULL) {
+      gtk_text_buffer_remove_tag(buffer, t, &start, &end);
+    }
+  }
+  gtk_text_buffer_apply_tag_by_name(buffer, tag, &start, &end);
+  refresh_bar(editor);
+  gtk_widget_grab_focus(editor->view);
+}
+
+static GtkWidget *make_toggle(FEditor *editor, guint index,
+                               const char *markup, const char *tooltip) {
+  GtkWidget *toggle = gtk_toggle_button_new();
+  gtk_widget_set_can_focus(toggle, FALSE);
+  gtk_widget_set_tooltip_text(toggle, tooltip);
+  GtkWidget *label = gtk_label_new(NULL);
+  gtk_label_set_markup(GTK_LABEL(label), markup);
+  gtk_button_set_child(GTK_BUTTON(toggle), label);
+  g_object_set_data(G_OBJECT(toggle), "folio-mark", GINT_TO_POINTER(index));
+  g_object_set_data(G_OBJECT(toggle), "folio-editor", editor);
+  GtkGesture *gesture = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_PRIMARY);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture),
+                                             GTK_PHASE_CAPTURE);
+  g_signal_connect(gesture, "pressed", G_CALLBACK(on_toggle_pressed), toggle);
+  gtk_widget_add_controller(toggle, GTK_EVENT_CONTROLLER(gesture));
+  editor->toggles[index] = toggle;
+  return toggle;
+}
+
+static GtkWidget *build_format_bar(FEditor *editor) {
+  GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+  gtk_widget_set_margin_start(bar, 4);
+  gtk_widget_set_margin_end(bar, 4);
+  gtk_widget_set_margin_top(bar, 4);
+  gtk_widget_set_margin_bottom(bar, 2);
+  gtk_widget_add_css_class(bar, "toolbar");
+  gtk_widget_add_css_class(bar, "folio-format-bar");
+  /* Opaque themed card: the canvas keeps drawing the block underneath the
+   * editor overlay, so a transparent bar would show its text through. */
+  static GtkCssProvider *bar_provider = NULL;
+  if (bar_provider == NULL) {
+    bar_provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(
+        bar_provider,
+        ".folio-format-bar { background-color: @card_bg_color;"
+        " border-bottom: 1px solid @borders; }"
+        ".folio-format-bar button { padding: 2px 6px; }");
+    gtk_style_context_add_provider_for_display(
+        gdk_display_get_default(), GTK_STYLE_PROVIDER(bar_provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  }
+  static const char *const markups[] = {
+      "<b>B</b>", "<i>I</i>", "<u>U</u>", "<s>S</s>",
+      "&lt;/&gt;", "H", "²", "₂"};
+  static const char *const tips[] = {
+      "Negrita (Ctrl+B)", "Cursiva (Ctrl+I)", "Subrayado (Ctrl+U)",
+      "Tachado (Ctrl+S)", "Código (Ctrl+E)", "Resaltado (Ctrl+H)",
+      "Superíndice", "Subíndice"};
+  for (guint m = 0; EDITOR_MARK_NAMES[m] != NULL; m++) {
+    gtk_box_append(GTK_BOX(bar), make_toggle(editor, m, markups[m], tips[m]));
+  }
+  GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+  gtk_box_append(GTK_BOX(bar), sep);
+  GtkStringList *styles = gtk_string_list_new(NULL);
+  const char *labels[] = {"Normal",       "Título 1", "Título 2", "Título 3",
+                          "Cita",         "Lista",    "Lista numerada"};
+  for (guint i = 0; i < 7; i++) {
+    gtk_string_list_append(styles, labels[i]);
+  }
+  editor->style_drop = gtk_drop_down_new(G_LIST_MODEL(styles), NULL);
+  /* Focusable on purpose: a GtkDropDown with can_focus=false does not open
+   * its popup. Focus returning to the text view is handled in
+   * on_style_changed; the popup itself is guarded in on_focus_leave. */
+  gtk_widget_set_tooltip_text(editor->style_drop, "Estilo de párrafo");
+  g_signal_connect(editor->style_drop, "notify::selected",
+                   G_CALLBACK(on_style_changed), editor);
+  gtk_box_append(GTK_BOX(bar), editor->style_drop);
+  return bar;
 }
 
 FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
@@ -239,6 +543,19 @@ FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(editor->scroll), editor->view);
   gtk_widget_add_css_class(editor->scroll, "view");
   gtk_widget_add_css_class(editor->scroll, "frame");
+  gtk_widget_set_vexpand(editor->scroll, TRUE);
+
+  editor->bar = build_format_bar(editor);
+  editor->container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_append(GTK_BOX(editor->container), editor->bar);
+  gtk_box_append(GTK_BOX(editor->container), editor->scroll);
+
+  g_signal_connect(editor->buffer, "insert-text",
+                   G_CALLBACK(on_bar_insert_text), editor);
+  g_signal_connect(editor->buffer, "delete-range",
+                   G_CALLBACK(on_bar_delete_range), editor);
+  g_signal_connect(editor->buffer, "mark-set", G_CALLBACK(on_bar_mark_set),
+                   editor);
 
   GtkEventController *key = gtk_event_controller_key_new();
   g_signal_connect(key, "key-pressed", G_CALLBACK(on_key_pressed), editor);
@@ -248,12 +565,12 @@ FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
   g_signal_connect(focus, "leave", G_CALLBACK(on_focus_leave), editor);
   gtk_widget_add_controller(editor->view, focus);
 
-  gtk_widget_set_visible(editor->scroll, FALSE);
+  gtk_widget_set_visible(editor->container, FALSE);
   return editor;
 }
 
 GtkWidget *f_editor_widget(FEditor *editor) {
-  return editor->scroll;
+  return editor->container;
 }
 
 void f_editor_begin(FEditor *editor, FBlock *block, double zoom) {
@@ -262,18 +579,19 @@ void f_editor_begin(FEditor *editor, FBlock *block, double zoom) {
   editor->committing = false;
   set_zoom(editor, zoom);
   load_buffer(editor);
-  gtk_widget_set_visible(editor->scroll, TRUE);
+  gtk_widget_set_visible(editor->container, TRUE);
   gtk_widget_grab_focus(editor->view);
   GtkTextIter end;
   gtk_text_buffer_get_end_iter(editor->buffer, &end);
   gtk_text_buffer_place_cursor(editor->buffer, &end);
+  refresh_bar(editor);
 }
 
 void f_editor_cancel(FEditor *editor) {
   editor->committing = true;
   editor->active = false;
   editor->block = NULL;
-  gtk_widget_set_visible(editor->scroll, FALSE);
+  gtk_widget_set_visible(editor->container, FALSE);
   if (editor->done != NULL) {
     editor->done(editor, editor->user_data, false);
   }
@@ -282,9 +600,6 @@ void f_editor_cancel(FEditor *editor) {
 FBlock *f_editor_block(FEditor *editor) {
   return editor->block;
 }
-
-static const char *const EDITOR_MARK_NAMES[] = {
-    "bold", "italic", "underline", "strikethrough", "code", "highlight", NULL};
 
 static guint mark_mask_at(GtkTextIter *iter) {
   GSList *tags = gtk_text_iter_get_tags(iter);
@@ -334,6 +649,13 @@ FTextContent *f_editor_collect(FEditor *editor) {
         g_string_append_c(before, (char)0xFF);
       }
       FParagraph *paragraph = g_ptr_array_index(old->paragraphs, p);
+      /* Style is part of "unchanged": a style-only edit (bar dropdown) must
+       * rebuild, with the same semantics as a mark-only edit. Emitted at the
+       * paragraph start to mirror the buffer-side signature. */
+      g_string_append_c(before, (char)0xFE);
+      g_string_append(before, paragraph->style != NULL ? paragraph->style
+                                                      : "body");
+      g_string_append_c(before, (char)0xFE);
       for (guint s = 0; s < paragraph->spans->len; s++) {
         FSpan *span = g_ptr_array_index(paragraph->spans, s);
         guint mask = 0;
@@ -353,10 +675,34 @@ FTextContent *f_editor_collect(FEditor *editor) {
     }
     GString *after = g_string_new(NULL);
     GtkTextIter iter = start;
+    guint line_index = 0;
+    bool at_line_start = true;
     while (!gtk_text_iter_equal(&iter, &end)) {
+      if (at_line_start) {
+        const char *style = style_tag_at(&iter);
+        if (style == NULL) {
+          FParagraph *previous = line_index < old->paragraphs->len
+                                     ? g_ptr_array_index(old->paragraphs,
+                                                         line_index)
+                                     : NULL;
+          style = previous != NULL ? previous->style : "body";
+          if (style == NULL) {
+            style = "body";
+          }
+        }
+        if (strcmp(style, "code_block") == 0) {
+          style = "code";
+        }
+        g_string_append_c(after, (char)0xFE);
+        g_string_append(after, style);
+        g_string_append_c(after, (char)0xFE);
+        at_line_start = false;
+      }
       guint8 byte = (guint8)mark_mask_at(&iter);
       if (gtk_text_iter_get_char(&iter) == '\n') {
         byte = 0xFF;
+        at_line_start = true;
+        line_index++;
       }
       g_string_append_c(after, (char)byte);
       gtk_text_iter_forward_char(&iter);
@@ -396,6 +742,16 @@ FTextContent *f_editor_collect(FEditor *editor) {
       json_object_put(paragraph->extra);
       paragraph->extra = json_object_get(previous->extra);
     }
+    /* A style tag set from the format bar (or present since load) wins over
+     * the inherited style; "body" is explicit so Normal can undo a heading. */
+    {
+      const char *detected = style_tag_at(&cursor);
+      if (detected != NULL) {
+        g_free(paragraph->style);
+        paragraph->style =
+            g_strdup(strcmp(detected, "code_block") == 0 ? "code" : detected);
+      }
+    }
     GtkTextIter line_end = cursor;
     if (!gtk_text_iter_ends_line(&line_end)) {
       gtk_text_iter_forward_to_line_end(&line_end);
@@ -409,7 +765,7 @@ FTextContent *f_editor_collect(FEditor *editor) {
         gtk_text_iter_forward_char(&run_end);
       }
       char *text = gtk_text_buffer_get_text(editor->buffer, &run, &run_end, FALSE);
-      const char *marks[8];
+      const char *marks[9];
       guint mark_count = 0;
       for (guint m = 0; EDITOR_MARK_NAMES[m] != NULL; m++) {
         if ((mask & (1u << m)) != 0) {
@@ -435,6 +791,7 @@ void f_editor_free(FEditor *editor) {
   if (editor == NULL) {
     return;
   }
+  g_idle_remove_by_data(editor);
   g_free(editor->zoom_class);
   g_free(editor);
 }

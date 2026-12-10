@@ -1,0 +1,166 @@
+LOGS_PROBLEM — Incidente de core dumps que llenan el disco de orion
+====================================================================
+
+PARA EL AGENTE QUE TRABAJE EN ESTE SANDBOX (orion / "Agents" en Altare):
+lee este archivo ANTES de correr tests o de lanzar `folio`.
+Si no seguís las reglas de abajo, el disco se llena en minutos y el
+sandbox se para: ssh empieza a dar "Connection refused" en
+nl-ams01.altare.global:25557 aunque la config SSH esté bien.
+
+Qué es orion: sandbox Arch Linux de Altare (id 63191ae3, nodo nl-ams01),
+4 GB RAM, 125% CPU, disco asignado de 15 GB para TODO el servidor
+(rootfs + lo que el panel guarda fuera del rootfs). No es una "app":
+en la consola aparece en Servers, no en Apps.
+
+------------------------------------------------------------
+1) QUÉ PASÓ (dos veces, misma causa)
+------------------------------------------------------------
+
+Incidente 1 — 2026-12-08 23:20Z a 2026-12-10 05:50Z:
+  68 archivos core.<pid> en la raíz del panel, 11.026.019.920 bytes
+  (10,27 GiB). Proceso: tests de /root/Develop/C/Notas
+  (test_import, test_isolation), señal SIGABRT (6).
+  El sandbox quedó parado. Se borraron los 68 cores desde la máquina
+  local del usuario con `altr files rm Agents` y se arrancó con
+  `altr server start Agents`.
+
+Incidente 2 — 2026-12-10, después de recuperar orion:
+  El usuario había quitado `ulimit -c 0` de ~/.bash_profile porque
+  apagaba los cores que algunas pruebas/depuraciones necesitan.
+  Volvieron los crashes en dos ráfagas:
+    - 19:05:30–19:07:52Z: 12 cores de `folio`, ~700–870 MB cada uno.
+    - 20:58–21:11:42Z: 20 cores más (test_time, tests unitarios y
+      folio); 13 cores de folio en 11 segundos.
+  Total: 32 cores = 17,3 GiB, más que el disco entero asignado (15 GB).
+  El sandbox se paró otra vez. Se borraron los 32 cores y se arrancó
+  de nuevo. Estado a la mañana siguiente de esto: orion funcionando,
+  sin tocar ningún ulimit por decisión del usuario.
+
+------------------------------------------------------------
+2) POR QUÉ SE GENERAN GIGABYTES
+------------------------------------------------------------
+
+Un core NO es un log: al morir el proceso, el kernel vuelca su memoria
+completa en un archivo core.<pid>. Por eso el tamaño ≈ la RAM usada
+por el proceso en ese momento:
+
+  - Tests unitarios chicos (test_time, test_import): 0,6–28 MB.
+  - `folio` (app GTK): ~700–880 MB por instancia, aunque el vault
+    artifacts/visual/audit-vault pese solo 396K: lo que se vuelca es
+    el proceso con sus librerías, no el vault.
+
+La cuenta del incidente 2: ~12 × 0,75 GB + ~13 × 0,8 GB + tests
+sueltos ≈ 17,3 GiB. Cada crash CREA un archivo nuevo y nada los borra:
+se acumulan hasta superar la cuota y Altare para el sandbox.
+
+Ojo con dónde quedan: los core.<pid> aparecen en la RAÍZ DEL PANEL
+(junto a las carpetas .sandbox/ y rootfs/), fuera del rootfs.
+Desde adentro del sandbox NO se ven con `ls ~` ni se pueden borrar:
+solo se ven/borran desde la máquina local del usuario con la CLI
+de Altare (`altr files ls Agents`, `altr files rm Agents core.<pid>`)
+o desde el file manager de la consola. Si adentro no ves cores pero
+algo falla, igual pueden estar llenando el disco desde el panel.
+
+------------------------------------------------------------
+3) POR QUÉ MUEREN LOS PROCESOS
+------------------------------------------------------------
+
+a) test_time (probado en el core): aserción de GLib
+     g_date_new_dmy: assertion 'g_date_valid_dmy (day, m, y)' failed
+   El test llama a la API de fechas con fechas inválidas a propósito
+   ("2026-02-31" esperando NULL), pero un binario compilado antes del
+   arreglo llegaba a g_date_new_dmy sin validar. En el código actual
+   (/root/Develop/C/Notas/src/core/time.c) el único g_date_new_dmy
+   (línea 122) está protegido por f_time_is_iso_date (línea 115),
+   editado el 2026-12-10 21:05Z, DESPUÉS del core de las 21:04Z.
+   => Antes de re-correr la suite: RECOMPILAR. No ejecutes binarios
+      viejos de build/ a sabiendas de que abortan.
+
+b) folio (probado: proceso y señal): cada core de folio es de
+   `folio --vault artifacts/visual/audit-vault` muriendo en ráfagas
+   (spawns repetidos del harness de auditoría visual), señal
+   SIGTRAP (fatal de GLib/harness). El mensaje exacto del assert NO
+   se pudo extraer de las strings del core chico. El entorno del
+   proceso traía DISPLAY=:83, así que no asumir "falta display".
+   => Para diagnosticarlo: correr UNA sola instancia capturando
+      stderr/exit code, o bajo gdb. NUNCA en loop de spawns.
+
+c) El patrón común: bucle editar → compilar → correr suite → crash →
+   repetir (timestamps de src/ y tests/ entre 19:05 y 21:11Z lo
+   confirman). Cada vuelta dejaba un core nuevo.
+
+------------------------------------------------------------
+4) POR QUÉ EL `ulimit -c 0` ANTERIOR NO PROTEGÍA
+------------------------------------------------------------
+
+Se había puesto `ulimit -c 0` en ~/.config/fish/config.fish (sigue
+ahí) y en ~/.bash_profile (el usuario lo quitó el 2026-12-10).
+Pero los comandos de un agente corren en bash NO interactivo
+(vía opencode serve / ocvm), que no lee ni fish ni bash_profile:
+hereda el límite del proceso que lanzó al servidor. Resultado:
+cores igual, aunque el fish interactivo tenga límite 0.
+
+------------------------------------------------------------
+5) REGLAS OBLIGATORIAS PARA NO REPETIRLO
+------------------------------------------------------------
+
+1. Antes de correr CUALQUIER cosa que pueda crashear (meson test,
+   binarios de tests/*, `folio`, benchmarks), poné un techo de core
+   EN EL MISMO comando y verificalo:
+       ulimit -c 4096        # 4096 KB = 4 MB (unidades en KB)
+       ulimit -c             # debe decir 4096
+   Con 4 MB el core se sigue generando (sirve para depurar y para
+   tests que esperan que exista) pero truncado: 32 crashes ≈ 128 MB
+   máximo, no 17 GB. Si no necesitás el core: `ulimit -c 0`.
+   Ejemplo:  bash -c 'ulimit -c 4096; cd ~/Develop/C/Notas && meson test -C build'
+   En fish interactivo el límite ya viene de config.fish, pero el
+   comando explícito manda: no confíes en el entorno heredado.
+
+2. Un crash = parar. No reintentar en loop ni relanzar el binario
+   que aborta decenas de veces: capturá UNA corrida (stdout/stderr,
+   exit code, señal), diagnosticá, corregí, recompilá, y recién ahí
+   probá de nuevo, una sola vez.
+
+3. Si necesitás un core para depurar: corre un solo caso con el
+   techo puesto, copiá ESE core a un lugar con nombre claro
+   (p. ej. ~/core-debug/test_time-2026-12-10.core) y borra el resto.
+   Nunca dejes cores sueltos en el cwd: el cwd de estas sesiones es
+   la raíz del panel y ahí no los podés ni ver desde adentro.
+
+4. Antes de una suite larga, chequeá el espacio que ya ocupan los
+   cores del panel. Desde adentro ves el rootfs; lo del panel lo
+   chequea el usuario en su máquina:
+       altr files ls Agents --json        # (en la máquina local)
+   y si hay core.<pid> viejos se borran con:
+       altr files rm Agents core.<pid> ...
+
+5. Recompilá después de tocar src/core/time.c u otra fuente que
+   cambie el comportamiento de crash ANTES de correr los tests.
+   Un binario viejo que aborta repetido es exactamente el incidente.
+
+6. Si el sandbox deja de responder (ssh: Connection refused) y la
+   config no cambió: probablemente está parado por disco lleno.
+   No recrear servidores a ciegas: el pool del equipo ya está
+   reservado por este sandbox (4 GB RAM, 125% CPU, 15 GB disco)
+   aunque esté parado, y "Save as image" tiene tope de 5 GB.
+   La recuperación es: borrar cores vía `altr files rm` (panel),
+   `altr server start Agents`, verificar con `ssh orion`.
+
+------------------------------------------------------------
+6) ESTADO AL ESCRIBIR ESTO (2026-12-10, noche UTC)
+------------------------------------------------------------
+
+- 32 cores del incidente 2 borrados (17,3 GiB), raíz del panel limpia.
+- Agents arrancado y verificado: ssh OK, fish 4.9.3, prompt (orion),
+  TERM=xterm-kitty funciona.
+- opencode: el modo `serve --service` se bloquea en el registro del
+  tunnel tras el reinicio (proceso vivo, socket sin aceptar,
+  `opencode service status` = stopped en sesiones nuevas). Por eso
+  `ocvm orion` en la máquina local usa `opencode serve` plano en el
+  puerto fijo 127.0.0.1:49374 (contraseña en /root/oc-plain.log).
+  No "arreglar" ocvm volviendo a --service sin probar antes que el
+  registro acepta conexiones en una sesión SSH nueva.
+- ulimit: característica dejada como la dejó el usuario (fish
+  interactivo con -c 0, bash_profile sin límite). La protección
+  real tiene que venir del comando (regla 1), no del profile.
+

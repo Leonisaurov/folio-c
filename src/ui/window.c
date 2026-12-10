@@ -529,11 +529,18 @@ static void flush_save(FWindow *self) {
          row != NULL; row = gtk_widget_get_next_sibling(row)) {
       const char *note_id = g_object_get_data(G_OBJECT(row), "note-id");
       if (note_id != NULL && strcmp(note_id, self->note_id) == 0) {
-        GtkWidget *box = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row));
-        GtkWidget *title = gtk_widget_get_first_child(box);
-        char *display = f_note_display_title(self->note);
-        gtk_label_set_text(GTK_LABEL(title), display);
-        g_free(display);
+        GtkWidget *title = g_object_get_data(G_OBJECT(row), "title-label");
+        if (title != NULL && GTK_IS_LABEL(title)) {
+          char *display = f_note_display_title(self->note);
+          bool active = gtk_widget_has_css_class(row, "folio-active");
+          char *marked =
+              active ? g_strdup_printf("●  %s", display) : g_strdup(display);
+          gtk_label_set_text(GTK_LABEL(title), marked);
+          g_free(marked);
+          g_object_set_data_full(G_OBJECT(row), "title-text",
+                                 g_strdup(display), g_free);
+          g_free(display);
+        }
         break;
       }
     }
