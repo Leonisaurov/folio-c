@@ -6,21 +6,25 @@ pkgdesc="Folio — notas libres sobre un lienzo para Linux X11 (C nativo, GTK4)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/leonisauro/folio-c"
 license=('GPL-3.0-or-later')
-depends=('gtk4' 'libadwaita' 'webkit2gtk-6.0' 'json-c' 'sqlite' 'libsodium' 'libargon2' 'cairo' 'pango')
+depends=('gtk4' 'libadwaita' 'webkitgtk-6.0' 'json-c' 'sqlite' 'libsodium' 'argon2' 'cairo' 'pango')
 makedepends=('meson' 'ninja' 'gcc')
 source=()
 sha256sums=()
 
+# Local-source PKGBUILD: run makepkg from packaging/arch/ inside a checkout
+# of the repository (no network source). $startdir is packaging/arch.
 build() {
+  cd "$startdir/../.." || exit 1
   meson setup build --prefix=/usr --buildtype=release
   ninja -C build
 }
 
 package() {
+  cd "$startdir/../.." || exit 1
   DESTDIR="$pkgdir" meson install -C build
-  install -Dm644 ../assets/io.github.leonisauro.FolioC.desktop \
+  install -Dm644 assets/io.github.leonisauro.FolioC.desktop \
     "$pkgdir/usr/share/applications/io.github.leonisauro.FolioC.desktop"
-  install -Dm644 ../assets/io.github.leonisauro.FolioC.svg \
+  install -Dm644 assets/io.github.leonisauro.FolioC.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.leonisauro.FolioC.svg"
-  install -Dm644 ../docs/folio.1 "$pkgdir/usr/share/man/man1/folio.1"
+  install -Dm644 docs/folio.1 "$pkgdir/usr/share/man/man1/folio.1"
 }
