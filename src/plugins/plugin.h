@@ -43,6 +43,8 @@ struct FLoadedPlugin {
   bool isolated;  /* native C plugin running in folio-plugin-host */
   int host_fd;    /* socket to the isolated worker (-1 when none) */
   int host_pid;
+  guint host_requests; /* completed requests on the current worker */
+  gpointer async_state; /* non-blocking render state (isolate.c) */
   bool perm_network;
   bool perm_read_notes;
   bool perm_storage;
@@ -65,6 +67,16 @@ bool f_plugins_render(FPluginRegistry *registry, const char *plugin_id,
                       const char *block_type, const char *block_id,
                       const char *state_json, cairo_t *cr, FRect rect,
                       char **error);
+
+/* Non-blocking render for the UI. Returns true when the block was painted;
+ * false with *error untouched means "still loading" (a repaint is requested
+ * through the changed callback when it is ready). */
+bool f_plugins_render_async(FPluginRegistry *registry, const char *plugin_id,
+                            const char *block_type, const char *block_id,
+                            const char *state_json, cairo_t *cr, FRect rect,
+                            char **error);
+void f_plugins_set_changed_callback(FPluginRegistry *registry, GFunc callback,
+                                    gpointer data);
 
 /* Returns an allocated JSON state string or NULL. */
 char *f_plugins_event(FPluginRegistry *registry, const char *plugin_id,

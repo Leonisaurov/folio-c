@@ -1,14 +1,39 @@
 /* Adversarial native plugin used by the isolation tests. Its state selects
  * the behavior: normal, hang, crash, alloc, probe.<path>. */
 
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "folio/plugin.h"
+
+static void burn_ms(int milliseconds) {
+  struct timespec start;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &start);
+  volatile unsigned long counter = 0;
+  for (;;) {
+    for (int i = 0; i < 100000; i++) {
+      counter += (unsigned long)i;
+    }
+    struct timespec now;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
+    long elapsed = (now.tv_sec - start.tv_sec) * 1000L +
+                   (now.tv_nsec - start.tv_nsec) / 1000000L;
+    if (elapsed >= milliseconds) {
+      (void)counter;
+      return;
+    }
+  }
+}
 
 static bool render(const FolioPluginBlock *block, cairo_t *cr, double width,
                    double height, char **error) {
@@ -33,6 +58,81 @@ static bool render(const FolioPluginBlock *block, cairo_t *cr, double width,
       }
       memset(block_bytes, 0xA5, 1u << 20);
     }
+  }
+  if (strstr(state, "burn5") != NULL) {
+    burn_ms(5000);
+  }
+  if (strstr(state, "fork-burn") != NULL) {
+    pid_t child = fork();
+    if (child == 0) {
+      burn_ms(60000);
+      _exit(0);
+    }
+    if (child < 0) {
+      *error = folio_plugin_error("fork DENEGADO");
+      return false;
+    }
+    waitpid(child, NULL, 0);
+  }
+  if (strstr(state, "probe-udp") != NULL) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    *error = folio_plugin_error(fd < 0 ? "udp DENEGADO" : "udp PERMITIDO");
+    if (fd >= 0) {
+      close(fd);
+    }
+    return false;
+  }
+  if (strstr(state, "probe-unix") != NULL) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    *error = folio_plugin_error(fd < 0 ? "unix DENEGADO" : "unix PERMITIDO");
+    if (fd >= 0) {
+      close(fd);
+    }
+    return false;
+  }
+  if (strstr(state, "probe-signal") != NULL) {
+    int rc = kill(getppid(), SIGUSR1);
+    int saved = errno;
+    *error = folio_plugin_error(rc != 0 && (saved == EPERM || saved == EACCES)
+                                    ? "señal DENEGADA"
+                                    : "señal PERMITIDA");
+    return false;
+  }
+  if (strstr(state, "probe-exec") != NULL) {
+    execl("/bin/sh", "sh", "-c", "exit 0", (char *)NULL);
+    *error = folio_plugin_error(errno == EPERM ? "exec DENEGADO"
+                                               : "exec PERMITIDO");
+    return false;
+  }
+  if (strstr(state, "probe-x11") != NULL) {
+    DIR *display_dir = opendir("/tmp/.X11-unix");
+    const char *display = getenv("DISPLAY");
+    *error = folio_plugin_error(
+        display_dir == NULL && display == NULL ? "x11 DENEGADO" : "x11 ACCESIBLE");
+    if (display_dir != NULL) {
+      closedir(display_dir);
+    }
+    return false;
+  }
+  if (strstr(state, "probe-fds") != NULL) {
+    int inherited = 0;
+    for (int fd = 4; fd < 64; fd++) {
+      if (fcntl(fd, F_GETFD) >= 0) {
+        inherited++;
+      }
+    }
+    *error = folio_plugin_error(inherited == 0 ? "fds DENEGADOS"
+                                               : "fds HEREDADOS");
+    return false;
+  }
+  if (strstr(state, "probe-proc") != NULL) {
+    FILE *status = fopen("/proc/self/status", "r");
+    *error = folio_plugin_error(status == NULL ? "proc DENEGADO"
+                                               : "proc ACCESIBLE");
+    if (status != NULL) {
+      fclose(status);
+    }
+    return false;
   }
   if (strstr(state, "probe-file") != NULL) {
     const char *path = strstr(state, "\"path\":\"");

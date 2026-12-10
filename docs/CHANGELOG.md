@@ -1,5 +1,37 @@
 # Changelog
 
+## Aislamiento de plugins · 2026-12-10
+
+### Añadido
+- seccomp en `folio-plugin-host`: deniega señales a otros procesos, `ptrace`,
+  `process_vm_*`, `pidfd_*`, `io_uring`, montajes, `execve`, `setsid`/`setpgid`
+  y `socket()` sin permiso de red (cierra UDP y sockets Unix que Landlock no
+  cubre).
+- Vaciamiento de capacidades y bounding set en el auxiliar aunque corra como
+  UID 0; señales, máscaras, `umask` y volcado depurable reseteados.
+- Supervisión de CPU en vuelo: muestreo cada 100 ms del árbol de procesos,
+  presupuestos por tipo (interactivo, inicialización, largo) y muerte del grupo
+  de procesos; se conserva el deadline de pared para procesos bloqueados.
+- Render asíncrono de plugins aislados en la UI (bucle principal, sin hilos):
+  estado de carga, caché de píxeles acotada y repintado al llegar.
+- Caché de fuentes del sistema accesible bajo Landlock: la primera pintura con
+  texto baja de ~5 s a ~0,3 s (medido).
+- Pruebas adversariales de IPC con un host falso: cabeceras truncadas,
+  longitudes imposibles, JSON inválido, dimensiones negativas o desbordadas,
+  blob que no cuadra, cierre a mitad de respuesta, error declarado y silencio.
+- Pruebas del sandbox para UDP, sockets Unix, señales, `exec`, X11, `/proc` y
+  descriptores heredados; y de CPU finita, de descendientes y de cancelación
+  del render asíncrono.
+
+### Corregido
+- El padre podía morir con SIGPIPE al escribir a un worker muerto; ahora usa
+  `MSG_NOSIGNAL` y trata el cierre como error.
+- Lecturas bloqueantes tras `poll` (una respuesta parcial podía colgar la app
+  indefinidamente): la E/S del padre es no bloqueante con deadline.
+- `folio-plugin-host` leía un `json_object` ya liberado para decidir el warm-up
+  de fuentes.
+- Dimensiones de imagen sin cota superior antes de multiplicar.
+
 ## Fase II (continuación) · 2026-12-09
 
 ### Añadido

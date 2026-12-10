@@ -30,6 +30,8 @@ struct FPluginRegistry {
   GPtrArray *plugins;      /* FLoadedPlugin* */
   GHashTable *by_id;       /* id -> FLoadedPlugin* (borrowed) */
   GHashTable *block_index; /* "id:type" -> FLoadedBlock* (borrowed) */
+  GFunc changed;           /* UI repaint hook for async plugin renders */
+  gpointer changed_data;
 };
 
 /* ------------------------------------------------------------ lifecycle */
@@ -969,6 +971,46 @@ FLoadedBlock *f_plugins_block(FPluginRegistry *registry, const char *plugin_id,
   FLoadedBlock *block = g_hash_table_lookup(registry->block_index, key);
   g_free(key);
   return block;
+}
+
+static void registry_ready(gpointer data, gpointer user_data) {
+  (void)user_data;
+  FPluginRegistry *registry = data;
+  if (registry->changed != NULL) {
+    registry->changed(registry->changed_data, NULL);
+  }
+}
+
+void f_plugins_set_changed_callback(FPluginRegistry *registry, GFunc callback,
+                                    gpointer data) {
+  if (registry == NULL) {
+    return;
+  }
+  registry->changed = callback;
+  registry->changed_data = data;
+}
+
+/* UI path: isolated native plugins render without blocking the GTK loop.
+ * Every other plugin backend keeps the synchronous call (bounded by its own
+ * instruction or gas limits). */
+bool f_plugins_render_async(FPluginRegistry *registry, const char *plugin_id,
+                            const char *block_type, const char *block_id,
+                            const char *state_json, cairo_t *cr, FRect rect,
+                            char **error) {
+  FLoadedBlock *block = f_plugins_block(registry, plugin_id, block_type);
+  if (block == NULL) {
+    if (error != NULL) {
+      *error = g_strdup("plugin o bloque no disponible");
+    }
+    return false;
+  }
+  if (block->plugin->isolated) {
+    f_isolated_set_ready_callback(block->plugin, registry_ready, registry);
+    return f_isolated_render_async(block->plugin, block_type, block_id,
+                                  state_json, cr, rect, error);
+  }
+  return f_plugins_render(registry, plugin_id, block_type, block_id,
+                          state_json, cr, rect, error);
 }
 
 bool f_plugins_render(FPluginRegistry *registry, const char *plugin_id,

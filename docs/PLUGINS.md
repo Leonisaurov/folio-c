@@ -124,6 +124,38 @@ Cada llamada usa un runtime nuevo con 64 MB de memoria y 20 M de gas como
 máximo. La respuesta `{"state":..., "ui":...}` se dibuja con el renderizador
 declarativo del host.
 
+## Aislamiento de plugins nativos
+
+Cada plugin nativo C se ejecuta en `folio-plugin-host`, un proceso auxiliar
+propio (socketpair con tramas JSON + blob binario). El auxiliar aplica, en este
+orden:
+
+- Cierre de descriptores heredados, `chdir("/")`, señales y máscaras
+  restablecidas, `umask 0077`, `PR_SET_DUMPABLE 0` y `PR_SET_PDEATHSIG`.
+- Límites: AS 256 MB, NOFILE 32, NPROC 16, FSIZE 8 MB, CORE 0 y un backstop de
+  CPU de 1 h (el presupuesto real se vigila por petición).
+- Entorno limpio y Landlock: lectura/ejecución de librerías y del directorio del
+  plugin, lectura de `/etc/fonts`, caché de fuentes del sistema y del usuario;
+  escritura denegada; TCP denegado salvo permiso `network`.
+- Capacidades vaciadas (aunque el proceso corra como UID 0) y bounding set
+  reducido cuando el entorno lo permite.
+- seccomp: deniega `ptrace`, `process_vm_*`, `pidfd_*`, `io_uring`, montajes,
+  `execve`, `kill`/`tkill`/`tgkill`, `setsid`/`setpgid`, `keyctl`, `bpf`… y
+  `socket()` completo cuando no hay permiso de red (Landlock solo cubre TCP;
+  esto cierra UDP y sockets Unix). `clone` sigue permitido, limitado por NPROC.
+
+El padre vigila cada petición: presupuesto de CPU por tipo (2 s interactivo,
+10 s inicialización, 60 s para operaciones largas con
+`FOLIO_PLUGIN_LONG_OP=1`) muestreado cada 100 ms sobre el árbol de procesos y
+deadline de pared (15 s; 120 s para operaciones largas). Si se excede, se mata
+el grupo de procesos entero aunque la petición siga en curso; si el plugin está
+bloqueado sin consumir CPU, lo corta el deadline.
+
+En la interfaz el render de plugins aislados es asíncrono: el lienzo dibuja un
+estado de carga y se repinta cuando llega el resultado (caché de píxeles
+acotada por plugin), así que escribir, desplazarse o cambiar de nota nunca
+espera al plugin.
+
 ## Firma y permisos
 
 ```toml
@@ -164,10 +196,10 @@ claves (pruebas).
 
 ## Limitaciones actuales
 
-- Los plugins nativos C comparten el proceso (D-006): la firma y el modo
-  estricto limitan quién los instala, pero no los aíslan. WASM es la vía
-  aislada.
+- Los plugins nativos C corren aislados en `folio-plugin-host` (Landlock,
+  seccomp, capacidades vaciadas, límites y supervisión), pero el `.so` se carga
+  dentro de ese auxiliar: un plugin malicioso puede atacar a su propio host. La
+  firma acredita procedencia, no comportamiento. WASM sigue siendo el backend
+  más contenido.
 - El renderizador WASM dibuja los nodos declarativos; la interacción se limita
   a la activación del bloque.
-- La purga de la papelera y los límites de WASM están probados; el aislamiento
-  con seccomp de plugins nativos no está implementado.

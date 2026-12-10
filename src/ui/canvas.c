@@ -597,7 +597,8 @@ static void draw_plugin_block(FCanvas *self, cairo_t *cr, FBlock *block,
         block->content.plugin.block, block->id, state, cr,
         f_rect_inset(rect, 3), &error);
     if (!ok) {
-      draw_pango(self, cr, error != NULL ? error : "El plugin se detuvo",
+      draw_pango(self, cr,
+                 error != NULL ? error : "Cargando plugin…",
                  rect.x + 10, rect.y + 10, rect.w - 20, 12,
                  PANGO_WEIGHT_NORMAL, self->theme.text_secondary, true);
     }

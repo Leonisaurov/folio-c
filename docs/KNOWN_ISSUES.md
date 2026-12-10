@@ -10,21 +10,11 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
 
 ## Medias
 
-- **Frase de recuperación pendiente.** Las bóvedas cifradas se abren con
-  contraseña, pero aún no se genera/acepta la frase BIP39 de 24 palabras.
+> La sección «Fase II» del final sustituye las entradas que ya se resolvieron.
+
 - **Plugins WASM del original no se ejecutan.** Se sustituyen por ABI C y Lua
   (D-004). Un bloque `plugin` de un plugin WASM muestra el aviso de plugin no
   disponible.
-- **Plugins C de confianza.** Un `.so` defectuoso puede tumbar la app (D-006);
-  los Lua están limitados y contenidos.
-- **Firma y permisos de plugins no aplicados.** El manifiesto los declara,
-  pero el host no verifica firmas ni aplica la lista de permisos.
-- **Sin reproducción de audio/vídeo.** Se muestran y se abren externamente.
-- **Editor de tablas ausente.** Las tablas se dibujan pero no se editan en el lienzo.
-- **Pegar imágenes desde el portapapeles no implementado.** Importar desde
-  archivo y arrastrar y soltar sí funcionan.
-- **Reordenar/mover notas desde la UI pendiente.** El repositorio ya lo soporta.
-- **Papelera visible/restauración pendiente.** Borrar mueve a `.folio/trash`.
 
 ## Bajas
 
@@ -43,11 +33,11 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
 
 ## Fase II (2026-12-09)
 
-- **Aislamiento de plugins nativos C**: comparten el proceso y tienen toda la
-  autoridad del proceso (D-006). Mitigación actual: firma Ed25519, permisos
-  solo con firma válida y `FOLIO_REQUIRE_SIGNED_PLUGINS`. Los plugins WASM sí
-  están limitados (sin WASI, 64 MB, 20 M de gas, imports de permisos). El
-  aislamiento por proceso de los nativos no está implementado.
+- **Aislamiento de plugins nativos C**: corren en `folio-plugin-host` con
+  Landlock, seccomp, capacidades vaciadas, límites y supervisión de CPU y
+  tiempo (D-020, D-021). El `.so` se carga dentro de ese auxiliar: un plugin
+  malicioso puede atacar a su propio host, pero no a Folio ni a la bóveda, y
+  la firma acredita procedencia, no comportamiento.
 - **Interacción de la UI WASM**: el host dibuja todos los nodos declarativos
   (columna, fila, etiqueta, encabezado, botón, checkbox, slider, progreso,
   separador, espaciador, tabla, gráfico y diagrama), pero los eventos solo

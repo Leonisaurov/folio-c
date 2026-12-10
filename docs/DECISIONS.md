@@ -148,3 +148,19 @@ Landlock (ACL de sistema de archivos y TCP). El plugin no recibe X11, la
 bóveda ni las notas; el padre compone los píxeles y media los eventos.
 Consecuencia: un plugin que cuelga, falla o agota memoria no afecta a Folio.
 La firma sigue siendo procedencia, no garantía de comportamiento.
+
+## D-021 · Supervisión de CPU en vuelo, seccomp y render asíncrono
+2026-12-10. El presupuesto de CPU se comprobaba solo cuando llegaba la
+respuesta, así que un plugin podía monopolizar la interfaz hasta el timeout. El
+padre ahora muestrea cada 100 ms el árbol de procesos (no solo el auxiliar),
+mata el grupo entero al exceder su presupuesto y conserva un deadline de pared
+para procesos bloqueados; hay presupuestos por tipo (2 s interactivo, 10 s
+inicialización, 60 s para operaciones largas justificadas con
+`FOLIO_PLUGIN_LONG_OP=1`). El auxiliar añade seccomp sobre Landlock, vacía
+capacidades y restringe señales, sockets, `exec` y sesiones. En la UI el render
+de plugins aislados es asíncrono por el bucle principal (sin hilos): se dibuja
+un estado de carga, el fd se drena en un `GSource` y una caché acotada de
+píxeles se repinta al llegar. Motivo: un plugin que cuelga, consume CPU o falla
+no puede congelar Folio. Consecuencia: la primera pintura ya no bloquea y, al
+permitir la caché de fuentes del sistema bajo Landlock, la inicialización de
+texto bajó de ~5 s a ~0,3 s medidos.

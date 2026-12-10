@@ -25,9 +25,11 @@ isolate_plugin = shared_module('isolate-plugin',
 isolation_test = executable('test_isolation', 'test_isolation.c',
   dependencies: [folio_core_dep, glib_dep],
 )
+fake_host = executable('fake-plugin-host', '../fixtures/fake-plugin-host.c')
 test('isolation', isolation_test, timeout: 180,
   env: [
     'FOLIO_PLUGIN_HOST=' + meson.project_build_root() / 'src' / 'folio-plugin-host',
     'FOLIO_ISOLATE_PLUGIN=' + isolate_plugin.full_path(),
+    'FOLIO_FAKE_HOST=' + fake_host.full_path(),
   ],
 )

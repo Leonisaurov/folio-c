@@ -127,13 +127,161 @@ static void test_isolated_plugin(void) {
   g_assert_nonnull(strstr(error, "DENEGADA"));
   g_clear_pointer(&error, g_free);
 
+  /* UDP and Unix sockets are denied too when the manifest grants no network:
+   * Landlock only covers TCP, so seccomp must close the rest. */
+  g_assert_false(render_state(registry, "{\"mode\":\"probe-udp\"}", &error));
+  g_assert_nonnull(error);
+  g_assert_nonnull(strstr(error, "DENEGADO"));
+  g_clear_pointer(&error, g_free);
+  g_assert_false(render_state(registry, "{\"mode\":\"probe-unix\"}", &error));
+  g_assert_nonnull(error);
+  g_assert_nonnull(strstr(error, "DENEGADO"));
+  g_clear_pointer(&error, g_free);
+
+  /* The plugin cannot signal its parent, execute a shell, reach X11 or inspect
+   * /proc, and it inherits no descriptors beyond the protocol socket. */
+  const char *probes[] = {"probe-signal", "probe-exec", "probe-x11",
+                          "probe-proc", "probe-fds"};
+  for (size_t i = 0; i < G_N_ELEMENTS(probes); i++) {
+    char *probe_state = g_strdup_printf("{\"mode\":\"%s\"}", probes[i]);
+    g_assert_false(render_state(registry, probe_state, &error));
+    g_free(probe_state);
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error, "DENEGAD"));
+    g_clear_pointer(&error, g_free);
+  }
+
+  /* A finite CPU burn is interrupted while it runs, not flagged afterwards. */
+  g_assert_true(render_state(registry, NULL, &error)); /* warm worker */
+  g_clear_pointer(&error, g_free);
+  start = g_get_monotonic_time();
+  g_assert_false(render_state(registry, "{\"mode\":\"burn5\"}", &error));
+  elapsed = (double)(g_get_monotonic_time() - start) / 1e6;
+  g_assert_cmpfloat(elapsed, <, 12.0);
+  g_assert_nonnull(error);
+  g_assert_nonnull(strstr(error, "CPU"));
+  g_clear_pointer(&error, g_free);
+
+  /* CPU burned by a descendant counts against the request and the process
+   * group is killed: without tree accounting this would wait for the wall
+   * timeout. */
+  g_assert_true(render_state(registry, NULL, &error));
+  g_clear_pointer(&error, g_free);
+  g_setenv("FOLIO_PLUGIN_TIMEOUT_MS", "30000", TRUE);
+  start = g_get_monotonic_time();
+  g_assert_false(render_state(registry, "{\"mode\":\"fork-burn\"}", &error));
+  elapsed = (double)(g_get_monotonic_time() - start) / 1e6;
+  g_unsetenv("FOLIO_PLUGIN_TIMEOUT_MS");
+  g_assert_cmpfloat(elapsed, <, 20.0);
+  g_assert_nonnull(error);
+  g_clear_pointer(&error, g_free);
+
   free_registry(registry, vault, dir);
   g_free(probe);
   g_free(keyring);
 }
 
+/* A lying/broken worker must never hang or crash the app: every malformed
+ * frame becomes an error within the deadline. */
+static void test_malformed_ipc(void) {
+  const char *fake_host = g_getenv("FOLIO_FAKE_HOST");
+  g_assert_nonnull(fake_host);
+  char *original_host = g_strdup(g_getenv("FOLIO_PLUGIN_HOST"));
+  g_setenv("FOLIO_PLUGIN_HOST", fake_host, TRUE);
+  g_setenv("FOLIO_PLUGIN_TIMEOUT_MS", "800", TRUE);
+  FVault *vault = NULL;
+  char *dir = NULL;
+  FPluginRegistry *registry = make_registry(&vault, &dir);
+  const char *modes[] = {
+      "truncated-header", "huge-json",  "huge-blob",    "zero-json",
+      "short-json",       "bad-json",   "invalid-dims", "dims-overflow",
+      "blob-mismatch",    "close-mid",  "error-field",  "silent",
+  };
+  for (size_t i = 0; i < G_N_ELEMENTS(modes); i++) {
+    g_setenv("FOLIO_FAKE_HOST_MODE", modes[i], TRUE);
+    char *error = NULL;
+    gint64 start = g_get_monotonic_time();
+    g_assert_false(render_state(registry, NULL, &error));
+    double elapsed = (double)(g_get_monotonic_time() - start) / 1e6;
+    g_assert_cmpfloat(elapsed, <, 5.0);
+    g_assert_nonnull(error);
+    g_clear_pointer(&error, g_free);
+  }
+  g_unsetenv("FOLIO_PLUGIN_TIMEOUT_MS");
+  g_unsetenv("FOLIO_FAKE_HOST_MODE");
+  if (original_host != NULL) {
+    g_setenv("FOLIO_PLUGIN_HOST", original_host, TRUE);
+  } else {
+    g_unsetenv("FOLIO_PLUGIN_HOST");
+  }
+  g_free(original_host);
+  free_registry(registry, vault, dir);
+}
+
+typedef struct {
+  int ready_count;
+} ReadyCounter;
+
+static void ready_cb(gpointer data, gpointer unused) {
+  (void)unused;
+  ((ReadyCounter *)data)->ready_count++;
+}
+
+/* The UI path never blocks: the first call starts the request, the main loop
+ * delivers the answer, and the next call paints from cache. */
+static void test_async_render(void) {
+  FVault *vault = NULL;
+  char *dir = NULL;
+  FPluginRegistry *registry = make_registry(&vault, &dir);
+  FLoadedPlugin *plugin = f_plugins_find(registry, "org.test.isolate");
+  g_assert_nonnull(plugin);
+  ReadyCounter counter = {0};
+  f_isolated_set_ready_callback(plugin, ready_cb, &counter);
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 300, 140);
+  cairo_t *cr = cairo_create(surface);
+  char *error = NULL;
+  g_assert_false(f_isolated_render_async(plugin, "aislado", "b-1", NULL, cr,
+                                        f_rect(0, 0, 300, 140), &error));
+  g_assert_null(error);
+  gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+  while (counter.ready_count == 0 && g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(NULL, FALSE);
+    g_usleep(2000);
+  }
+  g_assert_cmpint(counter.ready_count, >, 0);
+  g_assert_true(f_isolated_render_async(plugin, "aislado", "b-1", NULL, cr,
+                                       f_rect(0, 0, 300, 140), &error));
+  g_assert_null(error);
+
+  /* Cancelling an in-flight request kills its worker and leaves the plugin
+   * usable for the next render. */
+  counter.ready_count = 0;
+  g_assert_false(f_isolated_render_async(plugin, "aislado", "b-2",
+                                        "{\"mode\":\"hang\"}", cr,
+                                        f_rect(0, 0, 300, 140), &error));
+  f_isolated_cancel(plugin);
+  g_assert_false(f_isolated_render_async(plugin, "aislado", "b-3", NULL, cr,
+                                        f_rect(0, 0, 300, 140), &error));
+  deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+  while (counter.ready_count == 0 && g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(NULL, FALSE);
+    g_usleep(2000);
+  }
+  g_assert_cmpint(counter.ready_count, >, 0);
+  g_assert_true(f_isolated_render_async(plugin, "aislado", "b-3", NULL, cr,
+                                       f_rect(0, 0, 300, 140), &error));
+  g_assert_null(error);
+
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  free_registry(registry, vault, dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/isolation/native-plugin", test_isolated_plugin);
+  g_test_add_func("/isolation/malformed-ipc", test_malformed_ipc);
+  g_test_add_func("/isolation/async-render", test_async_render);
   return g_test_run();
 }

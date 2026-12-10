@@ -41,23 +41,33 @@ integración y adversariales) más ASan/UBSan.
   transparente, cifrar/descifrar en sitio y CLI; probado con una bóveda real
   creada por el Rust original y verificada de vuelta por el Rust.
 
-## Aislamiento de plugins nativos (continuación)
+## Aislamiento de plugins nativos
 
-- `folio-plugin-host`: proceso auxiliar que carga el `.so`, aplica límites
-  (AS 256 MB, CPU 2 s, NOFILE 32, NPROC 16, FSIZE 8 MB), limpia el entorno,
-  cierra descriptores y restringe con **Landlock** (solo lectura de librerías,
-  fuentes y su directorio; sin escritura; sin TCP salvo permiso `network`).
-  Los namespaces no están disponibles en este entorno (bwrap falla con
-  EPERM), por eso se eligió Landlock.
+- `folio-plugin-host`: proceso auxiliar que carga el `.so` y aplica límites
+  (AS 256 MB, NOFILE 32, NPROC 16, FSIZE 8 MB, backstop de CPU de 1 h), entorno
+  limpio, descriptores cerrados, señales/máscaras/`umask`/dumpable reseteados,
+  capacidades vaciadas, **Landlock** (lectura de librerías, fuentes y su
+  directorio, caché de fuentes del sistema; sin escritura; TCP solo con
+  permiso `network`) y **seccomp** (sin señales a otros procesos, `ptrace`,
+  `process_vm_*`, `pidfd_*`, `io_uring`, montajes, `execve`, `setsid`; sin
+  `socket()` cuando no hay permiso de red, lo que cierra UDP y sockets Unix).
 - Protocolo versionado por socketpair: JSON con cabecera de longitud y blob
   binario para los píxeles; el plugin nunca ve X11, la bóveda ni las notas.
-- Worker persistente por plugin (reutiliza dlopen y fuentes); timeout de 15 s
-  con kill; un cuelgue, crash o agotamiento de memoria se convierte en error y
-  el worker se reinicia. Latencia medida: ~0,3 s de arranque y ~5 s la primera
-  pintura con texto en esta VM (fontconfig bajo Landlock), después milisegundos.
-- Prueba adversarial `tests/integration/test_isolation.c` con un plugin de
-  prueba que cuelga, falla, asigna sin límite, e intenta leer la bóveda y abrir
-  TCP: todo contenido y denegado.
+- Worker persistente por plugin (reutiliza dlopen y fuentes). El padre vigila
+  la CPU **en vuelo** muestreando el árbol de procesos cada 100 ms, con
+  presupuestos por tipo (2 s interactivo, 10 s inicialización, 60 s largo) y
+  deadline de pared; un cuelgue, crash, exceso de CPU o agotamiento de memoria
+  se convierte en error, se mata el grupo de procesos y el worker se reinicia.
+  Primera pintura con texto: ~0,3 s medidos (antes ~5 s, dominados por el
+  reescaneo de fuentes al no poder usar la caché del sistema bajo Landlock);
+  después, milisegundos.
+- En la UI el render de plugins aislados es asíncrono: el lienzo muestra
+  «Cargando plugin…» y se repinta al llegar el resultado, así que escribir,
+  dibujar, desplazarse o cambiar de nota nunca espera al plugin.
+- Pruebas en `tests/integration/test_isolation.c`: cuelgue, crash, asignación
+  sin límite, lectura de bóveda, TCP, UDP, sockets Unix, señales, `exec`, X11,
+  `/proc`, descriptores heredados, CPU finita y de descendientes, cancelación,
+  render asíncrono y un host falso con tramas malformadas.
 
 ## Fase II completada en esta sesión
 
@@ -97,8 +107,6 @@ integración y adversariales) más ASan/UBSan.
 
 ## Pendiente (priorizado)
 
-1. ~~Aislamiento por proceso de los plugins nativos C~~: hecho
-   (`folio-plugin-host`, ver más abajo); quedan los pendientes menores.
 - Watcher de cambios externos, journal de operaciones y backups por política.
 - Mapeo completo e interactivo de todos los nodos `UiNode` de WASM (hoy se
   dibujan; los eventos solo llegan por activación).
@@ -109,8 +117,8 @@ integración y adversariales) más ASan/UBSan.
 
 ## Siguiente paso
 
-Revisar la lista anterior con el usuario: el aislamiento por proceso de
-plugins nativos es el único bloque grande que queda de la fase II.
+Continuar la cola de pendientes por el watcher de cambios externos y los
+backups; después WASM interactivo, AT-SPI por bloque y el paquete de distro.
 
 ## Reanudar
 

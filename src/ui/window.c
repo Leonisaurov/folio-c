@@ -99,8 +99,16 @@ static bool plugin_render_cb(gpointer user_data, const char *plugin_id,
                              const char *state_json, cairo_t *cr,
                              FRect rect, char **error) {
   FWindow *self = user_data;
-  return f_plugins_render(self->plugins, plugin_id, block_type, block_id,
-                          state_json, cr, rect, error);
+  return f_plugins_render_async(self->plugins, plugin_id, block_type, block_id,
+                               state_json, cr, rect, error);
+}
+
+static void plugin_changed_cb(gpointer user_data, gpointer unused) {
+  (void)unused;
+  FWindow *self = user_data;
+  if (self->canvas != NULL) {
+    f_canvas_queue_draw(self->canvas);
+  }
 }
 
 static char *plugin_event_cb(gpointer user_data, const char *plugin_id,
@@ -2178,6 +2186,7 @@ static bool open_vault_with_credentials(FWindow *window, const char *path,
       f_settings_bool(window->settings, "plugins.enabled", true), NULL);
   f_canvas_set_plugin_handlers(window->canvas, plugin_render_cb, plugin_event_cb,
                               window);
+  f_plugins_set_changed_callback(window->plugins, plugin_changed_cb, window);
   rebuild_plugin_menu(window);
   f_note_free(window->note);
   window->note = NULL;
@@ -2392,6 +2401,9 @@ static void f_window_dispose(GObject *object) {
     self->state_timeout = 0;
   }
   g_clear_pointer(&self->note, f_note_free);
+  if (self->plugins != NULL) {
+    f_plugins_set_changed_callback(self->plugins, NULL, NULL);
+  }
   g_clear_pointer(&self->plugins, f_plugins_free);
   g_clear_pointer(&self->repository, f_repository_free);
   g_clear_pointer(&self->book_id, g_free);

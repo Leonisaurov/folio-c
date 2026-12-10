@@ -12,9 +12,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <linux/audit.h>
+#include <linux/capability.h>
+#include <linux/filter.h>
 #include <linux/landlock.h>
+#include <linux/seccomp.h>
 #include <poll.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -187,6 +192,116 @@ static void apply_limits(void) {
   setrlimit(RLIMIT_CORE, &value);
 }
 
+/* No hereda manejadores, máscaras de señal ni un volcado depurable del padre. */
+static void harden_process(void) {
+  for (int sig = 1; sig < NSIG; sig++) {
+    signal(sig, SIG_DFL);
+  }
+  sigset_t empty;
+  sigemptyset(&empty);
+  sigprocmask(SIG_SETMASK, &empty, NULL);
+  prctl(PR_SET_DUMPABLE, 0);
+  umask(0077);
+}
+
+/* Vacía el conjunto de capacidades aunque el proceso corra como UID 0. Si ya
+ * es un usuario sin privilegios, las llamadas fallan sin efecto. */
+static void drop_capabilities(void) {
+  struct __user_cap_header_struct header;
+  struct __user_cap_data_struct data[2];
+  memset(&header, 0, sizeof header);
+  memset(data, 0, sizeof data);
+  header.version = _LINUX_CAPABILITY_VERSION_3;
+  header.pid = 0;
+  syscall(SYS_capset, &header, data);
+  for (int cap = 0; cap < 64; cap++) {
+    prctl(PR_CAPBSET_DROP, cap, 0, 0, 0);
+  }
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+#define FOLIO_SECCOMP_SUPPORTED 1
+
+typedef struct {
+  int nr;
+  int error;
+} SeccompRule;
+
+#define DENY(syscall_name) \
+  { __NR_##syscall_name, EPERM }
+
+/* Llamadas que un plugin no necesita y que permiten escapar del aislamiento,
+ * manipular a otros procesos, cargar código privilegiado o abrir canales que
+ * Landlock no cubre (señales, sockets abstractos, io_uring). */
+static const SeccompRule deny_rules[] = {
+    DENY(ptrace),          DENY(process_vm_readv), DENY(process_vm_writev),
+    DENY(kcmp),            DENY(bpf),              DENY(perf_event_open),
+    DENY(userfaultfd),     DENY(keyctl),           DENY(add_key),
+    DENY(request_key),     DENY(mount),            DENY(umount2),
+    DENY(pivot_root),      DENY(chroot),           DENY(setns),
+    DENY(unshare),         DENY(open_tree),        DENY(move_mount),
+    DENY(fsopen),          DENY(fspick),           DENY(fsconfig),
+    DENY(mount_setattr),   DENY(io_uring_setup),   DENY(io_uring_enter),
+    DENY(io_uring_register), DENY(init_module),    DENY(finit_module),
+    DENY(delete_module),   DENY(reboot),           DENY(kexec_load),
+    DENY(swapon),          DENY(swapoff),          DENY(acct),
+    DENY(quotactl),        DENY(settimeofday),     DENY(clock_settime),
+    DENY(adjtimex),        DENY(clock_adjtime),    DENY(sethostname),
+    DENY(setdomainname),   DENY(execve),           DENY(execveat),
+    DENY(kill),            DENY(tkill),            DENY(tgkill),
+    DENY(rt_sigqueueinfo), DENY(rt_tgsigqueueinfo), DENY(pidfd_open),
+    DENY(pidfd_send_signal), DENY(pidfd_getfd),    DENY(process_madvise),
+    DENY(process_mrelease), DENY(setsid),          DENY(setpgid),
+    DENY(open_by_handle_at), DENY(fanotify_init),  DENY(lookup_dcookie),
+    DENY(syslog),          DENY(vhangup),
+};
+
+static int append_rule(struct sock_filter *filter, int index, int nr,
+                       int error) {
+  filter[index++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
+                                                 (guint32)nr, 0, 1);
+  filter[index++] = (struct sock_filter)BPF_STMT(
+      BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ((guint32)error & SECCOMP_RET_DATA));
+  return index;
+}
+
+/* Filtro seccomp en modo denegación por lista negra. Sin permiso de red se
+ * deniega además socket() por completo: Landlock solo cubre TCP, así que es
+ * la forma de cerrar UDP y los sockets Unix. */
+static const char *apply_seccomp(gboolean network) {
+  int rules = (int)G_N_ELEMENTS(deny_rules) + (network ? 0 : 1);
+  int total = 4 + rules * 2 + 1;
+  struct sock_filter *filter = g_new0(struct sock_filter, (gsize)total);
+  int index = 0;
+  filter[index++] = (struct sock_filter)BPF_STMT(
+      BPF_LD | BPF_W | BPF_ABS, (guint32)offsetof(struct seccomp_data, arch));
+  filter[index++] = (struct sock_filter)BPF_JUMP(
+      BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
+  filter[index++] = (struct sock_filter)BPF_STMT(
+      BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+  filter[index++] = (struct sock_filter)BPF_STMT(
+      BPF_LD | BPF_W | BPF_ABS, (guint32)offsetof(struct seccomp_data, nr));
+  for (size_t i = 0; i < G_N_ELEMENTS(deny_rules); i++) {
+    index = append_rule(filter, index, deny_rules[i].nr,
+                        deny_rules[i].error);
+  }
+  if (!network) {
+    index = append_rule(filter, index, __NR_socket, EACCES);
+  }
+  filter[index++] =
+      (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+  struct sock_fprog program = {.len = (unsigned short)index, .filter = filter};
+  gboolean ok = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+  g_free(filter);
+  return ok ? (network ? "seccomp" : "seccomp-sin-red") : "sin-seccomp";
+}
+#else
+static const char *apply_seccomp(gboolean network) {
+  (void)network;
+  return "sin-seccomp";
+}
+#endif
+
 static void clear_environment(const char *cache_home) {
   clearenv();
   setenv("PATH", "/usr/bin:/bin", 1);
@@ -274,6 +389,10 @@ static const char *apply_landlock(const char *plugin_dir, gboolean network,
   add_path_rule(ruleset, "/etc/ld.so.cache", LANDLOCK_ACCESS_FS_READ_FILE);
   add_path_rule(ruleset, "/etc/fonts", LANDLOCK_ACCESS_FS_READ_FILE |
                                            LANDLOCK_ACCESS_FS_READ_DIR);
+  /* System font cache: without it fontconfig rescans every font under
+   * Landlock (measured: ~5 s vs ~0.3 s for the first text paint). */
+  add_path_rule(ruleset, "/var/cache/fontconfig",
+                LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR);
   /* Read-only font cache: scanning every font under Landlock takes seconds. */
   if (font_cache != NULL) {
     add_path_rule(ruleset, font_cache,
@@ -442,6 +561,7 @@ int main(int argc, char **argv) {
   if (getppid() == 1) {
     return 1;
   }
+  harden_process();
   int socket = argc > 1 ? atoi(argv[1]) : 3;
   char *request_text = NULL;
   gsize request_blob_length = 0;
@@ -455,6 +575,7 @@ int main(int argc, char **argv) {
   }
   char *dir = g_strdup(string_field(request, "dir", ""));
   char *entry = g_strdup(string_field(request, "entry", ""));
+  char *command = g_strdup(string_field(request, "command", ""));
   json_object *permissions = NULL;
   json_object_object_get_ex(request, "permissions", &permissions);
   gboolean network =
@@ -469,7 +590,7 @@ int main(int argc, char **argv) {
    * fontconfig's first scan under Landlock (no cache writes) takes seconds
    * and would dominate every plugin call. A load check does not render, so
    * it skips the warm-up and stays fast. */
-  if (strcmp(string_field(request, "command", ""), "render") == 0) {
+  if (strcmp(command, "render") == 0) {
     cairo_surface_t *warm_surface =
         cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
     cairo_t *warm_cr = cairo_create(warm_surface);
@@ -499,7 +620,15 @@ int main(int argc, char **argv) {
   if (chdir("/") != 0) {
     return 1;
   }
-  const char *sandbox = apply_landlock(dir, network, font_cache);
+  const char *landlock = apply_landlock(dir, network, font_cache);
+  drop_capabilities();
+  const char *seccomp = apply_seccomp(network);
+  char sandbox[96];
+  g_strlcpy(sandbox, landlock, sizeof sandbox);
+  if (strcmp(seccomp, "sin-seccomp") != 0) {
+    g_strlcat(sandbox, "+", sizeof sandbox);
+    g_strlcat(sandbox, seccomp, sizeof sandbox);
+  }
   GModule *module = g_module_open(entry_path, G_MODULE_BIND_LOCAL);
   g_free(entry_path);
   if (module == NULL) {
@@ -513,6 +642,7 @@ int main(int argc, char **argv) {
     json_object_put(response);
     g_free(dir);
     g_free(entry);
+    g_free(command);
     g_free(cache_home);
     g_free(font_cache);
     g_free(request_text);
@@ -520,6 +650,7 @@ int main(int argc, char **argv) {
   }
   g_free(dir);
   g_free(entry);
+  g_free(command);
   g_free(cache_home);
   g_free(font_cache);
 

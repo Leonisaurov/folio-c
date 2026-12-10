@@ -207,7 +207,7 @@ conflicto. Todo lo listado como hecho tiene prueba ejecutada.
 | Plugins WASM | Sí (wasmi) | Hecho | wasm3 + ABI original; `tests/unit/test_wasm` (render, evento, gas, registro) |
 | Firma de plugins | Sí | Hecho | Ed25519; `tests/unit/test_plugin_signature` |
 | Permisos efectivos de plugins | Sí | Hecho | Solo con firma válida; modo estricto opcional |
-| Aislamiento de plugins | WASM sandbox | Parcial | WASM: sin WASI, memoria/gas limitados; nativos C: en proceso (D-006) |
+| Aislamiento de plugins | WASM sandbox | Hecho | WASM: sin WASI, memoria/gas limitados; nativos C: `folio-plugin-host` con Landlock + seccomp, capacidades vaciadas, supervisión de CPU en vuelo y render asíncrono (D-020, D-021) |
 | Accesibilidad AT-SPI del lienzo | Parcial | Parcial | Nodo accesible con etiqueta, descripción y anuncios de selección; sin árbol por bloque |
 | Comparación perceptual de capturas | No existía | Hecho | SSIM/PHASH/DSSIM en `tools/visual-review/visual_review.py` |
 | Benchmarks de 100–10 000 elementos | No existía | Hecho | `tests/performance/layout_bench` |

@@ -28,22 +28,20 @@ proyecto Rust original queda intacto como referencia.
 - Documentación: auditoría, arquitectura, paridad, decisiones, rendimiento,
   pruebas, revisión visual/adversarial y changelog.
 
-## En curso (fase II)
+## En curso
 
-- Cerradas en esta sesión: BIP39, papelera visible, editor de tablas, pegado
-  de imágenes, DnD de imágenes y notas, multimedia, WASM original, firma y
-  permisos de plugins, accesibilidad básica del lienzo, comparación
-  perceptual, benchmarks hasta 10 000 bloques, soak de bóveda y de WebKit y
-  pruebas adversariales (kill -9, auditoría de Junie con 8 hallazgos
-  corregidos).
-- Pendiente grande: aislamiento por proceso de los plugins nativos C (WASM
-  ya está aislado y limitado). Ver `IMPLEMENTATION_STATUS.md`.
+- Aislamiento de plugins cerrado en lo importante (2026-12-10): seccomp,
+  capacidades, señales, UDP/Unix sockets, CPU en vuelo por presupuesto,
+  descendientes, IPC adversarial y render asíncrono en la UI. Ver
+  `IMPLEMENTATION_STATUS.md`.
+- Cola siguiente: watcher de cambios externos y conflictos, backups y
+  restauración, WASM interactivo, AT-SPI por bloque, fuzzing formal, paquete de
+  distro, auditoría visual con Junie y optimización medida.
 
 ## Siguiente paso concreto
 
-`IMPLEMENTATION_STATUS.md` § «Siguiente paso»: decidir con el usuario si se
-aborda el aislamiento por proceso de plugins nativos o los pendientes menores
-(watcher, backups por política, AT-SPI por bloque, paquete de distro).
+`IMPLEMENTATION_STATUS.md` § «Siguiente paso»: watcher de cambios externos y
+backups por política. Después, el resto de la cola de `KNOWN_ISSUES.md`.
 
 ## Cómo reanudar
 
