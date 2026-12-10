@@ -24,9 +24,21 @@ static bool counter_render(const FolioPluginBlock *block, cairo_t *cr,
                            double width, double height, char **error) {
   (void)error;
   int64_t count = read_count(block->state_json);
-  cairo_set_source_rgb(cr, 0.98, 0.98, 0.97);
+  /* ABI 2 theme when available; fixed light palette otherwise (ABI 1). */
+  const float bg_fallback[3] = {0.98f, 0.98f, 0.97f};
+  const float fg_fallback[3] = {0.13f, 0.13f, 0.13f};
+  const float sub_fallback[3] = {0.45f, 0.45f, 0.45f};
+  const float accent_fallback[3] = {0.21f, 0.52f, 0.89f};
+  const FolioPluginTheme *theme =
+      block->abi_version >= 2 ? block->theme : NULL;
+  const float *bg = theme != NULL ? theme->paper : bg_fallback;
+  const float *fg = theme != NULL ? theme->text : fg_fallback;
+  const float *sub =
+      theme != NULL ? theme->text_secondary : sub_fallback;
+  const float *accent = theme != NULL ? theme->accent : accent_fallback;
+  cairo_set_source_rgb(cr, bg[0], bg[1], bg[2]);
   cairo_paint(cr);
-  cairo_set_source_rgb(cr, 0.13, 0.13, 0.13);
+  cairo_set_source_rgb(cr, fg[0], fg[1], fg[2]);
   cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
                          CAIRO_FONT_WEIGHT_BOLD);
   cairo_set_font_size(cr, PLUGIN_MIN(height * 0.45, 44.0));
@@ -35,10 +47,10 @@ static bool counter_render(const FolioPluginBlock *block, cairo_t *cr,
   cairo_move_to(cr, 16, height * 0.55);
   cairo_show_text(cr, text);
   cairo_set_font_size(cr, 12);
-  cairo_set_source_rgb(cr, 0.45, 0.45, 0.45);
+  cairo_set_source_rgb(cr, sub[0], sub[1], sub[2]);
   cairo_move_to(cr, 16, height - 16);
   cairo_show_text(cr, "Contador · doble clic para sumar");
-  cairo_set_source_rgb(cr, 0.21, 0.52, 0.89);
+  cairo_set_source_rgb(cr, accent[0], accent[1], accent[2]);
   cairo_set_line_width(cr, 2);
   cairo_rectangle(cr, width - 44, height / 2 - 14, 28, 28);
   cairo_stroke(cr);

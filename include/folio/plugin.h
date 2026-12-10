@@ -22,7 +22,23 @@
 extern "C" {
 #endif
 
-#define FOLIO_PLUGIN_ABI_VERSION 1u
+#define FOLIO_PLUGIN_ABI_VERSION 2u /* current host ABI */
+#define FOLIO_PLUGIN_ABI_MIN 1u     /* oldest accepted plugin ABI */
+
+/* Visual theme snapshot handed to plugins (ABI 2 fields only; NULL for
+ * ABI 1 blocks, which keep their historical fixed colors). Colors are
+ * linear RGB components in [0,1]. The host owns the struct; plugins must
+ * not keep the pointer beyond the render/event call. */
+typedef struct {
+  float paper[3];
+  float window_bg[3];
+  float text[3];
+  float text_secondary[3];
+  float accent[3];
+  float border[3];
+  int dark;
+  float scale;
+} FolioPluginTheme;
 
 typedef struct {
   uint32_t abi_version;
@@ -41,6 +57,10 @@ typedef struct {
   const char *state_json; /* current block state as JSON text */
   double width;
   double height;
+  /* ABI 2 addition (appended; ABI 1 prefix layout is unchanged):
+   * non-NULL only when the plugin declared abi_version >= 2 and the host
+   * has a theme to share. Always NULL-check before use. */
+  const FolioPluginTheme *theme;
 } FolioPluginBlock;
 
 typedef struct {

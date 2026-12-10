@@ -79,6 +79,11 @@ bool f_plugins_render_async(FPluginRegistry *registry, const char *plugin_id,
 void f_plugins_set_changed_callback(FPluginRegistry *registry, GFunc callback,
                                     gpointer data);
 
+/* Shared visual theme for plugin backends (see FolioPluginTheme). */
+void f_plugins_set_theme_dark(bool dark);
+void f_plugins_set_scale(double scale);
+const FolioPluginTheme *f_plugins_theme(void);
+
 /* Returns an allocated JSON state string or NULL. */
 char *f_plugins_event(FPluginRegistry *registry, const char *plugin_id,
                       const char *block_type, const char *block_id,

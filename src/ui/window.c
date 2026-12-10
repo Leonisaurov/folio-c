@@ -992,7 +992,9 @@ static void on_ungroup_selection(GtkButton *button, FWindow *self) {
 }
 
 static void on_viewport_changed(FCanvas *canvas, FWindow *self) {
+  (void)canvas;
   update_zoom_label(self);
+  f_plugins_set_scale(f_canvas_zoom(self->canvas));
   schedule_state_save(self);
 }
 
@@ -2243,10 +2245,24 @@ static void on_about(GSimpleAction *action, GVariant *parameter, gpointer data) 
   g_object_unref(alert);
 }
 
+static void on_system_dark_changed(GObject *object, GParamSpec *pspec,
+                                   gpointer user_data) {
+  (void)object;
+  (void)pspec;
+  apply_theme((FWindow *)user_data);
+}
+
 static void apply_theme(FWindow *self) {
   const char *theme =
       f_settings_string(self->settings, "appearance.theme", "system");
   AdwStyleManager *manager = adw_style_manager_get_default();
+  /* Live system light/dark switches repaint canvas and plugins alike. */
+  static bool dark_hook_installed = false;
+  if (!dark_hook_installed) {
+    dark_hook_installed = true;
+    g_signal_connect(manager, "notify::dark",
+                     G_CALLBACK(on_system_dark_changed), self);
+  }
   if (strcmp(theme, "dark") == 0) {
     adw_style_manager_set_color_scheme(manager, ADW_COLOR_SCHEME_FORCE_DARK);
   } else if (strcmp(theme, "light") == 0) {
@@ -2258,6 +2274,7 @@ static void apply_theme(FWindow *self) {
   if (self->canvas != NULL) {
     f_canvas_set_theme(self->canvas, f_theme_for(dark));
   }
+  f_plugins_set_theme_dark(dark);
 }
 
 /* ---------------------------------------------------------- UI assembly */

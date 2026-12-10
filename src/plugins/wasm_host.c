@@ -23,6 +23,12 @@ static const void *host_read_note_allowed(IM3Runtime runtime,
 static const void *host_storage_allowed(IM3Runtime runtime,
                                        IM3ImportContext _ctx, uint64_t *_sp,
                                        void *_mem);
+static const void *host_theme_dark(IM3Runtime runtime,
+                                   IM3ImportContext _ctx, uint64_t *_sp,
+                                   void *_mem);
+static const void *host_theme_rgba(IM3Runtime runtime,
+                                   IM3ImportContext _ctx, uint64_t *_sp,
+                                   void *_mem);
 
 m3ApiRawFunction(host_http_allowed) {
   m3ApiReturnType(uint32_t)
@@ -46,6 +52,91 @@ m3ApiRawFunction(host_storage_allowed) {
   (void)_mem;
   FLoadedPlugin *plugin = m3_GetUserData(runtime);
   m3ApiReturn(plugin != NULL && plugin->perm_storage ? 1u : 0u)
+}
+
+m3ApiRawFunction(host_theme_dark) {
+  m3ApiReturnType(uint32_t)
+  (void)_ctx;
+  (void)_mem;
+  const FolioPluginTheme *theme = f_plugins_theme();
+  m3ApiReturn(theme != NULL && theme->dark != 0 ? 1u : 0u)
+}
+
+/* Packed 0xAARRGGBB for idx: 0 paper, 1 window_bg, 2 text, 3 accent,
+ * 4 border, 5 text_secondary. Light fallbacks when no theme is set. */
+m3ApiRawFunction(host_theme_rgba) {
+  m3ApiReturnType(uint32_t)
+  (void)_ctx;
+  (void)_mem;
+  m3ApiGetArg(uint32_t, idx);
+  static const double light[6][3] = {{1.0, 1.0, 1.0},
+                                     {0.97, 0.97, 0.96},
+                                     {0.12, 0.12, 0.12},
+                                     {0.21, 0.52, 0.89},
+                                     {0.85, 0.85, 0.84},
+                                     {0.42, 0.42, 0.42}};
+  const FolioPluginTheme *theme = f_plugins_theme();
+  const float *src = NULL;
+  if (theme != NULL) {
+    switch (idx) {
+      case 0: src = theme->paper; break;
+      case 1: src = theme->window_bg; break;
+      case 2: src = theme->text; break;
+      case 3: src = theme->accent; break;
+      case 4: src = theme->border; break;
+      case 5: src = theme->text_secondary; break;
+      default: src = NULL; break;
+    }
+  }
+  uint32_t r = 0, g = 0, b = 0;
+  if (src != NULL) {
+    r = (uint32_t)(CLAMP(src[0], 0.0f, 1.0f) * 255.0f + 0.5f);
+    g = (uint32_t)(CLAMP(src[1], 0.0f, 1.0f) * 255.0f + 0.5f);
+    b = (uint32_t)(CLAMP(src[2], 0.0f, 1.0f) * 255.0f + 0.5f);
+  } else if (idx < 6) {
+    r = (uint32_t)(light[idx][0] * 255.0 + 0.5);
+    g = (uint32_t)(light[idx][1] * 255.0 + 0.5);
+    b = (uint32_t)(light[idx][2] * 255.0 + 0.5);
+  }
+  m3ApiReturn((255u << 24) | (r << 16) | (g << 8) | b)
+}
+
+/* Theme-aware default colors for declarative node rendering. */
+static void wasm_theme_or(double dst[3], const float *src, double r, double g,
+                          double b) {
+  if (src != NULL) {
+    dst[0] = src[0];
+    dst[1] = src[1];
+    dst[2] = src[2];
+  } else {
+    dst[0] = r;
+    dst[1] = g;
+    dst[2] = b;
+  }
+}
+
+static void wasm_set_theme_rgb(cairo_t *cr, const float *src, double r,
+                               double g, double b) {
+  double rgb[3];
+  wasm_theme_or(rgb, src, r, g, b);
+  cairo_set_source_rgb(cr, rgb[0], rgb[1], rgb[2]);
+}
+
+/* 0 paper, 1 window_bg, 2 text, 3 accent, 4 border, 5 text_secondary. */
+static const float *wasm_theme_field(int idx) {
+  const FolioPluginTheme *theme = f_plugins_theme();
+  if (theme == NULL) {
+    return NULL;
+  }
+  switch (idx) {
+    case 0: return theme->paper;
+    case 1: return theme->window_bg;
+    case 2: return theme->text;
+    case 3: return theme->accent;
+    case 4: return theme->border;
+    case 5: return theme->text_secondary;
+    default: return NULL;
+  }
 }
 
 /* ------------------------------------------------------------- invocation */
@@ -108,6 +199,10 @@ static char *wasm_call(FLoadedPlugin *plugin, const char *request_json,
                      &host_read_note_allowed);
   m3_LinkRawFunction(module, "env", "folio_storage_allowed", "i()",
                      &host_storage_allowed);
+  m3_LinkRawFunction(module, "env", "folio_theme_dark", "i()",
+                     &host_theme_dark);
+  m3_LinkRawFunction(module, "env", "folio_theme_rgba", "i(i)",
+                     &host_theme_rgba);
 
   char *response = NULL;
   IM3Function function = NULL;
@@ -439,7 +534,11 @@ static void render_table(json_object *node, cairo_t *cr, double x, double y,
   json_object_object_get_ex(node, "headers", &headers);
   json_object_object_get_ex(node, "rows", &rows);
   double cursor = y + 14;
-  double color[3] = {0.12, 0.12, 0.12};
+  double color[3];
+  {
+    const FolioPluginTheme *theme = f_plugins_theme();
+    wasm_theme_or(color, theme != NULL ? theme->text : NULL, 0.12, 0.12, 0.12);
+  }
   if (headers != NULL && json_object_is_type(headers, json_type_array)) {
     GString *line = g_string_new(NULL);
     for (gsize i = 0; i < json_object_array_length(headers); i++) {
@@ -469,7 +568,7 @@ static void render_table(json_object *node, cairo_t *cr, double x, double y,
       cursor += 16;
     }
   }
-  cairo_set_source_rgb(cr, 0.87, 0.87, 0.86);
+  wasm_set_theme_rgb(cr, wasm_theme_field(4), 0.87, 0.87, 0.86);
   cairo_set_line_width(cr, 1);
   cairo_move_to(cr, x, y + 2);
   cairo_line_to(cr, x + width, y + 2);
@@ -519,8 +618,11 @@ static void render_chart(json_object *node, cairo_t *cr, double x, double y,
       for (gsize i = 0; i < json_object_array_length(values); i++) {
         double value = json_object_get_double(json_object_array_get_idx(values, i));
         double h = (chart_height - 16) * value / max_value;
-        cairo_set_source_rgb(cr, s == 0 ? 0.21 : 0.55, s == 0 ? 0.52 : 0.65,
-                             s == 0 ? 0.89 : 0.75);
+        if (s == 0) {
+          wasm_set_theme_rgb(cr, wasm_theme_field(3), 0.21, 0.52, 0.89);
+        } else {
+          cairo_set_source_rgb(cr, 0.55, 0.65, 0.75);
+        }
         cairo_rectangle(cr, x + 6 + (double)i * bar_width + s * 3,
                         y + chart_height - h - 4, MAX(bar_width - 6, 3), h);
         cairo_fill(cr);
@@ -537,7 +639,11 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
     return;
   }
   const char *type = node_string(node, "type", "");
-  double color[3] = {0.12, 0.12, 0.12};
+  double color[3];
+  {
+    const FolioPluginTheme *theme = f_plugins_theme();
+    wasm_theme_or(color, theme != NULL ? theme->text : NULL, 0.12, 0.12, 0.12);
+  }
   if (strcmp(type, "column") == 0 || strcmp(type, "row") == 0) {
     render_children(node, cr, x, y, width, strcmp(type, "row") == 0, height);
   } else if (strcmp(type, "label") == 0) {
@@ -563,10 +669,10 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
                                  ? "☑ " : "☐ ");
     }
     g_string_append(text, label);
-    cairo_set_source_rgb(cr, 0.93, 0.93, 0.92);
+    wasm_set_theme_rgb(cr, wasm_theme_field(0), 0.93, 0.93, 0.92);
     cairo_rectangle(cr, x, y, MIN(width, 220), 28);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgb(cr, 0.85, 0.85, 0.84);
+    wasm_set_theme_rgb(cr, wasm_theme_field(4), 0.85, 0.85, 0.84);
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
     draw_text(cr, text->str, x + 8, y + 18, 13, false, color);
@@ -579,10 +685,10 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
     double min = node_number(node, "min", 0);
     double max = node_number(node, "max", 1);
     double fraction = max > min ? CLAMP((value - min) / (max - min), 0, 1) : 0;
-    cairo_set_source_rgb(cr, 0.85, 0.85, 0.84);
+    wasm_set_theme_rgb(cr, wasm_theme_field(4), 0.85, 0.85, 0.84);
     cairo_rectangle(cr, x, y + 10, width, 6);
     cairo_fill(cr);
-    cairo_set_source_rgb(cr, 0.21, 0.52, 0.89);
+    wasm_set_theme_rgb(cr, wasm_theme_field(3), 0.21, 0.52, 0.89);
     cairo_rectangle(cr, x, y + 10, width * fraction, 6);
     cairo_fill(cr);
     record_region("slider", node, x, y, width, 28);
@@ -595,15 +701,15 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
     if (*label != '\0') {
       draw_text(cr, label, x, y + 12, 12, false, color);
     }
-    cairo_set_source_rgb(cr, 0.90, 0.90, 0.89);
+    wasm_set_theme_rgb(cr, wasm_theme_field(4), 0.90, 0.90, 0.89);
     cairo_rectangle(cr, x, y + 18, width, 10);
     cairo_fill(cr);
-    cairo_set_source_rgb(cr, 0.21, 0.52, 0.89);
+    wasm_set_theme_rgb(cr, wasm_theme_field(3), 0.21, 0.52, 0.89);
     cairo_rectangle(cr, x, y + 18, width * fraction, 10);
     cairo_fill(cr);
     *height = 34;
   } else if (strcmp(type, "separator") == 0) {
-    cairo_set_source_rgb(cr, 0.87, 0.87, 0.86);
+    wasm_set_theme_rgb(cr, wasm_theme_field(4), 0.87, 0.87, 0.86);
     cairo_set_line_width(cr, 1);
     cairo_move_to(cr, x, y + 2);
     cairo_line_to(cr, x + width, y + 2);
@@ -630,10 +736,10 @@ static void render_node(json_object *node, cairo_t *cr, double x, double y,
       for (gsize i = 0; i < json_object_array_length(nodes); i++) {
         json_object *item = json_object_array_get_idx(nodes, i);
         const char *label = node_string(item, "label", "");
-        cairo_set_source_rgb(cr, 0.93, 0.95, 0.99);
+        wasm_set_theme_rgb(cr, wasm_theme_field(0), 0.93, 0.95, 0.99);
         cairo_rectangle(cr, x, y + cursor, MIN(width, 200), 26);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgb(cr, 0.60, 0.70, 0.85);
+        wasm_set_theme_rgb(cr, wasm_theme_field(4), 0.60, 0.70, 0.85);
         cairo_set_line_width(cr, 1);
         cairo_stroke(cr);
         draw_text(cr, label, x + 8, y + cursor + 17, 12, false, color);

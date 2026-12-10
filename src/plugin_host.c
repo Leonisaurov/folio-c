@@ -472,6 +472,42 @@ static json_object *parse_request(const char *request_text) {
              : NULL;
 }
 
+/* Theme snapshot from the IPC request (sent only by newer hosts). Returns
+ * false when absent/malformed; the caller then passes theme=NULL. */
+static bool parse_theme(json_object *request, FolioPluginTheme *out) {
+  json_object *theme = NULL;
+  if (!json_object_object_get_ex(request, "theme", &theme) || theme == NULL ||
+      !json_object_is_type(theme, json_type_object)) {
+    return false;
+  }
+  memset(out, 0, sizeof(*out));
+  struct {
+    const char *name;
+    float *rgb;
+  } fields[] = {{"paper", out->paper},
+                {"window_bg", out->window_bg},
+                {"text", out->text},
+                {"text_secondary", out->text_secondary},
+                {"accent", out->accent},
+                {"border", out->border}};
+  for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
+    json_object *rgb = NULL;
+    if (!json_object_object_get_ex(theme, fields[i].name, &rgb) ||
+        rgb == NULL || !json_object_is_type(rgb, json_type_array) ||
+        json_object_array_length(rgb) < 3) {
+      return false;
+    }
+    for (int c = 0; c < 3; c++) {
+      fields[i].rgb[c] = (float)CLAMP(
+          json_object_get_double(json_object_array_get_idx(rgb, (size_t)c)),
+          0.0, 1.0);
+    }
+  }
+  out->dark = number_field(theme, "dark", 0) != 0 ? 1 : 0;
+  out->scale = (float)number_field(theme, "scale", 1.0);
+  return true;
+}
+
 static void handle_request(json_object *request, int socket, void *module,
                            const char *sandbox) {
   const char *command = string_field(request, "command", "");
@@ -518,6 +554,10 @@ static void handle_request(json_object *request, int socket, void *module,
      * card/theme behind the block instead of a fixed light fill. */
     FolioPluginBlock info = {FOLIO_PLUGIN_ABI_VERSION, block_id, "",
                              block_type, state, width, height};
+    info.abi_version = vt->abi_version;
+    FolioPluginTheme theme = {0};
+    info.theme =
+        (vt->abi_version >= 2 && parse_theme(request, &theme)) ? &theme : NULL;
     char *plugin_error = NULL;
     gboolean ok = vt->render(&info, cr, width, height, &plugin_error);
     cairo_surface_flush(surface);
@@ -552,6 +592,10 @@ static void handle_request(json_object *request, int socket, void *module,
   } else if (strcmp(command, "event") == 0 && vt->handle_event != NULL) {
     FolioPluginBlock info = {FOLIO_PLUGIN_ABI_VERSION, block_id, "",
                              block_type, state, 0, 0};
+    info.abi_version = vt->abi_version;
+    FolioPluginTheme theme = {0};
+    info.theme =
+        (vt->abi_version >= 2 && parse_theme(request, &theme)) ? &theme : NULL;
     char *plugin_error = NULL;
     char *new_state = vt->handle_event(&info, event, &plugin_error);
     json_object_object_add(response, "ok", json_object_new_boolean(1));

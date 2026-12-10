@@ -547,6 +547,36 @@ static json_object *base_request(FLoadedPlugin *plugin, const char *command,
   json_object_object_add(permissions, "storage",
                          json_object_new_boolean(plugin->perm_storage));
   json_object_object_add(request, "permissions", permissions);
+  /* Theme snapshot for the isolated host (ABI 2 plugins). Sent on every
+   * request so a light/dark switch reaches already-running workers without
+   * restarting them; the render cache key carries `dark` to match. */
+  {
+    const FolioPluginTheme *theme = f_plugins_theme();
+    if (theme != NULL) {
+      json_object *theme_json = json_object_new_object();
+      json_object_object_add(theme_json, "dark",
+                             json_object_new_boolean(theme->dark != 0));
+      json_object_object_add(theme_json, "scale",
+                             json_object_new_double(theme->scale));
+      struct {
+        const char *name;
+        const float *rgb;
+      } fields[] = {{"paper", theme->paper},
+                    {"window_bg", theme->window_bg},
+                    {"text", theme->text},
+                    {"text_secondary", theme->text_secondary},
+                    {"accent", theme->accent},
+                    {"border", theme->border}};
+      for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
+        json_object *rgb = json_object_new_array();
+        for (int c = 0; c < 3; c++) {
+          json_object_array_add(rgb, json_object_new_double(fields[i].rgb[c]));
+        }
+        json_object_object_add(theme_json, fields[i].name, rgb);
+      }
+      json_object_object_add(request, "theme", theme_json);
+    }
+  }
   return request;
 }
 
@@ -1176,9 +1206,11 @@ bool f_isolated_render_async(FLoadedPlugin *plugin, const char *block_type,
                             const char *block_id, const char *state_json,
                             cairo_t *cr, FRect rect, char **error) {
   FAsyncState *state = async_state(plugin, TRUE);
-  char *key = g_strdup_printf("%s|%s|%.17g|%.17g|%s", block_type, block_id,
+  const FolioPluginTheme *theme = f_plugins_theme();
+  char *key = g_strdup_printf("%s|%s|%.17g|%.17g|%s|%d", block_type, block_id,
                              rect.w, rect.h, state_json == NULL ? "{}"
-                                                                : state_json);
+                                                                : state_json,
+                             theme != NULL && theme->dark != 0 ? 1 : 0);
   FAsyncCacheEntry *cached = g_hash_table_lookup(state->cache, key);
   if (cached != NULL) {
     cached->last_used = ++state->clock;

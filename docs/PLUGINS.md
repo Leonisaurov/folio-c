@@ -54,7 +54,20 @@ char *handle_event(const FolioPluginBlock *block, const char *event_json,
 - `block->state_json` es el estado JSON actual del bloque.
 - `handle_event` devuelve un estado JSON nuevo (con `malloc`) o `NULL` si no
   cambia. El doble clic envía `{"type":"activate"}`.
-- Un descriptor o ABI incompatible se rechaza sin cargar símbolos a ciegas.
+- Un descriptor o ABI incompatible se rechaza sin cargar símbolos a ciegas:
+  se aceptan ABI 1 y 2 (el manifiesto declara `api = 1` o `api = 2`).
+
+### Tema visual (ABI 2)
+
+`block->theme` apunta a un `FolioPluginTheme` (papel, fondo de ventana,
+texto, texto secundario, acento y borde en RGB [0,1], más `dark` y `scale`)
+o es `NULL` en bloques ABI 1. Solo se entrega a plugins cuyo descriptor
+declara `abi_version >= 2`. El puntero solo es válido durante la llamada a
+`render`/`handle_event`. Al cambiar el tema claro/oscuro, Folio repinta sin
+reiniciar y la caché de renders aislados usa una clave distinta por tema.
+En Lua el mismo tema llega como `block.theme` (tablas `{r,g,b}` numéricas,
+aceptadas como color en cualquier campo de color) y en WASM mediante los
+imports `folio_theme_dark()` y `folio_theme_rgba(idx)`.
 
 Ejemplos funcionales en `plugins/examples/`: `counter`, `progress`, `clock`.
 

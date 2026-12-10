@@ -173,3 +173,12 @@ píxeles se repinta al llegar. Motivo: un plugin que cuelga, consume CPU o falla
 no puede congelar Folio. Consecuencia: la primera pintura ya no bloquea y, al
 permitir la caché de fuentes del sistema bajo Landlock, la inicialización de
 texto bajó de ~5 s a ~0,3 s medidos.
+## D-023 · Tema visual para plugins (ABI 2 aditiva)
+2026-12-10. Los plugins no recibían información de tema y se pintaban claros
+en modo oscuro. Se añade `FolioPluginTheme` como último campo de
+`FolioPluginBlock` (el prefijo ABI 1 no cambia), entregado solo a plugins con
+`abi_version >= 2` y `NULL` en caso contrario; el manifiesto acepta
+`api = 1|2`. El tema viaja por IPC al host aislado (sin acceso a X11),
+como `block.theme` en Lua y como imports `folio_theme_*` en WASM. La clave
+de caché de renders incluye `dark`; `notify::dark` repinta en vivo.
+

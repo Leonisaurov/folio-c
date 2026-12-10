@@ -13,6 +13,7 @@
 #include "core/toml.h"
 #include "plugins/isolate.h"
 #include "plugins/wasm_host.h"
+#include "render/theme.h"
 
 #include <sodium.h>
 
@@ -33,6 +34,40 @@ struct FPluginRegistry {
   GFunc changed;           /* UI repaint hook for async plugin renders */
   gpointer changed_data;
 };
+
+/* Current visual theme shared with every plugin backend (native ABI 2,
+ * Lua block.theme, WASM imports and the isolated host over IPC). Set from
+ * the window's light/dark state; NULL until the canvas first applies one. */
+static FolioPluginTheme current_theme = {0};
+static bool theme_ready = false;
+
+static void theme_copy3(float dst[3], const double src[3]) {
+  dst[0] = (float)src[0];
+  dst[1] = (float)src[1];
+  dst[2] = (float)src[2];
+}
+
+void f_plugins_set_theme_dark(bool dark) {
+  float scale = current_theme.scale;
+  FTheme theme = f_theme_for(dark);
+  theme_copy3(current_theme.paper, theme.paper_bg);
+  theme_copy3(current_theme.window_bg, theme.window_bg);
+  theme_copy3(current_theme.text, theme.text);
+  theme_copy3(current_theme.text_secondary, theme.text_secondary);
+  theme_copy3(current_theme.accent, theme.accent);
+  theme_copy3(current_theme.border, theme.border);
+  current_theme.dark = dark ? 1 : 0;
+  current_theme.scale = scale > 0 ? scale : 1.0f;
+  theme_ready = true;
+}
+
+void f_plugins_set_scale(double scale) {
+  current_theme.scale = (float)(scale > 0 ? scale : 1.0);
+}
+
+const FolioPluginTheme *f_plugins_theme(void) {
+  return theme_ready ? &current_theme : NULL;
+}
 
 /* ------------------------------------------------------------ lifecycle */
 
@@ -272,7 +307,8 @@ static void load_c_plugin(FLoadedPlugin *plugin) {
     return;
   }
   FolioPluginDescriptor *descriptor = symbol.descriptor();
-  if (descriptor == NULL || descriptor->abi_version != FOLIO_PLUGIN_ABI_VERSION) {
+  if (descriptor == NULL || descriptor->abi_version < FOLIO_PLUGIN_ABI_MIN ||
+      descriptor->abi_version > FOLIO_PLUGIN_ABI_VERSION) {
     plugin->error = g_strdup("ABI del descriptor incompatible");
     return;
   }
@@ -296,7 +332,8 @@ static void load_c_plugin(FLoadedPlugin *plugin) {
       break;
     }
     FolioPluginBlockType *vt = at_symbol.block_at(i);
-    if (vt == NULL || vt->abi_version != FOLIO_PLUGIN_ABI_VERSION ||
+    if (vt == NULL || vt->abi_version < FOLIO_PLUGIN_ABI_MIN ||
+        vt->abi_version > FOLIO_PLUGIN_ABI_VERSION ||
         vt->block_type == NULL || *vt->block_type == '\0') {
       continue;
     }
@@ -512,9 +549,38 @@ static bool lua_color_field(lua_State *L, int index, const char *field,
         ok = true;
       }
     }
+  } else if (lua_istable(L, -1)) {
+    /* Numeric {r,g,b} components in [0,1] (e.g. block.theme.paper). */
+    bool valid = true;
+    for (int i = 0; i < 3; i++) {
+      lua_rawgeti(L, -1, i + 1);
+      if (lua_isnumber(L, -1)) {
+        out[i] = CLAMP(lua_tonumber(L, -1), 0.0, 1.0);
+      } else {
+        valid = false;
+      }
+      lua_pop(L, 1);
+    }
+    ok = valid;
   }
   lua_pop(L, 1);
   return ok;
+}
+
+/* Theme-aware default color: plugin-specified colors still win via
+ * lua_color_field afterwards; this only replaces the old fixed light
+ * fallbacks so dark mode stays readable. */
+static void theme_or(double dst[3], const float *theme_rgb, double r, double g,
+                     double b) {
+  if (theme_ready && theme_rgb != NULL) {
+    dst[0] = theme_rgb[0];
+    dst[1] = theme_rgb[1];
+    dst[2] = theme_rgb[2];
+  } else {
+    dst[0] = r;
+    dst[1] = g;
+    dst[2] = b;
+  }
 }
 
 static void draw_lua_text(lua_State *L, int index, cairo_t *cr) {
@@ -526,7 +592,8 @@ static void draw_lua_text(lua_State *L, int index, cairo_t *cr) {
   double y = lua_number_field(L, index, "y", 0);
   double size = lua_number_field(L, index, "size", 12);
   char *weight = lua_string_field(L, index, "weight");
-  double color[3] = {0.12, 0.12, 0.12};
+  double color[3];
+  theme_or(color, theme_ready ? current_theme.text : NULL, 0.12, 0.12, 0.12);
   lua_color_field(L, index, "color", color);
 
   PangoLayout *layout = pango_cairo_create_layout(cr);
@@ -591,7 +658,8 @@ static bool draw_lua_node(lua_State *L, int index, cairo_t *cr) {
     double y1 = lua_number_field(L, index, "y1", 0);
     double x2 = lua_number_field(L, index, "x2", 0);
     double y2 = lua_number_field(L, index, "y2", 0);
-    double color[3] = {0.12, 0.12, 0.12};
+    double color[3];
+  theme_or(color, theme_ready ? current_theme.text : NULL, 0.12, 0.12, 0.12);
     lua_color_field(L, index, "color", color);
     double line_width = lua_number_field(L, index, "line_width", 1.0);
     cairo_set_source_rgb(cr, color[0], color[1], color[2]);
@@ -605,9 +673,13 @@ static bool draw_lua_node(lua_State *L, int index, cairo_t *cr) {
     double w = lua_number_field(L, index, "w", 100);
     double h = lua_number_field(L, index, "h", 10);
     double value = CLAMP(lua_number_field(L, index, "value", 0), 0.0, 1.0);
-    double color[3] = {0.21, 0.52, 0.89};
+    double color[3];
+    theme_or(color, theme_ready ? current_theme.accent : NULL, 0.21, 0.52,
+             0.89);
     lua_color_field(L, index, "color", color);
-    double background[3] = {0.88, 0.88, 0.86};
+    double background[3];
+    theme_or(background, theme_ready ? current_theme.border : NULL, 0.88, 0.88,
+             0.86);
     lua_color_field(L, index, "background", background);
     cairo_set_source_rgb(cr, background[0], background[1], background[2]);
     cairo_rectangle(cr, x, y, w, h);
@@ -711,6 +783,31 @@ static void push_block_table(lua_State *L, const char *plugin_id,
   push_json(L, state);
   json_object_put(state);
   lua_setfield(L, -2, "state");
+  if (theme_ready) {
+    lua_createtable(L, 0, 8);
+    lua_pushboolean(L, current_theme.dark != 0);
+    lua_setfield(L, -2, "dark");
+    lua_pushnumber(L, current_theme.scale);
+    lua_setfield(L, -2, "scale");
+    struct {
+      const char *name;
+      const float *rgb;
+    } fields[] = {{"paper", current_theme.paper},
+                  {"window_bg", current_theme.window_bg},
+                  {"text", current_theme.text},
+                  {"text_secondary", current_theme.text_secondary},
+                  {"accent", current_theme.accent},
+                  {"border", current_theme.border}};
+    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
+      lua_createtable(L, 3, 0);
+      for (int c = 0; c < 3; c++) {
+        lua_pushnumber(L, fields[i].rgb[c]);
+        lua_rawseti(L, -2, c + 1);
+      }
+      lua_setfield(L, -2, fields[i].name);
+    }
+    lua_setfield(L, -2, "theme");
+  }
 }
 
 static bool lua_render(FLoadedPlugin *plugin, const char *block_type,
@@ -880,7 +977,8 @@ static void load_plugin(FPluginRegistry *registry, FVault *vault,
   }
 
   int64_t api = f_toml_get_int(manifest, "api", 1);
-  if (api != (int64_t)FOLIO_PLUGIN_ABI_VERSION) {
+  if (api < (int64_t)FOLIO_PLUGIN_ABI_MIN ||
+      api > (int64_t)FOLIO_PLUGIN_ABI_VERSION) {
     plugin->error = g_strdup_printf(
         "API %" G_GINT64_FORMAT " no soportada (host: %u)", api,
         FOLIO_PLUGIN_ABI_VERSION);
@@ -1044,6 +1142,9 @@ bool f_plugins_render(FPluginRegistry *registry, const char *plugin_id,
   }
   FolioPluginBlock info = {FOLIO_PLUGIN_ABI_VERSION, block_id, plugin_id,
                            block_type, state_json, rect.w, rect.h};
+  info.abi_version = block->vt->abi_version;
+  info.theme = (block->vt->abi_version >= 2 && theme_ready) ? &current_theme
+                                                           : NULL;
   cairo_save(cr);
   cairo_translate(cr, rect.x, rect.y);
   cairo_rectangle(cr, 0, 0, rect.w, rect.h);
@@ -1092,6 +1193,9 @@ char *f_plugins_event(FPluginRegistry *registry, const char *plugin_id,
   }
   FolioPluginBlock info = {FOLIO_PLUGIN_ABI_VERSION, block_id, plugin_id,
                            block_type, state_json, 0, 0};
+  info.abi_version = block->vt->abi_version;
+  info.theme = (block->vt->abi_version >= 2 && theme_ready) ? &current_theme
+                                                           : NULL;
   char *plugin_error = NULL;
   char *state = block->vt->handle_event(&info, event_json, &plugin_error);
   if (plugin_error != NULL) {

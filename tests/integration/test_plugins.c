@@ -109,6 +109,74 @@ static void test_c_plugin_renders_and_handles_events(void) {
   g_free(dir);
 }
 
+static double surface_luminance(cairo_surface_t *surface, int x, int y) {
+  cairo_surface_flush(surface);
+  unsigned char *data = cairo_image_surface_get_data(surface);
+  int stride = cairo_image_surface_get_stride(surface);
+  unsigned char *pixel = data + y * stride + x * 4;
+  /* Sum is order-independent for ARGB32 channel layout. */
+  return (pixel[0] + pixel[1] + pixel[2]) / 765.0;
+}
+
+static double render_counter_bg(FPluginRegistry *registry) {
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 200, 120);
+  cairo_t *cr = cairo_create(surface);
+  char *render_error = NULL;
+  bool rendered = f_plugins_render(registry, "org.folio.counter", "counter",
+                                   "b1", "{\"count\":1}", cr,
+                                   f_rect(0, 0, 200, 120), &render_error);
+  g_assert_true(rendered);
+  g_assert_null(render_error);
+  double lum = surface_luminance(surface, 190, 60);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  return lum;
+}
+
+static void test_plugin_theme_propagates(void) {
+  char *dir = NULL;
+  FVault *vault = make_vault(&dir);
+  const char *plugins = build_plugins_dir();
+  char *manifest = g_build_filename(plugins, "counter-manifest.toml", NULL);
+  char *module = g_build_filename(plugins, "counter.so", NULL);
+  install_plugin(dir, "org.folio.counter", manifest, "counter.so", module);
+  g_free(manifest);
+  g_free(module);
+
+  GError *error = NULL;
+  FPluginRegistry *registry = f_plugins_load(vault, true, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(f_plugins_find(registry, "org.folio.counter"));
+
+  /* Same plugin, same state: only the shared theme switches. The counter
+   * paints its background from block.theme (ABI 2), so the sampled pixel
+   * must follow the theme in both the direct and isolated paths. */
+  f_plugins_set_theme_dark(false);
+  const FolioPluginTheme *light = f_plugins_theme();
+  g_assert_nonnull(light);
+  g_assert_cmpint(light->dark, ==, 0);
+  double light_bg = render_counter_bg(registry);
+  g_assert_cmpfloat(light_bg, >, 0.7);
+
+  f_plugins_set_theme_dark(true);
+  const FolioPluginTheme *dark = f_plugins_theme();
+  g_assert_nonnull(dark);
+  g_assert_cmpint(dark->dark, ==, 1);
+  /* Cache key includes dark: no stale light bitmap is served. */
+  double dark_bg = render_counter_bg(registry);
+  g_assert_cmpfloat(dark_bg, <, 0.35);
+  g_assert_cmpfloat(dark_bg, <, light_bg - 0.3);
+
+  f_plugins_set_theme_dark(false); /* restore global state for other tests */
+  f_plugins_free(registry);
+  f_vault_free(vault);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
 static void test_lua_plugin_renders_and_handles_events(void) {
   char *dir = NULL;
   FVault *vault = make_vault(&dir);
@@ -215,6 +283,7 @@ static void test_broken_plugin_does_not_block_others(void) {
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/plugins/c", test_c_plugin_renders_and_handles_events);
+  g_test_add_func("/plugins/theme", test_plugin_theme_propagates);
   g_test_add_func("/plugins/lua", test_lua_plugin_renders_and_handles_events);
   g_test_add_func("/plugins/broken", test_broken_plugin_does_not_block_others);
   return g_test_run();
