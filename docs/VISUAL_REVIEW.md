@@ -183,3 +183,33 @@ distinguía (ahora en negrita cuando `header=true`).
 DSSIM. Ejemplo real antes/después del ajuste de selección: 1513 píxeles
 cambiados, SSIM 0.0038, PHASH 0.094 → «perceptualmente igual» pero con cambios
 localizados; la captura posterior (workspace12) confirma el fondo de selección.
+
+## Auditoría final RC1 (2026-12-10)
+
+Informe: `artifacts/reviews/junie-visual-rc1final.json`. Capturas:
+`artifacts/visual/rc1-final/` (workspace, editor con barra de formato,
+selección, preferencias, grupo, oscuro, 800×600 y `sequence.gif`).
+
+Junie no encontró defectos altos. Hallazgos y resolución:
+
+- **Media (resuelto)**: a 800×600 la barra de herramientas se recortaba por
+  la derecha y el panel del editor desbordaba la ventana. Causas: toolbar
+  sin desplazar, etiquetas de estado sin elipsar (un UUID de error fijaba
+  el ancho mínimo) y la página vacía del stack (320 px). Corrección:
+  toolbar en `GtkScrolledWindow` horizontal con contenido mínimo 0,
+  etiquetas de estado y de la página vacía elipsadas/acotadas y
+  `width-chars=4` en la entrada de título. Verificado con captura a
+  800×600 posterior: papelera visible, toolbar desplazable y lienzo
+  encuadrado por fit.
+- **Baja (resuelto en parte)**: iconos fantasma de agrupación. El botón
+  «Desagrupar» ahora solo existe visible cuando la selección es un grupo;
+  «Agrupar»/«Alinear» quedan deshabilitados con el aspecto estándar de
+  Adwaita (decisión: no ocultar comandos descubribles de la barra).
+- **Baja (artefacto de entorno, sin cambio)**: en Preferencias Junie echó
+  en falta título visible y separación. El diálogo sí tiene título
+  («Preferencias»), márgenes de 18 px y es modal; en Xvfb sin window
+  manager no hay barra de título que lo muestre. En un escritorio real el
+  título se ve. Sin cambio de código.
+
+Confirmados correctos por Junie: barra de formato legible sin solapes,
+contorno y asa del grupo, tema oscuro coherente.

@@ -2,6 +2,7 @@
 # Runs Folio inside a private Xvfb display and captures a screenshot.
 # Usage: scripts/capture.sh <vault> <output-dir> [scenario-commands.sh]
 set -euo pipefail
+ulimit -c 4096 # LOGS_PROBLEM: cap any core from the captured app instance
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VAULT="${1:?falta la bóveda}"

@@ -977,8 +977,11 @@ static void on_selection_changed(FCanvas *canvas, FWindow *self) {
   gtk_widget_set_sensitive(self->align_button, selected->len >= 2);
   gtk_widget_set_sensitive(self->group_button, selected->len >= 2);
   g_ptr_array_unref(selected);
-  gtk_widget_set_sensitive(self->ungroup_button,
-                           f_canvas_selection_is_group(self->canvas));
+  /* Desagrupar only exists for a group selection: hidden otherwise instead
+   * of a ghosted insensitive icon (visual audit finding). */
+  bool is_group = f_canvas_selection_is_group(self->canvas);
+  gtk_widget_set_sensitive(self->ungroup_button, is_group);
+  gtk_widget_set_visible(self->ungroup_button, is_group);
 }
 
 static void on_group_selection(GtkButton *button, FWindow *self) {
@@ -2416,6 +2419,7 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_widget_set_margin_bottom(note_header, 4);
   self->title_entry = gtk_entry_new();
   gtk_entry_set_placeholder_text(GTK_ENTRY(self->title_entry), "Sin título");
+  g_object_set(self->title_entry, "width-chars", 4, NULL);
   gtk_widget_set_hexpand(self->title_entry, TRUE);
   g_signal_connect(self->title_entry, "changed",
                    G_CALLBACK(on_title_changed), self);
@@ -2516,6 +2520,7 @@ static GtkWidget *build_workspace(FWindow *self) {
   set_accessible_label(self->ungroup_button, "Desagrupar");
   gtk_widget_add_css_class(self->ungroup_button, "flat");
   gtk_widget_set_sensitive(self->ungroup_button, FALSE);
+  gtk_widget_set_visible(self->ungroup_button, FALSE);
   g_signal_connect(self->ungroup_button, "clicked",
                    G_CALLBACK(on_ungroup_selection), self);
   gtk_box_append(GTK_BOX(toolbar), self->ungroup_button);
@@ -2536,7 +2541,18 @@ static GtkWidget *build_workspace(FWindow *self) {
   }
   gtk_popover_set_child(GTK_POPOVER(self->align_popover), align_box);
   gtk_widget_set_parent(self->align_popover, self->align_button);
-  gtk_box_append(GTK_BOX(editor_pane), toolbar);
+  /* At narrow widths the toolbar would clip its right-hand controls
+   * (verified at 800x600): let it scroll horizontally instead. */
+  GtkWidget *toolbar_scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(toolbar_scroll),
+                                 GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+  gtk_widget_set_hexpand(toolbar_scroll, TRUE);
+  gtk_scrolled_window_set_min_content_width(
+      GTK_SCROLLED_WINDOW(toolbar_scroll), 0);
+  gtk_scrolled_window_set_min_content_height(
+      GTK_SCROLLED_WINDOW(toolbar_scroll), 0);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(toolbar_scroll), toolbar);
+  gtk_box_append(GTK_BOX(editor_pane), toolbar_scroll);
 
   self->canvas = f_canvas_new();
   self->canvas_widget = GTK_WIDGET(self->canvas);
@@ -2565,9 +2581,14 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_widget_set_valign(empty_editor, GTK_ALIGN_CENTER);
   GtkWidget *empty_title = gtk_label_new("No hay ninguna nota abierta");
   gtk_widget_add_css_class(empty_title, "title-3");
+  gtk_label_set_ellipsize(GTK_LABEL(empty_title), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(empty_title), 40);
   self->editor_empty_hint =
       gtk_label_new("Selecciona una nota del panel central o crea una nueva.");
   gtk_widget_add_css_class(self->editor_empty_hint, "caption");
+  gtk_label_set_ellipsize(GTK_LABEL(self->editor_empty_hint),
+                         PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(self->editor_empty_hint), 40);
   gtk_box_append(GTK_BOX(empty_editor), empty_title);
   gtk_box_append(GTK_BOX(empty_editor), self->editor_empty_hint);
   gtk_stack_add_named(GTK_STACK(self->editor_stack), empty_editor, "empty");
@@ -2590,8 +2611,13 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_widget_set_margin_bottom(status_bar, 3);
   self->status_label = gtk_label_new("Sin nota");
   gtk_label_set_xalign(GTK_LABEL(self->status_label), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(self->status_label), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(self->status_label), 60);
+  gtk_widget_set_hexpand(self->status_label, TRUE);
   gtk_widget_add_css_class(self->status_label, "caption");
   self->save_label = gtk_label_new("");
+  gtk_label_set_ellipsize(GTK_LABEL(self->save_label), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(self->save_label), 30);
   gtk_widget_add_css_class(self->save_label, "caption");
   gtk_box_append(GTK_BOX(status_bar), self->status_label);
   gtk_box_append(GTK_BOX(status_bar), self->save_label);
