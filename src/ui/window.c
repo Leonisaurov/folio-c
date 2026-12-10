@@ -18,6 +18,7 @@
 #include "store/assets.h"
 #include "store/atomic.h"
 #include "store/backup.h"
+#include "store/doctor.h"
 #include "store/repository.h"
 #include "store/watcher.h"
 
@@ -510,6 +511,8 @@ static void flush_save(FWindow *self) {
   if (f_repository_save_note(self->repository, self->book_id, self->note,
                              &error)) {
     self->dirty = false;
+    f_vault_clear_recovery(f_repository_vault(self->repository),
+                           self->note->id);
     g_free(self->note_disk_hash);
     self->note_disk_hash = current_note_hash(self);
     char *stamp = f_time_now_rfc3339();
@@ -557,6 +560,12 @@ static gboolean state_timeout_cb(gpointer data) {
 
 static void schedule_save(FWindow *self) {
   self->dirty = true;
+  /* Immediate recovery snapshot: if the process dies before the autosave,
+   * the edit is offered again when the note is reopened. */
+  if (self->note != NULL && self->repository != NULL) {
+    (void)f_vault_write_recovery(f_repository_vault(self->repository),
+                                 self->note, NULL);
+  }
   gtk_label_set_text(GTK_LABEL(self->save_label), "Editando…");
   int64_t delay = f_settings_int(self->settings, "editor.autosave_ms", 800);
   if (delay < 100) {
@@ -611,6 +620,23 @@ static void open_note(FWindow *self, const char *book_id, const char *note_id) {
     }
     return;
   }
+  /* A newer recovery snapshot wins over the last saved version. */
+  bool recovered = false;
+  {
+    GError *recovery_error = NULL;
+    FNote *recovery = f_vault_read_recovery(
+        f_repository_vault(self->repository), note_id, &recovery_error);
+    g_clear_error(&recovery_error);
+    if (recovery != NULL) {
+      if (g_strcmp0(recovery->updated_at, note->updated_at) > 0) {
+        f_note_free(note);
+        note = recovery;
+        recovered = true;
+      } else {
+        f_note_free(recovery);
+      }
+    }
+  }
   f_note_free(self->note);
   self->note = note;
   g_free(self->book_id);
@@ -635,6 +661,10 @@ static void open_note(FWindow *self, const char *book_id, const char *note_id) {
   g_free(self->note_disk_hash);
   self->note_disk_hash = current_note_hash(self);
   gtk_label_set_text(GTK_LABEL(self->save_label), "Guardado");
+  if (recovered) {
+    set_status(self, "Recuperada una edición no guardada");
+    schedule_save(self);
+  }
   /* Keep the note list in sync: the opened note must be the selected row. */
   for (GtkWidget *row = gtk_widget_get_first_child(self->note_list);
        row != NULL; row = gtk_widget_get_next_sibling(row)) {

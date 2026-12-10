@@ -107,14 +107,13 @@ integración y adversariales) más ASan/UBSan.
 
 ## Pendiente (priorizado)
 
-- Journal de operaciones multiarchivo y recuperación; cuarentena de archivos
-  corruptos.
 - Auditoría visual integral con Junie y optimización medida en uso real.
+- Validación definitiva y matriz final de entrega.
 
 ## Siguiente paso
 
-Auditoría visual integral con Junie (capturas reales por área) y corrección de
-hallazgos; después rendimiento medido y validación definitiva.
+Medición de rendimiento en uso real (arranque, memoria, notas de
+100–10 000 bloques) y validación definitiva con sanitizadores.
 
 ## Reanudar
 

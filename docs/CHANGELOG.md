@@ -1,5 +1,16 @@
 # Changelog
 
+## Journal, recuperación y cuarentena · 2026-12-10
+
+### Añadido
+- Journal de recuperación: cada edición escribe al instante una instantánea
+  en `.folio/recovery/<nota>.json` (cifrada si la bóveda lo está); al guardar
+  se limpia y, si el proceso muere antes, al reabrir la nota se ofrece la
+  edición recuperada («Recuperada una edición no guardada») y se persiste.
+- `folio doctor --repair`: mueve las notas corruptas a
+  `.folio/quarantine/<uuid>-<nombre>` (nunca las borra) e informa de
+  temporales huérfanos conservados. Pruebas en `test_doctor`.
+
 ## Auditoría visual integral y correcciones · 2026-12-10
 
 ### Corregido

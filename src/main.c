@@ -7,6 +7,7 @@
 #include "core/model.h"
 #include "diagnostics/diagnostics.h"
 #include "core/time.h"
+#include "store/doctor.h"
 #include "store/repository.h"
 #include "store/vault.h"
 #include "ui/app.h"
@@ -23,7 +24,8 @@ static void print_help(void) {
       "  folio vault encrypt --vault RUTA  Cifra una bóveda existente\n"
       "  folio vault decrypt --vault RUTA  Descifra una bóveda\n"
       "  folio vault recovery --vault RUTA  Muestra la frase de recuperación\n"
-      "  folio doctor --vault RUTA        Valida la bóveda\n"
+      "  folio doctor --vault RUTA [--repair]  Valida la bóveda y, con\n"
+      "                               --repair, pone las notas corruptas en cuarentena\n"
       "  folio index --vault RUTA         Reconstruye el índice de búsqueda\n"
       "  folio search --vault RUTA TEXTO  Busca notas\n"
       "  folio export --vault RUTA --out ARCHIVO [--format md|html|pdf]\n"
@@ -250,6 +252,39 @@ static int command_doctor(int argc, char **argv) {
       return 1;
     }
     g_free(password);
+  }
+  bool repair = false;
+  for (int i = 2; i < argc; i++) {
+    if (strcmp(argv[i], "--repair") == 0) {
+      repair = true;
+    }
+  }
+  if (repair) {
+    FDoctorReport *report = f_doctor_scan(vault, TRUE, &error);
+    if (report == NULL) {
+      g_printerr("error: %s\n",
+                 error == NULL ? "?" : error->message);
+      g_clear_error(&error);
+      f_vault_free(vault);
+      return 1;
+    }
+    for (guint i = 0; i < report->quarantined->len; i++) {
+      g_print("cuarentena: %s\n",
+              (const char *)g_ptr_array_index(report->quarantined, i));
+    }
+    for (guint i = 0; i < report->orphan_tmps->len; i++) {
+      g_print("temporal huérfano (conservado): %s\n",
+              (const char *)g_ptr_array_index(report->orphan_tmps, i));
+    }
+    g_print("Bóveda: %s\nLibros: %u\nNotas válidas: %u\nCorruptas en "
+            "cuarentena: %u\n",
+            f_vault_root(vault), report->books, report->notes_ok,
+            report->corrupt);
+    guint quarantined = report->quarantined->len;
+    guint corrupt = report->corrupt;
+    f_doctor_report_free(report);
+    f_vault_free(vault);
+    return quarantined == corrupt ? 0 : 1;
   }
   GPtrArray *books = f_vault_list_books(vault, &error);
   guint notes = 0;

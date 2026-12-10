@@ -43,8 +43,8 @@ documentado).
 | Versiones por nota (últimas 20) | CI | Hecho | `.folio/versions/<id>/` |
 | Backups por hardlink | CI | Hecho | `store/backup.c`; manifiesto con BLAKE3, verificación y restauración a carpeta nueva, política automática configurable |
 | Watcher de cambios externos | CI | Hecho | `store/watcher.c`: inotify con reserva de sondeo; recarga/conflicto en la UI |
-| Journal de operaciones multiarchivo y recuperación | CI | Pendiente | La escritura atómica por archivo sí está |
-| Cuarentena de archivos corruptos | CI | Pendiente | |
+| Journal de operaciones multiarchivo y recuperación | CI | Hecho | Instantáneas `.folio/recovery/<id>.json` al editar, limpieza al guardar y recuperación al abrir si son más nuevas que el disco |
+| Cuarentena de archivos corruptos | CI | Hecho | `folio doctor --repair` mueve corruptas a `.folio/quarantine` (nunca borra) |
 | Cifrado de bóveda Argon2id + XChaCha20-Poly1305 | CI | Hecho | `store/crypto.c`; abre y escribe bóvedas cifradas del original (compatibilidad bidireccional probada) |
 | Frase de recuperación BIP39 (24 palabras) | CI | Pendiente | El keyring ya guarda `recovery_hash`; falta la lista de palabras |
 | Importar notas existentes de la bóveda original | CI | Hecho | El formato es el mismo; `test_store` lee y escribe JSON real |

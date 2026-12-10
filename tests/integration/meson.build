@@ -3,6 +3,7 @@ integration_tests = [
   'test_plugins',
   'test_backup',
   'test_watcher',
+  'test_doctor',
 ]
 
 foreach name : integration_tests
