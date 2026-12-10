@@ -5,6 +5,7 @@
 # notas de distinto tamaño. Uso:
 #   tools/perf_measure.sh [vault] [repeticiones]
 set -euo pipefail
+ulimit -c 4096 # LOGS_PROBLEM: cap any core from the measured app
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VAULT="${1:-$ROOT/artifacts/visual/audit-vault}"

@@ -90,7 +90,9 @@ ui_sources = files(
 ui_deps = [folio_core_dep, gtk_dep, adw_dep, gdkpixbuf_dep, pangocairo_dep, cairo_dep]
 ui_args = []
 if get_option('web').allowed() and webkit_dep.found()
-  ui_deps += webkit_dep
+  # Headers at compile time only: libwebkitgtk is dlopen'ed lazily at first
+  # web view (see canvas.c), so it must not become a DT_NEEDED dependency.
+  ui_deps += webkit_dep.partial_dependency(compile_args: true, includes: true)
   ui_args += '-DFOLIO_HAVE_WEB'
 endif
 

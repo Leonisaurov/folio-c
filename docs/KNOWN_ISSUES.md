@@ -22,7 +22,11 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
   que el editor inline no sabe representar; si el texto no cambia se conservan
   intactos.
 - La accesibilidad AT-SPI del lienzo (dibujado con Cairo) no está expuesta.
-- El RSS con WebKit enlazado es ~36 MB mayor incluso sin vistas web (D-012).
+- El coste de WebKit sin abrir ninguna vista web se redujo con carga
+  diferida (`dlopen` en el primer uso, sin `DT_NEEDED`): −15 MB de
+  RSS/PSS medidos en el árbol (antes ~36 MB estimados con enlace directo).
+  Al abrir una vista web se paga el coste completo de la biblioteca y su
+  proceso hijo, como antes.
 - El arranque en Xvfb/llvmpipe tarda ~3,4 s, dominado por GTK/Mesa; en un
   escritorio real con GPU no aplica.
 - La vista web usa el contexto por defecto de WebKitGTK (no hay gestor de

@@ -2053,6 +2053,103 @@ void f_canvas_schedule_fit_all(FCanvas *canvas) {
 }
 
 #ifdef FOLIO_HAVE_WEB
+/* WebKit is loaded lazily on first use (dlopen via GModule) instead of being
+ * a DT_NEEDED dependency: linking it directly maps ~36 MB of libraries even
+ * for users who never open a web block. Headers are still needed at compile
+ * time; if the library is absent at runtime, web blocks degrade to their
+ * card (open_web reports the view unavailable). The module is deliberately
+ * never unloaded while the process lives. */
+typedef struct {
+  WebKitWebView *(*web_view_new)(void);
+  WebKitSettings *(*web_view_get_settings)(WebKitWebView *);
+  void (*web_view_load_uri)(WebKitWebView *, const gchar *);
+  void (*web_view_stop_loading)(WebKitWebView *);
+  WebKitNetworkSession *(*web_view_get_network_session)(WebKitWebView *);
+  WebKitWebsiteDataManager *(*network_session_get_website_data_manager)(
+      WebKitNetworkSession *);
+  void (*website_data_manager_clear)(WebKitWebsiteDataManager *, guint64, gint,
+                                     GCancellable *, GAsyncReadyCallback,
+                                     gpointer);
+  void (*permission_request_deny)(WebKitPermissionRequest *);
+  void (*policy_decision_ignore)(WebKitPolicyDecision *);
+  gboolean (*response_is_mime_type_supported)(WebKitResponsePolicyDecision *);
+  void (*settings_set_allow_file_access)(WebKitSettings *, gboolean);
+  void (*settings_set_allow_universal_access)(WebKitSettings *, gboolean);
+  void (*settings_set_enable_developer_extras)(WebKitSettings *, gboolean);
+  void (*settings_set_enable_media_stream)(WebKitSettings *, gboolean);
+  void (*settings_set_enable_webrtc)(WebKitSettings *, gboolean);
+  void (*settings_set_javascript_can_access_clipboard)(WebKitSettings *,
+                                                       gboolean);
+  void (*settings_set_javascript_can_open_windows)(WebKitSettings *, gboolean);
+  GType (*web_view_get_type)(void);
+  GType (*response_policy_decision_get_type)(void);
+} FWebKitApi;
+
+static FWebKitApi wk_api;
+static bool wk_loaded = false;
+static bool wk_failed = false;
+
+#define WK_WEB_VIEW(object)                                                    \
+  ((WebKitWebView *)g_type_check_instance_cast(                                \
+      (GTypeInstance *)(object), wk_api.web_view_get_type()))
+#define WK_RESPONSE_POLICY_DECISION(object)                                    \
+  ((WebKitResponsePolicyDecision *)g_type_check_instance_cast(                 \
+      (GTypeInstance *)(object), wk_api.response_policy_decision_get_type()))
+
+static bool ensure_webkit_loaded(void) {
+  if (wk_loaded) {
+    return true;
+  }
+  if (wk_failed) {
+    return false;
+  }
+  GModule *module = g_module_open("libwebkitgtk-6.0.so.4", G_MODULE_BIND_LAZY);
+  if (module == NULL) {
+    wk_failed = true;
+    g_debug("folio: libwebkitgtk-6.0 no disponible: %s",
+            g_module_error() != NULL ? g_module_error() : "(sin detalle)");
+    return false;
+  }
+#define WK_RESOLVE(field, symbol)                                              \
+  if (!g_module_symbol(module, symbol, (gpointer *)&wk_api.field)) {           \
+    g_module_close(module);                                                    \
+    wk_failed = true;                                                          \
+    g_debug("folio: falta %s en libwebkitgtk-6.0", symbol);                    \
+    return false;                                                              \
+  }
+  WK_RESOLVE(web_view_new, "webkit_web_view_new")
+  WK_RESOLVE(web_view_get_settings, "webkit_web_view_get_settings")
+  WK_RESOLVE(web_view_load_uri, "webkit_web_view_load_uri")
+  WK_RESOLVE(web_view_stop_loading, "webkit_web_view_stop_loading")
+  WK_RESOLVE(web_view_get_network_session, "webkit_web_view_get_network_session")
+  WK_RESOLVE(network_session_get_website_data_manager,
+             "webkit_network_session_get_website_data_manager")
+  WK_RESOLVE(website_data_manager_clear, "webkit_website_data_manager_clear")
+  WK_RESOLVE(permission_request_deny, "webkit_permission_request_deny")
+  WK_RESOLVE(policy_decision_ignore, "webkit_policy_decision_ignore")
+  WK_RESOLVE(response_is_mime_type_supported,
+             "webkit_response_policy_decision_is_mime_type_supported")
+  WK_RESOLVE(settings_set_allow_file_access,
+             "webkit_settings_set_allow_file_access_from_file_urls")
+  WK_RESOLVE(settings_set_allow_universal_access,
+             "webkit_settings_set_allow_universal_access_from_file_urls")
+  WK_RESOLVE(settings_set_enable_developer_extras,
+             "webkit_settings_set_enable_developer_extras")
+  WK_RESOLVE(settings_set_enable_media_stream,
+             "webkit_settings_set_enable_media_stream")
+  WK_RESOLVE(settings_set_enable_webrtc, "webkit_settings_set_enable_webrtc")
+  WK_RESOLVE(settings_set_javascript_can_access_clipboard,
+             "webkit_settings_set_javascript_can_access_clipboard")
+  WK_RESOLVE(settings_set_javascript_can_open_windows,
+             "webkit_settings_set_javascript_can_open_windows_automatically")
+  WK_RESOLVE(web_view_get_type, "webkit_web_view_get_type")
+  WK_RESOLVE(response_policy_decision_get_type,
+             "webkit_response_policy_decision_get_type")
+#undef WK_RESOLVE
+  wk_loaded = true;
+  return true;
+}
+
 static void web_close_clicked(GtkButton *button, FCanvas *self) {
   f_canvas_close_web(self);
 }
@@ -2062,7 +2159,7 @@ static void web_close_clicked(GtkButton *button, FCanvas *self) {
 static gboolean web_permission_request(WebKitWebView *view,
                                        WebKitPermissionRequest *request,
                                        gpointer user_data) {
-  webkit_permission_request_deny(request);
+  wk_api.permission_request_deny(request);
   return TRUE;
 }
 
@@ -2071,14 +2168,14 @@ static gboolean web_decide_policy(WebKitWebView *view,
                                   WebKitPolicyDecisionType type,
                                   gpointer user_data) {
   if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
-    webkit_policy_decision_ignore(decision);
+    wk_api.policy_decision_ignore(decision);
     return TRUE;
   }
   if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
     WebKitResponsePolicyDecision *response =
-        WEBKIT_RESPONSE_POLICY_DECISION(decision);
-    if (!webkit_response_policy_decision_is_mime_type_supported(response)) {
-      webkit_policy_decision_ignore(decision);
+        WK_RESPONSE_POLICY_DECISION(decision);
+    if (!wk_api.response_is_mime_type_supported(response)) {
+      wk_api.policy_decision_ignore(decision);
       return TRUE;
     }
   }
@@ -2105,22 +2202,27 @@ static void ensure_web_container(FCanvas *self) {
   g_signal_connect(close, "clicked", G_CALLBACK(web_close_clicked), self);
   gtk_box_append(GTK_BOX(bar), close);
   gtk_box_append(GTK_BOX(self->web_container), bar);
-  self->web_view = webkit_web_view_new();
-  WebKitSettings *settings =
-      webkit_web_view_get_settings(WEBKIT_WEB_VIEW(self->web_view));
-  webkit_settings_set_allow_file_access_from_file_urls(settings, FALSE);
-  webkit_settings_set_allow_universal_access_from_file_urls(settings, FALSE);
-  webkit_settings_set_enable_developer_extras(settings, FALSE);
-  webkit_settings_set_enable_media_stream(settings, FALSE);
-  webkit_settings_set_enable_webrtc(settings, FALSE);
-  webkit_settings_set_javascript_can_access_clipboard(settings, FALSE);
-  webkit_settings_set_javascript_can_open_windows_automatically(settings, FALSE);
-  g_signal_connect(self->web_view, "permission-request",
-                   G_CALLBACK(web_permission_request), self);
-  g_signal_connect(self->web_view, "decide-policy",
-                   G_CALLBACK(web_decide_policy), self);
-  gtk_widget_set_vexpand(self->web_view, TRUE);
-  gtk_box_append(GTK_BOX(self->web_container), self->web_view);
+  if (ensure_webkit_loaded()) {
+    self->web_view = (GtkWidget *)wk_api.web_view_new();
+    WebKitSettings *settings =
+        wk_api.web_view_get_settings(WK_WEB_VIEW(self->web_view));
+    wk_api.settings_set_allow_file_access(settings, FALSE);
+    wk_api.settings_set_allow_universal_access(settings, FALSE);
+    wk_api.settings_set_enable_developer_extras(settings, FALSE);
+    wk_api.settings_set_enable_media_stream(settings, FALSE);
+    wk_api.settings_set_enable_webrtc(settings, FALSE);
+    wk_api.settings_set_javascript_can_access_clipboard(settings, FALSE);
+    wk_api.settings_set_javascript_can_open_windows(settings, FALSE);
+    g_signal_connect(self->web_view, "permission-request",
+                     G_CALLBACK(web_permission_request), self);
+    g_signal_connect(self->web_view, "decide-policy",
+                     G_CALLBACK(web_decide_policy), self);
+    gtk_widget_set_vexpand(self->web_view, TRUE);
+    gtk_box_append(GTK_BOX(self->web_container), self->web_view);
+  } else {
+    gtk_label_set_text(GTK_LABEL(self->web_label),
+                       "WebKit no disponible en este sistema");
+  }
   gtk_widget_set_visible(self->web_container, FALSE);
   gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), self->web_container);
 }
@@ -2143,8 +2245,10 @@ bool f_canvas_open_web(FCanvas *canvas, const char *block_id) {
       (int)MAX(rect.w * canvas->viewport.scale, 420.0),
       (int)MAX(rect.h * canvas->viewport.scale, 320.0));
   gtk_label_set_text(GTK_LABEL(canvas->web_label), block->content.web.url);
-  webkit_web_view_load_uri(WEBKIT_WEB_VIEW(canvas->web_view),
-                           block->content.web.url);
+  if (canvas->web_view != NULL) {
+    wk_api.web_view_load_uri(WK_WEB_VIEW(canvas->web_view),
+                             block->content.web.url);
+  }
   gtk_widget_set_visible(canvas->web_container, TRUE);
   g_debug("folio: vista web abierta para %s (%s)", block_id,
           block->content.web.url);
@@ -2157,13 +2261,15 @@ void f_canvas_close_web(FCanvas *canvas) {
   if (canvas->web_container == NULL) {
     return;
   }
-  webkit_web_view_stop_loading(WEBKIT_WEB_VIEW(canvas->web_view));
-  WebKitNetworkSession *session = webkit_web_view_get_network_session(
-      WEBKIT_WEB_VIEW(canvas->web_view));
-  WebKitWebsiteDataManager *manager =
-      webkit_network_session_get_website_data_manager(session);
-  webkit_website_data_manager_clear(manager, WEBKIT_WEBSITE_DATA_ALL, 0, NULL,
-                                    NULL, NULL);
+  if (canvas->web_view != NULL) {
+    wk_api.web_view_stop_loading(WK_WEB_VIEW(canvas->web_view));
+    WebKitNetworkSession *session =
+        wk_api.web_view_get_network_session(WK_WEB_VIEW(canvas->web_view));
+    WebKitWebsiteDataManager *manager =
+        wk_api.network_session_get_website_data_manager(session);
+    wk_api.website_data_manager_clear(manager, WEBKIT_WEBSITE_DATA_ALL, 0, NULL,
+                                      NULL, NULL);
+  }
   /* Destroy the view: hiding it would keep the web process and its memory
    * alive. The container is owned by the overlay, so unparenting releases it. */
   gtk_widget_unparent(canvas->web_container);
