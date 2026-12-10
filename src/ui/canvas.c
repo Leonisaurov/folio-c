@@ -397,6 +397,10 @@ static void draw_text_block(FCanvas *self, cairo_t *cr, FBlock *block,
   }
   rounded_rect(cr, f_rect_inset(rect, 2), 4);
   cairo_clip(cr);
+  /* f_text_draw inherits the cairo ink color; after painting the paper it
+   * would be paper-on-paper. Set the theme ink (explicit span colors such
+   * as code still win through Pango attributes). */
+  rgb(cr, self->theme.text);
   f_text_draw(cr, &block->content.text, rect.x + 8, rect.y + 5, rect.w - 16);
   cairo_restore(cr);
 }
@@ -421,7 +425,9 @@ static void draw_table_block(FCanvas *self, cairo_t *cr, FBlock *block,
           char *text =
               f_paragraph_plain_text(g_ptr_array_index(cell->paragraphs, p));
           draw_pango(self, cr, text, x + 4, y + 2, width - 8, 13,
-                     PANGO_WEIGHT_NORMAL, self->theme.text, true);
+                     table->header && row == 0 ? PANGO_WEIGHT_BOLD
+                                                : PANGO_WEIGHT_NORMAL,
+                     self->theme.text, true);
           g_free(text);
         }
       }
@@ -451,6 +457,11 @@ static void draw_image_block(FCanvas *self, cairo_t *cr, FBlock *block,
   char *path = self->asset_resolver != NULL
                    ? self->asset_resolver(self->asset_user_data, image->asset)
                    : NULL;
+  if (path == NULL && image->external_path != NULL &&
+      *image->external_path != '\0') {
+    /* Linked (not imported) images live outside the vault assets. */
+    path = g_strdup(image->external_path);
+  }
   cairo_surface_t *surface = path != NULL ? load_image(self, path) : NULL;
   double caption_height = image->caption != NULL && *image->caption != '\0' ? 20.0 : 0.0;
   FRect area = f_rect(rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8 - caption_height);

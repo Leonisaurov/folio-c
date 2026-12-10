@@ -1,0 +1,5 @@
+vault=artifacts/visual/audit-vault
+display=:148
+window=
+date=2026-12-10T19:47:12+00:00
+resolution=1440x900

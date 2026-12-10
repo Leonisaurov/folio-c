@@ -1986,9 +1986,9 @@ static void on_preferences_save(GtkButton *button, Preferences *prefs) {
   f_settings_set_string(self->settings, "appearance.theme",
                         theme == NULL ? "system" : gtk_string_object_get_string(theme));
   f_settings_set_bool(self->settings, "canvas.show_grid",
-                      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->grid)));
+                      gtk_switch_get_active(GTK_SWITCH(prefs->grid)));
   f_settings_set_bool(self->settings, "canvas.snap",
-                      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->snap)));
+                      gtk_switch_get_active(GTK_SWITCH(prefs->snap)));
   f_settings_set_int(self->settings, "daily.cutoff_hour",
                      (int64_t)gtk_spin_button_get_value_as_int(
                          GTK_SPIN_BUTTON(prefs->cutoff)));
@@ -2000,7 +2000,7 @@ static void on_preferences_save(GtkButton *button, Preferences *prefs) {
                          GTK_SPIN_BUTTON(prefs->autosave)));
   f_settings_set_bool(
       self->settings, "backups.enabled",
-      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->backups)));
+      gtk_switch_get_active(GTK_SWITCH(prefs->backups)));
   f_settings_set_int(self->settings, "backups.keep",
                      (int64_t)gtk_spin_button_get_value_as_int(
                          GTK_SPIN_BUTTON(prefs->backup_keep)));
@@ -2010,13 +2010,13 @@ static void on_preferences_save(GtkButton *button, Preferences *prefs) {
   f_settings_save(self->settings, NULL);
   apply_theme(self);
   f_canvas_set_grid(self->canvas,
-                    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->grid)));
+                    gtk_switch_get_active(GTK_SWITCH(prefs->grid)));
   f_canvas_set_snap(self->canvas,
-                    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->snap)));
+                    gtk_switch_get_active(GTK_SWITCH(prefs->snap)));
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->grid_button),
-                              gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->grid)));
+                              gtk_switch_get_active(GTK_SWITCH(prefs->grid)));
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->snap_button),
-                              gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->snap)));
+                              gtk_switch_get_active(GTK_SWITCH(prefs->snap)));
   gtk_window_destroy(GTK_WINDOW(prefs->dialog));
   schedule_state_save(self);
 }
@@ -2067,15 +2067,15 @@ static void on_preferences(GSimpleAction *action, GVariant *parameter,
   }
   prefs_row(grid, 0, "Tema", prefs->theme);
 
-  prefs->grid = gtk_toggle_button_new();
-  gtk_toggle_button_set_active(
-      GTK_TOGGLE_BUTTON(prefs->grid),
+  prefs->grid = gtk_switch_new();
+  gtk_switch_set_active(
+      GTK_SWITCH(prefs->grid),
       f_settings_bool(self->settings, "canvas.show_grid", false));
   prefs_row(grid, 1, "Cuadrícula", prefs->grid);
 
-  prefs->snap = gtk_toggle_button_new();
-  gtk_toggle_button_set_active(
-      GTK_TOGGLE_BUTTON(prefs->snap),
+  prefs->snap = gtk_switch_new();
+  gtk_switch_set_active(
+      GTK_SWITCH(prefs->snap),
       f_settings_bool(self->settings, "canvas.snap", true));
   prefs_row(grid, 2, "Guías inteligentes", prefs->snap);
 
@@ -2097,9 +2097,9 @@ static void on_preferences(GSimpleAction *action, GVariant *parameter,
       (double)f_settings_int(self->settings, "editor.autosave_ms", 800));
   prefs_row(grid, 5, "Autoguardado (ms)", prefs->autosave);
 
-  prefs->backups = gtk_toggle_button_new();
-  gtk_toggle_button_set_active(
-      GTK_TOGGLE_BUTTON(prefs->backups),
+  prefs->backups = gtk_switch_new();
+  gtk_switch_set_active(
+      GTK_SWITCH(prefs->backups),
       f_settings_bool(self->settings, "backups.enabled", true));
   prefs_row(grid, 6, "Copias de seguridad automáticas", prefs->backups);
 

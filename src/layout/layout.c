@@ -270,6 +270,15 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
       if (block->placement.kind == F_PLACEMENT_FREE) {
         rect = f_rect(block->placement.x, block->placement.y,
                       block->placement.w, block->placement.h);
+        /* A free text block must never clip its own content: grow to fit
+         * (the stored placement height is only a minimum). */
+        if (measure != NULL && block->type != NULL &&
+            strcmp(block->type, "text") == 0 && block->placement.w > 0) {
+          double needed = measure(block, block->placement.w, user_data);
+          if (needed > rect.h) {
+            rect.h = needed;
+          }
+        }
       } else {
         double height = measure == NULL ? 24.0 : measure(block, layout->flow_width, user_data);
         height = MAX(height, 1.0);

@@ -1,5 +1,23 @@
 # Changelog
 
+## Auditoría visual integral y correcciones · 2026-12-10
+
+### Corregido
+- Texto de flujo invisible: se pintaba con el color del papel tras
+  `cairo_paint`; ahora se fija la tinta del tema antes de dibujar el texto.
+- Bloques libres de texto: el layout crece su alto hasta el contenido medido
+  (nunca recorta líneas); prueba `/layout/free-text-grows`.
+- Preferencias: cuadrícula, guías y copias automáticas son ahora `GtkSwitch`
+  con estado inequívoco.
+- Imágenes con `external_path` se cargan cuando el asset no resuelve; la fila
+  de cabecera de tabla se dibuja en negrita.
+
+### Verificado
+- Auditoría visual integral con Junie sobre capturas reales (workspace,
+  selección, editor, preferencias) en `artifacts/visual/audit-2026-12-10/`;
+  informe en `artifacts/reviews/junie-visual-2026-12-10.json` y detalle en
+  `docs/VISUAL_REVIEW.md`.
+
 ## Empaquetado · 2026-12-10
 
 ### Añadido

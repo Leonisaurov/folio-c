@@ -200,6 +200,26 @@ static void test_negative_and_huge_coordinates(void) {
   f_note_free(note);
 }
 
+static void test_free_text_grows_to_fit_content(void) {
+  FNote *note = f_note_new("");
+  FBlock *block = f_block_text("uno");
+  /* Ten paragraphs need ~200px at width 100, but placement says 30. */
+  for (int i = 0; i < 9; i++) {
+    g_ptr_array_add(block->content.text.paragraphs,
+                    f_paragraph_body("extra"));
+  }
+  f_placement_clear(&block->placement);
+  block->placement = f_placement_free(0, 0, 100.0, 30.0);
+  char *id = g_strdup(block->id);
+  g_ptr_array_add(note->blocks, block);
+  FLayout *layout = f_layout_note(note, measure, NULL);
+  FRect rect = f_layout_rect(layout, id);
+  g_assert_cmpfloat(rect.h, >=, 200.0);
+  f_layout_free(layout);
+  f_note_free(note);
+  g_free(id);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/layout/flow-free", test_flow_stacks_and_free_keeps_position);
@@ -213,5 +233,6 @@ int main(int argc, char **argv) {
   g_test_add_func("/layout/perf-500", test_five_hundred_blocks_layout_quickly);
   g_test_add_func("/layout/intrinsic", test_table_and_drawing_have_intrinsic_heights);
   g_test_add_func("/layout/extreme-coords", test_negative_and_huge_coordinates);
+  g_test_add_func("/layout/free-text-grows", test_free_text_grows_to_fit_content);
   return g_test_run();
 }

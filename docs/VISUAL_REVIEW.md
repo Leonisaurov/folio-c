@@ -140,6 +140,43 @@ ciegas:
 Junie sigue siendo una fuente de hallazgos, no una certificación: en la misma
 sesión afirmó que una imagen con texto estaba en blanco.
 
+## Auditoría integral (2026-12-10)
+
+Capturas nuevas en `artifacts/visual/audit-2026-12-10/` (workspace, selected,
+editor, preferences) sobre una nota sintética con todos los tipos de bloque
+(`tools/seed_audit_vault.py`, escenarios en `tools/visual-review/scenarios/`).
+Informe de Junie: `artifacts/reviews/junie-visual-2026-12-10.json`.
+
+Hallazgos y resolución:
+
+- **Texto de flujo invisible (defecto propio, grave).** Al preparar la
+  auditoría se confirmó que el texto de los bloques de flujo se pintaba con el
+  color del papel (ningún código fijaba la tinta tras `cairo_paint`): en las
+  capturas antiguas solo se veía el texto con marcas de código. Corregido
+  fijando `theme.text` en `draw_text_block` antes de `f_text_draw`.
+- **P2 Texto recortado en bloques libres (Junie).** Un bloque libre de texto
+  con altura almacenada menor que su contenido recortaba la última línea.
+  Corregido: el layout crece el alto libre de texto hasta el contenido medido
+  (prueba `/layout/free-text-grows`); verificado en `selected/` nueva captura.
+- **P2 Estado de interruptores en Preferencias (Junie).** Cuadrícula, guías y
+  copias se mostraban como botones grises ambiguos. Ahora son `GtkSwitch`
+  (activado en azul), verificado en la captura de preferencias.
+- **P2 Editor inline «más pequeño» (Junie, no confirmado).** El editor fija su
+  fuente a `15px × zoom` vía CSS (`editor.c:set_zoom`), igual que el lienzo a
+  esa escala; la diferencia percibida en la captura está dentro de la
+  medición. Se deja constancia y no se toca.
+- **P3 Barra de herramientas densa (Junie).** Todos los botones tienen tooltip
+  y etiqueta accesible en código (`build_toolbar_button`, `set_tooltip_text`);
+  no confirmable desde una captura estática. Sin cambio.
+- **P1 Bloque libre que tapa contenido (Junie).** Es la semántica del modelo
+  (los bloques libres pueden solaparse y el usuario los mueve/apila por z);
+  la nota de auditoría lo provoca a propósito. Sin cambio de producto.
+
+Además, la auditoría destapó en la preparación dos defectos reales ya
+corregidos: las imágenes con `external_path` no se cargaban (ahora se usan
+como respaldo si el asset no resuelve) y la fila de cabecera de tabla no se
+distinguía (ahora en negrita cuando `header=true`).
+
 ## Comparación perceptual
 
 `visual_review.py compare` calcula RMSE, píxeles cambiados, SSIM, PHASH y
