@@ -1,5 +1,48 @@
 # Changelog
 
+## RC1 final: perfeccionamiento y certificación · 2026-12-10
+
+Sobre RC1 (`19f35ab`), sin reconstruir subsistemas consolidados:
+
+### Añadido
+- **Grupos de bloques persistentes** (`groups` de primer nivel en la nota,
+  D-022): selección conjunta, mover, redimensionar proporcional, Alt+clic
+  individual, edición dentro del grupo, undo/redo; el Rust original los
+  conserva vía `extra` (verificado con round-trip del oráculo).
+- **Barra de formato contextual** en el editor: 8 marcas (super/subíndice
+  incluidos) y estilos de párrafo, sin robar foco ni selección; atajos
+  Ctrl+B/I/U/S/E/H conservados.
+- **Tema visual para plugins (ABI 2)**: `FolioPluginTheme` por IPC a
+  nativos aislados, `block.theme` en Lua, `folio_theme_*` en WASM;
+  cambio claro/oscuro en vivo sin reiniciar (D-023).
+- **Diarios completos**: fecha lógica civil por zona con corte DST-safe,
+  `now` inyectable para tests, patrones de título en español
+  (`daily.title_format`), `daily.enabled`, backfill sin duplicados por
+  API y CLI (`folio daily backfill`).
+- **WebKit con carga diferida**: sin `DT_NEEDED`; −15 MB RSS/PSS medidos
+  sin abrir webs; degradación si falta la biblioteca.
+- **Rendimiento por gestos**: log de frames `FOLIO_FRAME_LOG` y
+  `frame_bench` (60 pasos pan/zoom por tamaño); ver `PERFORMANCE.md`.
+- **Instalación verificada** como usuario ordinario (.deb extraído) y
+  PKGBUILD validado con makepkg (dependencias Arch corregidas).
+- **Auditoría visual final con Junie** y correcciones aplicadas
+  (800×600, iconos fantasma): `artifacts/visual/rc1-final/`.
+
+### Corregido
+- Arrastrar bloques: `drag-begin` puede correr antes que `pressed` y el
+  arrastre no arrancaba; ahora deriva la pulsación en ambos órdenes.
+- `flush_save` actualizaba la fila equivocada (crítico Gtk repetido).
+- Revisión adversarial (crítico, 2 rondas): poda de grupos acorde con el
+  serializador, firma del editor con párrafo vacío final (no pierde
+  link/color), validación previa de backfill, zona/patrón inválidos
+  rechazados.
+
+### Verificación
+- 19/19 suites en build normal y con ASan/UBSan (baseline tibia en el
+  soak de WebKit). Compatibilidad bidireccional re-verificada, incluida
+  la supervivencia de `groups` a una reescritura del Rust original.
+
+
 ## Cierre de la migración · 2026-12-10
 
 ### Añadido

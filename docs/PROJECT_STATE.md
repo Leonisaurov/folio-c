@@ -1,15 +1,15 @@
 # Estado del proyecto (continuidad)
 
-> Última actualización: 2026-12-10 (cierre de la migración: aislamiento,
-> watcher/conflictos, backups, WASM interactivo, AT-SPI, fuzzing, empaquetado,
-> auditoría visual, rendimiento y validación definitiva).
+> Última actualización: 2026-12-10 (versión definitiva RC1-final: grupos,
+> barra de formato, tema de plugins ABI 2, diarios DST/backfill, WebKit
+> diferido, instalación verificada y auditoría Junie final).
 
 ## En una línea
 
 Folio C está completo en `/root/Develop/C/Notas`: app nativa de notas sobre
 lienzo en C11 + GTK4/X11, bóveda JSON compatible bidireccionalmente con el
 original Rust (verificado hoy con el oráculo recompilado), plugins nativos
-aislados por proceso y 18/18 suites en verde en build normal y con
+aislados por proceso y 19/19 suites en verde en build normal y con
 ASan/UBSan. El proyecto Rust en `/root/Develop/Rust/Notas` queda intacto.
 
 ## Hecho y verificado (resumen)
@@ -38,12 +38,18 @@ ASan/UBSan. El proyecto Rust en `/root/Develop/Rust/Notas` queda intacto.
 - Empaquetado: `tools/package.sh` (.deb determinista verificado) y
   `packaging/arch/PKGBUILD`; instalación Meson con prefijo `/usr`.
 
+- RC1 final: grupos persistentes compatibles con Rust (round-trip del
+  oráculo), barra de formato contextual, tema ABI 2 para plugins
+  (C/Lua/WASM, en vivo), diarios con DST/backfill/patrones, WebKit con
+  carga diferida (−15 MB medidos), frames por gesto medidos
+  (`FOLIO_FRAME_LOG`, `frame_bench`), instalación real como usuario
+  ordinario y PKGBUILD validado con makepkg. Dos rondas de crítico
+  adversarial con correcciones aplicadas.
+
 ## Pendiente menor conocido (no bloqueante)
 
-Ver `KNOWN_ISSUES.md`: DST/backfill de libros diarios y patrones de título
-configurables; agrupación de bloques (decisión D-003, requiere campo de
-esquema); barra de formato visual del editor (existen atajos); RSS de
-WebKit enlazado (~36 MB); plugins sin información de tema en modo oscuro.
+Ver `KNOWN_ISSUES.md`: renombrar diarios sin duplicar; enlaces/colores por
+span al editar texto; duplicar sin grupo espejo; flatpak no incluido.
 
 ## Cómo reanudar
 

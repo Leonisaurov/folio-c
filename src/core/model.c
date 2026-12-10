@@ -1609,9 +1609,18 @@ char *f_note_to_pretty_json(const FNote *note) {
   {
     GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                              NULL);
+    GHashTable *seen_group_ids =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     json_object *groups = json_object_new_array();
     for (guint g = 0; g < note->groups->len; g++) {
       FGroup *group = g_ptr_array_index(note->groups, g);
+      /* Duplicate group ids: first wins (as in parse and prune); a skipped
+       * duplicate does not consume its member ids. */
+      if (group->id == NULL ||
+          g_hash_table_contains(seen_group_ids, group->id)) {
+        continue;
+      }
+      g_hash_table_add(seen_group_ids, g_strdup(group->id));
       json_object *ids = json_object_new_array();
       for (guint i = 0; i < group->block_ids->len; i++) {
         const char *bid = g_ptr_array_index(group->block_ids, i);
@@ -1636,6 +1645,7 @@ char *f_note_to_pretty_json(const FNote *note) {
       }
     }
     g_hash_table_destroy(seen);
+    g_hash_table_destroy(seen_group_ids);
     if (json_object_array_length(groups) > 0) {
       json_object_object_add(root, "groups", groups);
     } else {
@@ -1737,8 +1747,18 @@ void f_note_prune_groups(FNote *note) {
    * group stay consumed (also as in the serializer). */
   GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                            NULL);
+  GHashTable *seen_group_ids =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   for (guint g = 0; g < note->groups->len;) {
     FGroup *group = g_ptr_array_index(note->groups, g);
+    if (group->id == NULL ||
+        g_hash_table_contains(seen_group_ids, group->id)) {
+      /* Duplicate group id: drop without consuming member ids (mirrors the
+       * serializer and the parser). */
+      g_ptr_array_remove_index(note->groups, g);
+      continue;
+    }
+    g_hash_table_add(seen_group_ids, g_strdup(group->id));
     GPtrArray *kept = g_ptr_array_new_with_free_func(g_free);
     for (guint i = 0; i < group->block_ids->len; i++) {
       char *bid = g_ptr_array_index(group->block_ids, i);
@@ -1761,6 +1781,7 @@ void f_note_prune_groups(FNote *note) {
     }
   }
   g_hash_table_destroy(seen);
+  g_hash_table_destroy(seen_group_ids);
 }
 
 char *f_note_create_group(FNote *note, GPtrArray *block_ids) {

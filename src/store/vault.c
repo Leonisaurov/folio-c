@@ -730,6 +730,16 @@ GPtrArray *f_vault_backfill_daily(FVault *vault, const char *from_date,
       return NULL;
     }
     g_free(probe);
+    if (timezone != NULL && *timezone != '\0' &&
+        strcmp(timezone, "system") != 0) {
+      GTimeZone *zone = g_time_zone_new_identifier(timezone);
+      if (zone == NULL) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                    "Zona horaria no válida: %s", timezone);
+        return NULL;
+      }
+      g_time_zone_unref(zone);
+    }
   }
   GPtrArray *created = g_ptr_array_new_with_free_func(g_free);
   char *cursor = g_strdup(from_date);

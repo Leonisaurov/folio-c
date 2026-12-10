@@ -280,17 +280,17 @@ static void test_groups_hostile_json(void) {
                            "\"background\":\"paper\",\"show_grid\":false},"
                            "\"blocks\":[",
                            note->id);
-    const char *block_tpl =
-        "{\"id\":\"%s\",\"type\":\"text\",\"placement\":{\"kind\":\"flow\"},"
-        "\"content\":{\"paragraphs\":[{\"style\":\"body\",\"align\":\"left\","
-        "\"indent\":0,\"checked\":null,\"lang\":null,\"spans\":[{\"text\":\"x\","
-        "\"marks\":[]}]}]}}";
     FBlock *all[] = {b1, b2, b3, b4};
     for (guint i = 0; i < 4; i++) {
       if (i > 0) {
         g_string_append(hostile, ",");
       }
-      char *block_txt = g_strdup_printf(block_tpl, all[i]->id);
+      char *block_txt = g_strdup_printf(
+          "{\"id\":\"%s\",\"type\":\"text\",\"placement\":{\"kind\":\"flow\"},"
+          "\"content\":{\"paragraphs\":[{\"style\":\"body\",\"align\":\"left\","
+          "\"indent\":0,\"checked\":null,\"lang\":null,\"spans\":[{\"text\":\"x\","
+          "\"marks\":[]}]}]}}",
+          all[i]->id);
       g_string_append(hostile, block_txt);
       g_free(block_txt);
     }
@@ -322,6 +322,38 @@ static void test_groups_hostile_json(void) {
     f_note_free(again);
     f_note_free(parsed);
     g_string_free(hostile, TRUE);
+  }
+
+  /* Serializer also dedupes group ids (first wins) even when duplicates
+   * exist only in memory; prune agrees with it. */
+  {
+    GPtrArray *ab = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(ab, g_strdup(b1->id));
+    g_ptr_array_add(ab, g_strdup(b2->id));
+    char *id1 = f_note_create_group(note, ab);
+    g_ptr_array_unref(ab);
+    GPtrArray *cd = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(cd, g_strdup(b3->id));
+    g_ptr_array_add(cd, g_strdup(b4->id));
+    char *id2 = f_note_create_group(note, cd);
+    g_ptr_array_unref(cd);
+    g_assert_nonnull(id1);
+    g_assert_nonnull(id2);
+    g_assert_cmpuint(note->groups->len, ==, 2);
+    FGroup *second = g_ptr_array_index(note->groups, 1);
+    g_free(second->id);
+    second->id = g_strdup(id1); /* force duplicate id */
+    f_note_prune_groups(note);
+    g_assert_cmpuint(note->groups->len, ==, 1);
+    char *out = f_note_to_pretty_json(note);
+    FNote *again = f_note_parse(out, -1, NULL);
+    g_assert_cmpuint(again->groups->len, ==, 1);
+    g_assert_cmpstr(((FGroup *)g_ptr_array_index(again->groups, 0))->id, ==,
+                    id1);
+    g_free(out);
+    f_note_free(again);
+    g_free(id1);
+    g_free(id2);
   }
   f_note_free(note);
 }

@@ -676,8 +676,14 @@ FTextContent *f_editor_collect(FEditor *editor) {
        * rebuild, with the same semantics as a mark-only edit. Emitted at the
        * paragraph start to mirror the buffer-side signature. */
       g_string_append_c(before, (char)0xFE);
-      g_string_append(before, paragraph->style != NULL ? paragraph->style
-                                                      : "body");
+      /* Mirror the after-side normalization (code_block tag -> "code" style)
+       * so either spelling in stored data signatures identically. */
+      const char *before_style =
+          paragraph->style != NULL ? paragraph->style : "body";
+      if (strcmp(before_style, "code_block") == 0) {
+        before_style = "code";
+      }
+      g_string_append(before, before_style);
       g_string_append_c(before, (char)0xFE);
       for (guint s = 0; s < paragraph->spans->len; s++) {
         FSpan *span = g_ptr_array_index(paragraph->spans, s);
