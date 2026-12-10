@@ -12,6 +12,17 @@ use std::path::Path;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(String::as_str).unwrap_or("create");
+    if mode == "note-roundtrip" {
+        /* Parses a note with the original Rust model and rewrites it: proves
+         * C-only fields (e.g. top-level "groups") survive a Rust rewrite. */
+        let input = args.get(2).expect("falta el JSON de entrada");
+        let output = args.get(3).expect("falta el JSON de salida");
+        let bytes = std::fs::read(input).unwrap();
+        let note = folio_core::model::Note::from_json(&bytes).unwrap();
+        std::fs::write(output, note.to_pretty_json().unwrap()).unwrap();
+        println!("ROUNDTRIP OK");
+        return;
+    }
     let dir = args.get(2).expect("falta el directorio");
     let root = Path::new(dir);
     std::fs::create_dir_all(root.join(".folio")).unwrap();

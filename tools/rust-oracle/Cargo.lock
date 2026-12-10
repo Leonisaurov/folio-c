@@ -200,6 +200,7 @@ dependencies = [
 name = "crypto-oracle"
 version = "0.1.0"
 dependencies = [
+ "folio-core",
  "folio-store",
 ]
 

@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 folio-store = { path = "../../../../Rust/Notas/crates/folio-store" }
+folio-core = { path = "../../../../Rust/Notas/crates/folio-core" }

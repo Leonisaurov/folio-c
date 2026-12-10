@@ -186,6 +186,7 @@ int main(int argc, char **argv) {
 
   const int cycles = 5;
   guint max_children = 0;
+  long warm_rss = -1; /* RSS after the first cycle (library already loaded) */
   for (int i = 0; i < cycles; i++) {
     g_assert_true(f_canvas_open_web(canvas, block_id));
     spin(1.5);
@@ -200,13 +201,21 @@ int main(int argc, char **argv) {
            i + 1, opened, opened_rss, closed, closed_rss);
     dump_children();
     max_children = MAX(max_children, opened);
+    if (i == 0) {
+      warm_rss = closed_rss;
+    }
     g_assert_cmpuint(closed, <=, baseline_children + 1);
   }
   g_assert_cmpuint(max_children, >, baseline_children);
   long final_rss = tree_rss_kb();
-  printf("final: procesos=%u rss_arbol=%ld KB (límite +%d MB)\n",
-         child_count(), final_rss, 128);
-  g_assert_cmpint(final_rss - baseline_rss, <, 128 * 1024);
+  /* Growth is measured from the warm baseline (after cycle 1): with lazy
+   * WebKit loading the cold baseline no longer includes the library, and
+   * what this soak must catch is per-cycle leakage, not first-load cost.
+   * Absolute numbers are still printed for the record. */
+  printf("final: procesos=%u rss_arbol=%ld KB base=%ld KB tibia=%ld KB "
+         "(limite +128 MB sobre tibia)\n",
+         child_count(), final_rss, baseline_rss, warm_rss);
+  g_assert_cmpint(final_rss - warm_rss, <, 128 * 1024);
 
   g_free(block_id);
   f_note_free(note);
