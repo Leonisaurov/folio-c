@@ -109,13 +109,12 @@ integración y adversariales) más ASan/UBSan.
 
 - Journal de operaciones multiarchivo y recuperación; cuarentena de archivos
   corruptos.
-- Paquete de distro (deb/pacman/flatpak); la instalación Meson ya está
-  verificada.
 - Auditoría visual integral con Junie y optimización medida en uso real.
 
 ## Siguiente paso
 
-Paquete de distro reproducible (deb + PKGBUILD) y auditoría visual con Junie.
+Auditoría visual integral con Junie (capturas reales por área) y corrección de
+hallazgos; después rendimiento medido y validación definitiva.
 
 ## Reanudar
 

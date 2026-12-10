@@ -3,5 +3,6 @@ build-*/
 artifacts/visual/runs/
 artifacts/visual/latest/
 artifacts/visual/reports/
+artifacts/packages/*.deb
 *.o
 *.a

@@ -1,5 +1,14 @@
 # Changelog
 
+## Empaquetado · 2026-12-10
+
+### Añadido
+- `tools/package.sh`: genera un `.deb` reproducible (instalación Meson limpia
+  con prefijo `/usr`, manifiesto Debian, ensamblado determinista con/sin
+  `dpkg-deb`); verificado (contenido: `folio`, `folio-plugin-host`,
+  `.desktop`, icono, man).
+- `packaging/arch/PKGBUILD` para Arch Linux.
+
 ## WASM interactivo, AT-SPI por bloque y fuzzing formal · 2026-12-10
 
 ### Añadido

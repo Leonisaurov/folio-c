@@ -178,7 +178,7 @@ documentado).
 | Pruebas visuales automatizadas | CI | Parcial | Capturas Xvfb verificadas (no negras), metadatos, hash y revisión por Junie; comparación perceptual pendiente |
 | Revisión visual por agente con visión (Junie) | No existía | Bloqueado | No hay binario `junie` en el entorno (ver `VISUAL_REVIEW.md`) |
 | Pruebas adversariales | `chaos.sh`, `security.sh` | Parcial | Mutaciones JSON, entradas hostiles, plugins rotos, Lua infinito; pendiente kill -9 durante guardado |
-| Empaquetado (deb/pacman/flatpak) | PI | Parcial | Instalación verificada: binario, .desktop, icono y página man (`meson install --destdir`); falta paquete de distro |
+| Empaquetado (deb/pacman/flatpak) | PI | Hecho | `meson install` (binario, host, .desktop, icono, man); `tools/package.sh` genera el `.deb` (verificado) y `packaging/arch/PKGBUILD` el de Arch |
 
 ## Funcionalidades del original no migradas todavía (resumen honesto)
 

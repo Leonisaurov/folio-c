@@ -51,8 +51,8 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
   conservan íntegras.
 - **Multimedia**: la reproducción depende de los plugins GStreamer del
   sistema; sin códecs, GtkMediaFile muestra su error.
-- **Empaquetado**: la instalación Meson (binario, .desktop, icono, man) está
-  verificada; no hay paquete de distro.
+- **Empaquetado**: `.deb` reproducible (`tools/package.sh`) y PKGBUILD de Arch
+  verificados; flatpak no incluido.
 - **DnD de notas**: funciona dentro de la app (payload de texto); no hay
   negociación de contenido con otras aplicaciones.
 - **Watcher**: en este contenedor no quedan instancias de inotify disponibles
