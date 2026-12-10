@@ -88,11 +88,11 @@ documentado).
 | Marcas: negrita, cursiva, subrayado, tachado, código, resaltado | CI | Hecho | Se mapean desde/hacia spans al confirmar |
 | Superíndice/subíndice y enlaces conservados al no cambiar el texto | CI | Parcial | Si el texto no cambia se conserva el contenido original; si cambia, se reconstruye desde las marcas editables |
 | Deshacer/rehacer de la nota | CI | Hecho | Snapshots en `canvas.c` (máx. 100) |
-| Autoguardado y recuperación tras cierre súbito | CI | Parcial | Autosave + escritura atómica + versiones; journal formal pendiente |
+| Autoguardado y recuperación tras cierre súbito | CI | Hecho | Autosave + escritura atómica + versiones + journal `.folio/recovery` con recuperación al abrir |
 | Barra de formato | CI | Pendiente | |
 | Previsualización de solo lectura | CI | Pendiente | |
 | Contador de palabras | CI | Hecho | Barra de estado |
-| Atajos del editor (Ctrl+B…) | CI | Pendiente | GtkTextView ya cubre undo/copia/pega |
+| Atajos del editor (Ctrl+B…) | CI | Hecho | Ctrl+B/I/U/S alternan marcas sobre la selección o la palabra; al confirmar se reconstruyen los spans (verificado en Xvfb: la negrita llega al JSON) |
 
 ## Bloques y medios
 

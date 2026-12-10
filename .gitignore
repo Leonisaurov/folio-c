@@ -8,3 +8,4 @@ artifacts/packages/*.deb
 *.a
 artifacts/perf/
 artifacts/visual/audit-vault/
+tools/rust-oracle/target/

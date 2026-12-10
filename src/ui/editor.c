@@ -137,10 +137,63 @@ static void set_zoom(FEditor *editor, double zoom) {
   gtk_widget_add_css_class(editor->view, klass);
 }
 
+/* Ctrl+B/I/U/S toggles the mark over the selection (or the word at the
+ * cursor); commit rebuilds spans from tags in f_editor_collect(). */
+static void toggle_mark(FEditor *editor, const char *tag_name) {
+  GtkTextBuffer *buffer = editor->buffer;
+  GtkTextIter start;
+  GtkTextIter end;
+  if (!gtk_text_buffer_get_selection_bounds(buffer, &start, &end)) {
+    gtk_text_buffer_get_iter_at_mark(buffer, &start,
+                                     gtk_text_buffer_get_insert(buffer));
+    end = start;
+    gtk_text_iter_forward_word_end(&end);
+    gtk_text_iter_backward_word_start(&start);
+    if (gtk_text_iter_equal(&start, &end)) {
+      return; /* no word under the cursor */
+    }
+  }
+  GtkTextTag *tag = gtk_text_tag_table_lookup(
+      gtk_text_buffer_get_tag_table(buffer), tag_name);
+  if (tag == NULL) {
+    return;
+  }
+  bool all_tagged = true;
+  GtkTextIter cursor = start;
+  while (!gtk_text_iter_equal(&cursor, &end)) {
+    if (!gtk_text_iter_has_tag(&cursor, tag)) {
+      all_tagged = false;
+      break;
+    }
+    gtk_text_iter_forward_char(&cursor);
+  }
+  if (all_tagged) {
+    gtk_text_buffer_remove_tag(buffer, tag, &start, &end);
+  } else {
+    gtk_text_buffer_apply_tag(buffer, tag, &start, &end);
+  }
+}
+
 static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
                                guint keycode, GdkModifierType state,
                                gpointer user_data) {
+  (void)controller;
+  (void)keycode;
   FEditor *editor = user_data;
+  if ((state & GDK_CONTROL_MASK) != 0) {
+    const char *tag = NULL;
+    switch (keyval) {
+      case GDK_KEY_b: tag = "bold"; break;
+      case GDK_KEY_i: tag = "italic"; break;
+      case GDK_KEY_u: tag = "underline"; break;
+      case GDK_KEY_s: tag = "strikethrough"; break;
+      default: break;
+    }
+    if (tag != NULL) {
+      toggle_mark(editor, tag);
+      return TRUE;
+    }
+  }
   if (keyval == GDK_KEY_Escape) {
     f_editor_cancel(editor);
     return TRUE;
@@ -272,6 +325,47 @@ FTextContent *f_editor_collect(FEditor *editor) {
   gtk_text_buffer_get_bounds(editor->buffer, &start, &end);
   char *current = gtk_text_buffer_get_text(editor->buffer, &start, &end, FALSE);
   bool unchanged = g_strcmp0(current, original->str) == 0;
+  if (unchanged) {
+    /* Tag-only edits (Ctrl+B…) keep the same text: compare the per-character
+     * mark signature too, or the new marks would be silently dropped. */
+    GString *before = g_string_new(NULL);
+    for (guint p = 0; p < old->paragraphs->len; p++) {
+      if (p > 0) {
+        g_string_append_c(before, (char)0xFF);
+      }
+      FParagraph *paragraph = g_ptr_array_index(old->paragraphs, p);
+      for (guint s = 0; s < paragraph->spans->len; s++) {
+        FSpan *span = g_ptr_array_index(paragraph->spans, s);
+        guint mask = 0;
+        for (guint m = 0; m < span->marks->len; m++) {
+          const char *mark = g_ptr_array_index(span->marks, m);
+          for (guint k = 0; EDITOR_MARK_NAMES[k] != NULL; k++) {
+            if (strcmp(mark, EDITOR_MARK_NAMES[k]) == 0) {
+              mask |= (1u << k);
+            }
+          }
+        }
+        for (const char *c = span->text; c != NULL && *c != '\0';
+             c = g_utf8_find_next_char(c, NULL)) {
+          g_string_append_c(before, (char)mask);
+        }
+      }
+    }
+    GString *after = g_string_new(NULL);
+    GtkTextIter iter = start;
+    while (!gtk_text_iter_equal(&iter, &end)) {
+      guint8 byte = (guint8)mark_mask_at(&iter);
+      if (gtk_text_iter_get_char(&iter) == '\n') {
+        byte = 0xFF;
+      }
+      g_string_append_c(after, (char)byte);
+      gtk_text_iter_forward_char(&iter);
+    }
+    unchanged = before->len == after->len &&
+                memcmp(before->str, after->str, before->len) == 0;
+    g_string_free(before, TRUE);
+    g_string_free(after, TRUE);
+  }
   g_string_free(original, TRUE);
   if (unchanged) {
     g_free(current);

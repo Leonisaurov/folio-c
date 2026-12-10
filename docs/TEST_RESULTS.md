@@ -1,6 +1,11 @@
 # Resultados de pruebas
 
-Fecha: 2026-12-09. Entorno: Arch Linux, 1 vCPU, Xvfb 1440×900.
+Fecha: 2026-12-10. Entorno: Arch Linux, 1 vCPU, Xvfb 1440×900.
+
+**18/18 OK** en build normal y **18/18 OK** con ASan+UBSan
+(`meson setup build-asan -Dsanitizers=true -Dweb=auto`,
+`ASAN_OPTIONS=detect_leaks=0`; LeakSanitizer no funciona bajo el supervisor
+de procesos de esta VM, D-014).
 
 ## Suites automáticas (Meson)
 
@@ -10,7 +15,11 @@ Fecha: 2026-12-09. Entorno: Arch Linux, 1 vCPU, Xvfb 1440×900.
 | `test_layout` | Unitaria: viewport, zoom anclado, fit, hit-test, snap, culling, coordenadas extremas | OK |
 | `test_blake3` | Unitaria: vectores independientes + streaming en trozos 1..4096 | OK |
 | `test_import` | Unitaria: Markdown → nota | OK |
-| `test_store` | Integración: bóveda, notas, orden, bloqueo, papelera, búsqueda, libro diario | OK |
+| `test_store` | Integración: bóveda, notas, orden, bloqueo, papelera, búsqueda, libro diario, bóveda cifrada del original | OK |
+| `test_backup` | Integración: crear/verificar/corromper/podar/restaurar copias | OK |
+| `test_watcher` | Integración: detección con debounce, subdirectorios, silencio de `.folio` | OK |
+| `test_doctor` | Integración: journal de recuperación y cuarentena de corruptas | OK |
+| `fuzz-short` | Fuzzing: 20 000 mutaciones deterministas sobre 5 targets (campaña larga 300 000 con ASan sin fallos) | OK |
 | `test_plugins` | Integración: plugin C, plugin Lua, sandbox de instrucciones, plugin roto | OK |
 | `test_adversarial` | Adversarial: 3000 mutaciones JSON, entradas hostiles, fuzz de Markdown, fallo atómico, assets | OK |
 | `test_crypto` | Unitaria: descifra un keyring y un archivo generados por el Rust original; contraseña incorrecta; roundtrip y manipulación | OK |
@@ -21,7 +30,7 @@ Comando:
 meson test -C build
 ```
 
-Resultado: **9/9 OK** (unitarias + integración + adversariales + e2e, incluida la compatibilidad cifrada y la prueba gráfica).
+Resultado: **18/18 OK** (unitarias + integración + adversariales + e2e, incluida la compatibilidad cifrada y la prueba gráfica).
 
 ## Sanitizadores
 
@@ -71,6 +80,10 @@ array de celdas de tabla, tabla hash de assets) y un doble uso del `extra` del d
    escrito por C: `escrito por C para que lo lea Rust`.
 4. La CLI C cifra y descifra en sitio la bóveda demo y `doctor` valida todas
    las notas mientras está desbloqueada.
+5. Re-verificado el 2026-12-10 con el oráculo recompilado: una bóveda
+   sembrada en claro, cifrada por la C (`folio vault encrypt`), la abre el
+   Rust original con la frase BIP39 emitida por la C y lee el título escrito
+   por la C (`Escrita por C`).
 
 ## Prueba gráfica end-to-end (`tests/e2e/run.sh`, en `meson test`)
 
