@@ -1308,6 +1308,35 @@ static void activate_plugin(FCanvas *self, FBlock *block) {
   dispatch_plugin_event(self, block, "{\"type\":\"activate\"}");
 }
 
+/* Selection update for a press on `hit`, shared by the click gesture and by
+ * drag-begin (whose relative order is not guaranteed; see drag_begin). */
+static void apply_press_selection(FCanvas *self, FBlockBox *hit,
+                                  GdkModifierType state) {
+  bool additive = (state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0;
+  bool individual = (state & GDK_ALT_MASK) != 0;
+  if (!additive && individual) {
+    /* Alt+click: one member only, even inside a group. */
+    g_hash_table_remove_all(self->selected);
+    g_hash_table_add(self->selected, g_strdup(hit->id));
+    emit_selection(self);
+  } else if (!additive && !is_selected(self, hit->id)) {
+    g_hash_table_remove_all(self->selected);
+    g_hash_table_add(self->selected, g_strdup(hit->id));
+    expand_selection_to_groups(self);
+    emit_selection(self);
+  } else if (!additive) {
+    expand_selection_to_groups(self);
+    emit_selection(self);
+  } else {
+    if (is_selected(self, hit->id)) {
+      g_hash_table_remove(self->selected, hit->id);
+    } else {
+      g_hash_table_add(self->selected, g_strdup(hit->id));
+    }
+    emit_selection(self);
+  }
+}
+
 static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
                           double y, FCanvas *self) {
   self->pointer_x = x;
@@ -1374,27 +1403,15 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
   }
 
   if (hit != NULL) {
-    bool individual = (state & GDK_ALT_MASK) != 0;
-    if (!additive && individual) {
-      /* Alt+click: one member only, even inside a group. */
-      g_hash_table_remove_all(self->selected);
-      g_hash_table_add(self->selected, g_strdup(hit->id));
-      emit_selection(self);
-    } else if (!additive && !is_selected(self, hit->id)) {
-      g_hash_table_remove_all(self->selected);
-      g_hash_table_add(self->selected, g_strdup(hit->id));
-      expand_selection_to_groups(self);
-      emit_selection(self);
-    } else if (!additive) {
-      expand_selection_to_groups(self);
-      emit_selection(self);
-    } else if (additive) {
-      if (is_selected(self, hit->id)) {
-        g_hash_table_remove(self->selected, hit->id);
-      } else {
-        g_hash_table_add(self->selected, g_strdup(hit->id));
-      }
-      emit_selection(self);
+    /* drag-begin may already have applied this exact press (gesture order
+     * is not guaranteed); applying twice would toggle additive selections
+     * back off. */
+    bool already_applied =
+        self->press_block != NULL &&
+        strcmp(self->press_block, hit->id) == 0 &&
+        fabs(self->press_x - x) < 0.5 && fabs(self->press_y - y) < 0.5;
+    if (!already_applied) {
+      apply_press_selection(self, hit, state);
     }
     g_free(self->press_block);
     self->press_block = g_strdup(hit->id);
@@ -1450,7 +1467,55 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
     return;
   }
   if (self->press_block == NULL) {
-    return;
+    /* drag-begin can fire before the click gesture's pressed handler runs
+     * for this press (observed with synthetic and fast real drags), leaving
+     * press_block still NULL and block dragging dead. Derive the press
+     * here from the drag start point; click_pressed recognizes the already
+     * applied press by coordinates and does not apply it twice. */
+    if (self->editor_active) {
+      commit_editor(self, true);
+    }
+    ensure_layout(self);
+    FPoint world = pointer_world(self, start_x, start_y);
+    FBlockBox *hit = f_layout_hit_test(self->layout, world);
+    GdkModifierType state = gtk_event_controller_get_current_event_state(
+        GTK_EVENT_CONTROLLER(gesture));
+    bool additive =
+        (state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0;
+    self->press_x = start_x;
+    self->press_y = start_y;
+    if (hit == NULL) {
+      if (!additive) {
+        g_hash_table_remove_all(self->selected);
+        emit_selection(self);
+      }
+      self->marquee = true;
+      self->marquee_start = world;
+      self->marquee_rect = f_rect(world.x, world.y, 0, 0);
+      return;
+    }
+    /* A press consumed by a declarative plugin widget is not a drag: test
+     * (without dispatching; click_pressed dispatches exactly once). */
+    if (self->plugin_hit != NULL) {
+      FBlock *block = lookup_block(self, hit->id);
+      if (block != NULL && block->kind == F_BLOCK_PLUGIN) {
+        const char *plugin_state = json_object_to_json_string_ext(
+            block->content.plugin.state, JSON_C_TO_STRING_PLAIN);
+        char *event_json = self->plugin_hit(
+            self->plugin_user_data, block->content.plugin.plugin,
+            block->content.plugin.block, block->id, plugin_state,
+            world.x - hit->rect.x, world.y - hit->rect.y);
+        if (event_json != NULL) {
+          g_free(event_json);
+          return;
+        }
+      }
+    }
+    apply_press_selection(self, hit, state);
+    g_free(self->press_block);
+    self->press_block = g_strdup(hit->id);
+    self->resizing = point_in_resize_handle(self, hit, start_x, start_y);
+    f_canvas_queue_draw(self);
   }
   self->dragging = true;
   self->drag_moved = false;
@@ -1746,7 +1811,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
     self->space_down = true;
     return FALSE;
   }
-  if (ctrl && keyval == GDK_KEY_z) {
+  if (ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
     if (shift) {
       f_canvas_redo(self);
     } else {
@@ -1796,7 +1861,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
     }
     return TRUE;
   }
-  if (ctrl && shift && keyval == GDK_KEY_g) {
+  if (ctrl && shift && (keyval == GDK_KEY_g || keyval == GDK_KEY_G)) {
     self->show_grid = !self->show_grid;
     f_canvas_queue_draw(self);
     return TRUE;
