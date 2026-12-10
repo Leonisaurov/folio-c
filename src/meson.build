@@ -112,6 +112,7 @@ executable('folio', 'main.c',
 # Out-of-process plugin runner: no GTK and no vault access.
 executable('folio-plugin-host', 'plugin_host.c',
   include_directories: folio_inc,
-  dependencies: [glib_dep, gmodule_dep, json_dep, cairo_dep, pangocairo_dep],
+  dependencies: [glib_dep, gmodule_dep, json_dep, cairo_dep, pangocairo_dep,
+                 dl_dep],
   install: true,
 )

@@ -1102,3 +1102,37 @@ char *f_plugins_event(FPluginRegistry *registry, const char *plugin_id,
   }
   return state;
 }
+
+void f_plugins_event_async(FPluginRegistry *registry, const char *plugin_id,
+                           const char *block_type, const char *block_id,
+                           const char *state_json, const char *event_json,
+                           FPluginEventDone done, gpointer data,
+                           char **error) {
+  FLoadedBlock *block = f_plugins_block(registry, plugin_id, block_type);
+  if (block == NULL) {
+    if (error != NULL) {
+      *error = g_strdup("plugin o bloque no disponible");
+    }
+    if (done != NULL) {
+      done(data, block_id, NULL, g_strdup("plugin o bloque no disponible"));
+    }
+    return;
+  }
+  if (block->plugin->isolated) {
+    if (!f_isolated_event_async(block->plugin, block_type, block_id,
+                               state_json, event_json, done, data, error) &&
+        error != NULL && *error == NULL) {
+      *error = g_strdup("el plugin está ocupado");
+    }
+    return;
+  }
+  char *event_error = NULL;
+  char *state = f_plugins_event(registry, plugin_id, block_type, block_id,
+                                state_json, event_json, &event_error);
+  if (done != NULL) {
+    done(data, block_id, state, event_error);
+  } else {
+    g_free(state);
+    g_free(event_error);
+  }
+}

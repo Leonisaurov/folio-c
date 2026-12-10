@@ -18,6 +18,14 @@ bool f_isolated_render_async(FLoadedPlugin *plugin, const char *block_type,
                             cairo_t *cr, FRect rect, char **error);
 void f_isolated_set_ready_callback(FLoadedPlugin *plugin, GFunc callback,
                                   gpointer data);
+/* Async event: the callback runs on the main loop with the new state (or an
+ * error); both strings are owned by the callback. */
+typedef void (*FIsolateEventDone)(gpointer data, const char *block_id,
+                                  char *state, char *error);
+bool f_isolated_event_async(FLoadedPlugin *plugin, const char *block_type,
+                            const char *block_id, const char *state_json,
+                            const char *event_json, FIsolateEventDone done,
+                            gpointer data, char **error);
 void f_isolated_cancel(FLoadedPlugin *plugin);
 void f_isolated_shutdown(FLoadedPlugin *plugin);
 /* Loads the plugin once in a throwaway worker to report broken binaries at

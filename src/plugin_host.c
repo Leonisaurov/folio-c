@@ -9,6 +9,7 @@
  * unless the manifest grants it). Namespaces are not used because this
  * environment forbids unprivileged namespace creation. */
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -24,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -160,8 +162,17 @@ static gboolean bool_field(json_object *object, const char *field,
 /* ---------------------------------------------------------------- sandbox */
 
 static void close_extra_fds(int keep) {
+#ifdef SYS_close_range
+  bool range_ok = true;
+  if (keep > 3) {
+    range_ok = syscall(SYS_close_range, 3, keep - 1, 0) == 0;
+  }
+  if (range_ok && syscall(SYS_close_range, keep + 1, ~0U, 0) == 0) {
+    return;
+  }
+#endif
   struct rlimit limit;
-  int maximum = 4096;
+  int maximum = 65536;
   if (getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
       limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < (rlim_t)maximum) {
     maximum = (int)limit.rlim_cur;
@@ -293,12 +304,12 @@ static const char *apply_seccomp(gboolean network) {
   struct sock_fprog program = {.len = (unsigned short)index, .filter = filter};
   gboolean ok = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
   g_free(filter);
-  return ok ? (network ? "seccomp" : "seccomp-sin-red") : "sin-seccomp";
+  return ok ? (network ? "seccomp" : "seccomp-sin-red") : NULL;
 }
 #else
 static const char *apply_seccomp(gboolean network) {
   (void)network;
-  return "sin-seccomp";
+  return NULL;
 }
 #endif
 
@@ -351,7 +362,7 @@ static const char *apply_landlock(const char *plugin_dir, gboolean network,
   int abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0,
                         LANDLOCK_CREATE_RULESET_VERSION);
   if (abi < 1) {
-    return "sin-landlock";
+    return NULL;
   }
   __u64 all_fs =
       LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
@@ -378,7 +389,7 @@ static const char *apply_landlock(const char *plugin_dir, gboolean network,
   int ruleset = (int)syscall(SYS_landlock_create_ruleset, &ruleset_attr,
                             sizeof ruleset_attr, 0);
   if (ruleset < 0) {
-    return "sin-landlock";
+    return NULL;
   }
   __u64 read_exec = LANDLOCK_ACCESS_FS_READ_FILE |
                     LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_EXECUTE;
@@ -387,6 +398,9 @@ static const char *apply_landlock(const char *plugin_dir, gboolean network,
     add_path_rule(ruleset, libraries[i], read_exec);
   }
   add_path_rule(ruleset, "/etc/ld.so.cache", LANDLOCK_ACCESS_FS_READ_FILE);
+  /* Only the host's own descriptors: the plugin entry is dlopen'ed from a
+   * memfd through /proc/self/fd so the verified bytes cannot be swapped. */
+  add_path_rule(ruleset, "/proc/self/fd", LANDLOCK_ACCESS_FS_READ_FILE);
   add_path_rule(ruleset, "/etc/fonts", LANDLOCK_ACCESS_FS_READ_FILE |
                                            LANDLOCK_ACCESS_FS_READ_DIR);
   /* System font cache: without it fontconfig rescans every font under
@@ -402,7 +416,7 @@ static const char *apply_landlock(const char *plugin_dir, gboolean network,
   if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
       syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
     close(ruleset);
-    return "sin-landlock";
+    return NULL;
   }
   close(ruleset);
   return abi >= 4 && !network ? "landlock+red" : "landlock";
@@ -417,16 +431,18 @@ typedef union {
   FolioPluginBlockType *(*block_at)(size_t);
 } EntrySymbol;
 
-static FolioPluginBlockType *find_block(GModule *module, const char *type) {
+static FolioPluginBlockType *find_block(void *module, const char *type) {
   EntrySymbol symbol = {0};
-  if (!g_module_symbol(module, "folio_plugin_block_count", &symbol.object) ||
+  symbol.object = dlsym(module, "folio_plugin_block_count");
+  if (symbol.object == NULL ||
       symbol.block_count == NULL) {
     return NULL;
   }
   size_t count = symbol.block_count();
   for (size_t i = 0; i < count; i++) {
     EntrySymbol at = {0};
-    if (!g_module_symbol(module, "folio_plugin_block_at", &at.object) ||
+    at.object = dlsym(module, "folio_plugin_block_at");
+    if (at.object == NULL ||
         at.block_at == NULL) {
       return NULL;
     }
@@ -449,7 +465,7 @@ static json_object *parse_request(const char *request_text) {
              : NULL;
 }
 
-static void handle_request(json_object *request, int socket, GModule *module,
+static void handle_request(json_object *request, int socket, void *module,
                            const char *sandbox) {
   const char *command = string_field(request, "command", "");
   const char *block_type = string_field(request, "block_type", "");
@@ -564,8 +580,9 @@ int main(int argc, char **argv) {
   harden_process();
   int socket = argc > 1 ? atoi(argv[1]) : 3;
   char *request_text = NULL;
-  gsize request_blob_length = 0;
-  if (!read_frame(socket, &request_text, NULL, &request_blob_length)) {
+  unsigned char *entry_blob = NULL;
+  gsize entry_length = 0;
+  if (!read_frame(socket, &request_text, &entry_blob, &entry_length)) {
     return 1;
   }
   json_object *request = parse_request(request_text);
@@ -582,7 +599,6 @@ int main(int argc, char **argv) {
       permissions != NULL && bool_field(permissions, "network", FALSE);
   json_object_put(request);
 
-  char *entry_path = g_build_filename(dir, entry, NULL);
   char *cache_home = g_strdup(g_get_user_cache_dir());
   char *font_cache = g_build_filename(cache_home, "fontconfig", NULL);
 
@@ -620,24 +636,62 @@ int main(int argc, char **argv) {
   if (chdir("/") != 0) {
     return 1;
   }
+  /* After closing inherited descriptors (so the memfd survives) and before
+   * Landlock: load exactly the bytes the parent verified, never a path that
+   * could be swapped after the signature check. */
+  char *entry_path = NULL;
+  int entry_fd = -1;
+  if (entry_blob != NULL && entry_length > 0) {
+    entry_fd = memfd_create("folio-plugin", MFD_CLOEXEC);
+    if (entry_fd >= 0 && write_full(entry_fd, entry_blob, entry_length)) {
+      entry_path = g_strdup_printf("/proc/self/fd/%d", entry_fd);
+    }
+  }
+  g_free(entry_blob);
+  entry_blob = NULL;
+  if (entry_path == NULL) {
+    entry_path = g_build_filename(dir, entry, NULL);
+  }
   const char *landlock = apply_landlock(dir, network, font_cache);
   drop_capabilities();
-  const char *seccomp = apply_seccomp(network);
+  const char *seccomp = landlock != NULL ? apply_seccomp(network) : NULL;
+  if (landlock == NULL || seccomp == NULL) {
+    json_object *response = json_object_new_object();
+    json_object_object_add(response, "ok", json_object_new_boolean(0));
+    json_object_object_add(
+        response, "error",
+        json_object_new_string(landlock == NULL
+                                   ? "sandbox no disponible: Landlock"
+                                   : "sandbox no disponible: seccomp"));
+    write_frame(socket, json_object_to_json_string(response), NULL, 0);
+    json_object_put(response);
+    g_free(dir);
+    g_free(entry);
+    g_free(command);
+    g_free(cache_home);
+    g_free(font_cache);
+    g_free(entry_path);
+    g_free(request_text);
+    return 1;
+  }
   char sandbox[96];
   g_strlcpy(sandbox, landlock, sizeof sandbox);
-  if (strcmp(seccomp, "sin-seccomp") != 0) {
-    g_strlcat(sandbox, "+", sizeof sandbox);
-    g_strlcat(sandbox, seccomp, sizeof sandbox);
-  }
-  GModule *module = g_module_open(entry_path, G_MODULE_BIND_LOCAL);
+  g_strlcat(sandbox, "+", sizeof sandbox);
+  g_strlcat(sandbox, seccomp, sizeof sandbox);
+  void *module = dlopen(entry_path, RTLD_NOW | RTLD_LOCAL);
   g_free(entry_path);
+  if (entry_fd >= 0) {
+    /* The mapping is complete; the plugin must not inherit the memfd. */
+    close(entry_fd);
+    entry_fd = -1;
+  }
   if (module == NULL) {
     json_object *response = json_object_new_object();
     json_object_object_add(response, "sandbox",
                            json_object_new_string(sandbox));
     json_object_object_add(response, "ok", json_object_new_boolean(0));
     json_object_object_add(response, "error",
-                           json_object_new_string(g_module_error()));
+                           json_object_new_string(dlerror()));
     write_frame(socket, json_object_to_json_string(response), NULL, 0);
     json_object_put(response);
     g_free(dir);
@@ -646,6 +700,9 @@ int main(int argc, char **argv) {
     g_free(cache_home);
     g_free(font_cache);
     g_free(request_text);
+    if (entry_fd >= 0) {
+      close(entry_fd);
+    }
     return 1;
   }
   g_free(dir);
@@ -664,10 +721,13 @@ int main(int argc, char **argv) {
     }
     g_free(request_text);
     request_text = NULL;
-    if (!read_frame(socket, &request_text, NULL, &request_blob_length)) {
+    if (!read_frame(socket, &request_text, NULL, NULL)) {
       break;
     }
   }
-  g_module_close(module);
+  dlclose(module);
+  if (entry_fd >= 0) {
+    close(entry_fd);
+  }
   return 0;
 }

@@ -222,9 +222,33 @@ typedef struct {
   int ready_count;
 } ReadyCounter;
 
+typedef struct {
+  int done;
+  char *block_id;
+  char *state;
+  char *error;
+} EventResult;
+
 static void ready_cb(gpointer data, gpointer unused) {
   (void)unused;
   ((ReadyCounter *)data)->ready_count++;
+}
+
+static void event_done_cb(gpointer data, const char *block_id, char *state,
+                          char *error) {
+  EventResult *result = data;
+  result->done++;
+  result->block_id = g_strdup(block_id);
+  result->state = state;
+  result->error = error;
+}
+
+static void pump_until(int *counter) {
+  gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+  while (*counter == 0 && g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(NULL, FALSE);
+    g_usleep(2000);
+  }
 }
 
 /* The UI path never blocks: the first call starts the request, the main loop
@@ -272,6 +296,21 @@ static void test_async_render(void) {
   g_assert_true(f_isolated_render_async(plugin, "aislado", "b-3", NULL, cr,
                                        f_rect(0, 0, 300, 140), &error));
   g_assert_null(error);
+
+  /* Events travel the same non-blocking pipeline and deliver the new state. */
+  EventResult event = {0};
+  g_assert_true(f_isolated_event_async(plugin, "aislado", "b-4", NULL,
+                                      "{\"type\":\"activate\"}",
+                                      event_done_cb, &event, &error));
+  g_assert_null(error);
+  pump_until(&event.done);
+  g_assert_cmpint(event.done, >, 0);
+  g_assert_cmpstr(event.block_id, ==, "b-4");
+  g_assert_cmpstr(event.state, ==, "{\"count\":2}");
+  g_assert_null(event.error);
+  g_free(event.block_id);
+  g_free(event.state);
+  g_free(event.error);
 
   cairo_destroy(cr);
   cairo_surface_destroy(surface);

@@ -57,6 +57,7 @@ struct _FCanvas {
   gpointer asset_user_data;
   FPluginRenderFunc plugin_render;
   FPluginEventFunc plugin_event;
+  FPluginEventAsyncFunc plugin_event_async;
   gpointer plugin_user_data;
 
   bool dragging;
@@ -1106,11 +1107,23 @@ static bool point_in_resize_handle(FCanvas *self, FBlockBox *box, double sx,
 }
 
 static void activate_plugin(FCanvas *self, FBlock *block) {
+  const char *state = json_object_to_json_string_ext(
+      block->content.plugin.state, JSON_C_TO_STRING_PLAIN);
+  if (self->plugin_event_async != NULL) {
+    char *error = NULL;
+    self->plugin_event_async(
+        self->plugin_user_data, block->content.plugin.plugin,
+        block->content.plugin.block, block->id, state,
+        "{\"type\":\"activate\"}", &error);
+    if (error != NULL) {
+      g_signal_emit(self, signals[SIGNAL_STATUS], 0, error);
+      g_free(error);
+    }
+    return;
+  }
   if (self->plugin_event == NULL) {
     return;
   }
-  const char *state = json_object_to_json_string_ext(
-      block->content.plugin.state, JSON_C_TO_STRING_PLAIN);
   char *error = NULL;
   char *new_state = self->plugin_event(
       self->plugin_user_data, block->content.plugin.plugin,
@@ -1615,6 +1628,30 @@ void f_canvas_set_plugin_handlers(FCanvas *canvas, FPluginRenderFunc render,
   canvas->plugin_event = event;
   canvas->plugin_user_data = user_data;
   f_canvas_queue_draw(canvas);
+}
+
+void f_canvas_set_plugin_event_async(FCanvas *canvas,
+                                     FPluginEventAsyncFunc event) {
+  canvas->plugin_event_async = event;
+}
+
+void f_canvas_plugin_event_done(FCanvas *canvas, const char *block_id,
+                               const char *state_json, const char *error) {
+  if (canvas->note != NULL && state_json != NULL) {
+    FBlock *block = f_note_block_by_id(canvas->note, block_id);
+    json_object *parsed = json_tokener_parse(state_json);
+    if (block != NULL && block->kind == F_BLOCK_PLUGIN && parsed != NULL) {
+      push_undo(canvas);
+      json_object_put(block->content.plugin.state);
+      block->content.plugin.state = parsed;
+      mark_changed(canvas);
+    } else if (parsed != NULL) {
+      json_object_put(parsed);
+    }
+  }
+  if (error != NULL) {
+    g_signal_emit(canvas, signals[SIGNAL_STATUS], 0, error);
+  }
 }
 
 void f_canvas_set_grid(FCanvas *canvas, bool show) {

@@ -111,6 +111,25 @@ static void plugin_changed_cb(gpointer user_data, gpointer unused) {
   }
 }
 
+static void plugin_event_done_cb(gpointer data, const char *block_id,
+                                 char *state, char *error) {
+  FWindow *self = data;
+  f_canvas_plugin_event_done(self->canvas, block_id, state, error);
+  g_free(state);
+  g_free(error);
+}
+
+static bool plugin_event_async_cb(gpointer user_data, const char *plugin_id,
+                                  const char *block_type, const char *block_id,
+                                  const char *state_json,
+                                  const char *event_json, char **error) {
+  FWindow *self = user_data;
+  f_plugins_event_async(self->plugins, plugin_id, block_type, block_id,
+                        state_json, event_json, plugin_event_done_cb, self,
+                        error);
+  return true;
+}
+
 static char *plugin_event_cb(gpointer user_data, const char *plugin_id,
                              const char *block_type, const char *block_id,
                              const char *state_json, const char *event_json,
@@ -2186,6 +2205,7 @@ static bool open_vault_with_credentials(FWindow *window, const char *path,
       f_settings_bool(window->settings, "plugins.enabled", true), NULL);
   f_canvas_set_plugin_handlers(window->canvas, plugin_render_cb, plugin_event_cb,
                               window);
+  f_canvas_set_plugin_event_async(window->canvas, plugin_event_async_cb);
   f_plugins_set_changed_callback(window->plugins, plugin_changed_cb, window);
   rebuild_plugin_menu(window);
   f_note_free(window->note);

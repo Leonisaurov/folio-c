@@ -108,10 +108,14 @@ static gint64 process_cpu_ms(pid_t pid) {
     char *close = strrchr(contents, ')');
     if (close != NULL) {
       char **fields = g_strsplit(close + 2, " ", -1);
-      /* after comm: state ppid ... utime(11) stime(12) in clock ticks */
-      if (g_strv_length(fields) > 12) {
+      /* after comm: state ppid ... utime(11) stime(12) cutime(13) cstime(14)
+       * in clock ticks. cutime/cstime keep the CPU of already-reaped
+       * children, which the live-process walk would otherwise lose. */
+      if (g_strv_length(fields) > 14) {
         guint64 ticks = g_ascii_strtoull(fields[11], NULL, 10) +
-                        g_ascii_strtoull(fields[12], NULL, 10);
+                        g_ascii_strtoull(fields[12], NULL, 10) +
+                        g_ascii_strtoull(fields[13], NULL, 10) +
+                        g_ascii_strtoull(fields[14], NULL, 10);
         result = (gint64)(ticks * 1000 / (guint64)sysconf(_SC_CLK_TCK));
       }
       g_strfreev(fields);
@@ -273,17 +277,19 @@ static void write_u32(unsigned char *bytes, guint32 value) {
   bytes[3] = (unsigned char)value;
 }
 
-static gboolean write_frame_io(int fd, const char *json, FExchangeIO *io) {
+static gboolean write_frame_io(int fd, const char *json, const void *blob,
+                               gsize blob_length, FExchangeIO *io) {
   gsize length = strlen(json);
-  if (length == 0 || length > G_MAXUINT32) {
+  if (length == 0 || length > G_MAXUINT32 || blob_length > G_MAXUINT32) {
     io_error(io, "petición fuera de límites");
     return FALSE;
   }
   unsigned char header[8];
   write_u32(header, (guint32)length);
-  write_u32(header + 4, 0);
+  write_u32(header + 4, (guint32)blob_length);
   return write_full_io(fd, header, sizeof header, io) &&
-         write_full_io(fd, json, length, io);
+         write_full_io(fd, json, length, io) &&
+         (blob_length == 0 || write_full_io(fd, blob, blob_length, io));
 }
 
 /* Reads [u32 json_len][u32 blob_len][json][blob] with the exchange deadline. */
@@ -403,6 +409,11 @@ static gboolean ensure_host(FLoadedPlugin *plugin, char **error) {
       fcntl(3, F_SETFD, flags & ~FD_CLOEXEC);
     }
     close(sockets[1]);
+#ifdef SYS_close_range
+    /* No descriptor above 3 survives exec (the loop is bounded by NOFILE,
+     * which can be huge). */
+    syscall(SYS_close_range, 4, ~0U, 0);
+#endif
     int null_fd = open("/dev/null", O_RDWR);
     if (null_fd >= 0) {
       dup2(null_fd, 0);
@@ -426,6 +437,36 @@ static gboolean ensure_host(FLoadedPlugin *plugin, char **error) {
   return TRUE;
 }
 
+/* Verified entry bytes: the isolated host executes exactly these, never a
+ * path that another process could swap after the signature check. */
+static GBytes *plugin_entry_bytes(FLoadedPlugin *plugin) {
+  if (plugin->entry_bytes != NULL) {
+    return plugin->entry_bytes;
+  }
+  if (plugin->dir == NULL || plugin->entry == NULL) {
+    return NULL;
+  }
+  char *path = g_build_filename(plugin->dir, plugin->entry, NULL);
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  g_free(path);
+  if (fd < 0) {
+    return NULL;
+  }
+  GByteArray *bytes = g_byte_array_new();
+  unsigned char buffer[65536];
+  ssize_t got = 0;
+  while ((got = read(fd, buffer, sizeof buffer)) > 0) {
+    g_byte_array_append(bytes, buffer, (guint)got);
+  }
+  close(fd);
+  if (got < 0 || bytes->len == 0) {
+    g_byte_array_unref(bytes);
+    return NULL;
+  }
+  plugin->entry_bytes = g_byte_array_free_to_bytes(bytes);
+  return plugin->entry_bytes;
+}
+
 /* Sends one request to the worker; a failure kills it so the next call
  * starts clean (a hung, crashed or CPU-burning plugin never blocks the app). */
 static bool async_pending(FLoadedPlugin *plugin);
@@ -443,6 +484,10 @@ static gboolean exchange(FLoadedPlugin *plugin, const char *request_json,
   if (!ensure_host(plugin, error)) {
     return FALSE;
   }
+  GBytes *entry = plugin->host_requests == 0 ? plugin_entry_bytes(plugin) : NULL;
+  gsize entry_length = 0;
+  const void *entry_data =
+      entry != NULL ? g_bytes_get_data(entry, &entry_length) : NULL;
   FExchangeIO io = {
       .plugin = plugin,
       .deadline_ms = mono_ms() + budget_timeout_ms(budget),
@@ -450,7 +495,8 @@ static gboolean exchange(FLoadedPlugin *plugin, const char *request_json,
       .cpu_start_ms = worker_tree_cpu_ms(plugin->host_pid),
       .error = error,
   };
-  gboolean ok = write_frame_io(plugin->host_fd, request_json, &io) &&
+  gboolean ok = write_frame_io(plugin->host_fd, request_json, entry_data,
+                               entry_length, &io) &&
                 read_frame_io(plugin->host_fd, response_json, response_blob,
                               response_blob_length, &io);
   if (ok && io.cpu_start_ms >= 0) {
@@ -546,6 +592,20 @@ bool f_isolated_check(FLoadedPlugin *plugin, char **error) {
   json_object *response = json_tokener_parse(response_text);
   g_free(response_text);
   ok = response_ok(response, error);
+  if (ok) {
+    json_object *sandbox = NULL;
+    const char *description = NULL;
+    if (response != NULL &&
+        json_object_object_get_ex(response, "sandbox", &sandbox)) {
+      description = json_object_get_string(sandbox);
+    }
+    if (description == NULL || g_str_has_prefix(description, "sin-")) {
+      ok = false;
+      if (error != NULL && *error == NULL) {
+        *error = g_strdup("el host de plugins no aplicó el sandbox");
+      }
+    }
+  }
   if (response != NULL) {
     json_object_put(response);
   }
@@ -662,7 +722,7 @@ char *f_isolated_event(FLoadedPlugin *plugin, const char *block_type,
  * when it arrives, and the canvas repaints from a bounded pixel cache. A
  * timer samples the worker's CPU tree while the request is in flight. */
 
-#define ASYNC_CACHE_LIMIT ((gsize)24 << 20)
+#define ASYNC_CACHE_LIMIT ((gsize)96 << 20) /* one max frame fits */
 
 typedef struct {
   unsigned char *pixels;
@@ -676,6 +736,10 @@ typedef struct {
   gsize cache_bytes;
   guint64 clock;
   char *pending_key;
+  bool pending_event;
+  FIsolateEventDone event_done;
+  gpointer event_data;
+  char *event_block_id;
   GByteArray *incoming;
   GByteArray *outgoing;
   guint32 json_length;
@@ -725,6 +789,10 @@ static void async_clear_pending(FAsyncState *state) {
   g_clear_pointer(&state->pending_key, g_free);
   g_clear_pointer(&state->incoming, g_byte_array_unref);
   g_clear_pointer(&state->outgoing, g_byte_array_unref);
+  g_clear_pointer(&state->event_block_id, g_free);
+  state->pending_event = false;
+  state->event_done = NULL;
+  state->event_data = NULL;
   state->header_parsed = false;
   state->json_length = 0;
   state->blob_length = 0;
@@ -776,10 +844,25 @@ static void async_fail(FLoadedPlugin *plugin, const char *message,
                        gboolean kill_worker) {
   FAsyncState *state = plugin->async_state;
   char *key = state->pending_key != NULL ? g_strdup(state->pending_key) : NULL;
+  bool was_event = state->pending_event;
+  FIsolateEventDone event_done = state->event_done;
+  gpointer event_data = state->event_data;
+  char *event_block =
+      state->event_block_id != NULL ? g_strdup(state->event_block_id) : NULL;
   if (kill_worker) {
     kill_host(plugin);
   }
   async_clear_pending(state);
+  if (was_event) {
+    if (event_done != NULL) {
+      event_done(event_data, event_block, NULL,
+                 g_strdup(message != NULL ? message : "el plugin falló"));
+    }
+    g_free(event_block);
+    g_free(key);
+    return;
+  }
+  g_free(event_block);
   g_free(state->error_key);
   state->error_key = key;
   g_free(state->error_message);
@@ -855,6 +938,7 @@ static gboolean async_frame_complete(FAsyncState *state, char **error) {
 
 static void async_complete(FLoadedPlugin *plugin) {
   FAsyncState *state = plugin->async_state;
+  plugin->host_requests++;
   char *json = g_strndup((const char *)state->incoming->data + 8,
                          state->json_length);
   unsigned char *blob = NULL;
@@ -867,6 +951,31 @@ static void async_complete(FLoadedPlugin *plugin) {
   if (response == NULL) {
     g_free(blob);
     async_fail(plugin, "la respuesta del plugin no es JSON", TRUE);
+    return;
+  }
+  if (state->pending_event) {
+    char *error = NULL;
+    bool ok = response_ok(response, &error);
+    char *new_state = NULL;
+    if (ok) {
+      json_object *value = NULL;
+      if (json_object_object_get_ex(response, "state", &value)) {
+        new_state = g_strdup(json_object_get_string(value));
+      }
+    }
+    json_object_put(response);
+    g_free(blob);
+    FIsolateEventDone done = state->event_done;
+    gpointer data = state->event_data;
+    char *block_id = g_strdup(state->event_block_id);
+    async_clear_pending(state);
+    if (done != NULL) {
+      done(data, block_id, new_state, error);
+    } else {
+      g_free(new_state);
+      g_free(error);
+    }
+    g_free(block_id);
     return;
   }
   char *error = NULL;
@@ -912,6 +1021,14 @@ static gboolean async_fd_ready(gint fd, GIOCondition condition, gpointer data) {
       !async_flush(plugin)) {
     async_fail(plugin, "no se pudo enviar la petición", TRUE);
     return G_SOURCE_REMOVE;
+  }
+  /* Once the request is fully written, stop watching for writability: the
+   * socket stays writable and would spin this source until the answer. */
+  if ((condition & G_IO_OUT) != 0 && state->outgoing == NULL &&
+      state->watch_id != 0) {
+    g_source_remove(state->watch_id);
+    state->watch_id =
+        g_unix_fd_add(plugin->host_fd, G_IO_IN, async_fd_ready, plugin);
   }
   if ((condition & (G_IO_IN | G_IO_HUP | G_IO_ERR)) != 0) {
     char *error = NULL;
@@ -989,6 +1106,72 @@ void f_isolated_cancel(FLoadedPlugin *plugin) {
   kill_host(plugin);
 }
 
+/* Queues one request on the worker and arms the fd watch, the CPU timer and
+ * the wall deadline. Returns false: the caller either gets the result later
+ * through `done` (events) or a repaint (render). */
+static bool async_start_request(FLoadedPlugin *plugin, const char *request_text,
+                                char *key, bool is_event,
+                                FIsolateEventDone done, gpointer data,
+                                const char *event_block_id, char **error) {
+  FAsyncState *state = async_state(plugin, TRUE);
+  if (state->pending_key != NULL) {
+    g_free(key);
+    return false;
+  }
+  if (!ensure_host(plugin, error)) {
+    g_free(key);
+    return false;
+  }
+  gsize length = strlen(request_text);
+  if (length == 0 || length > G_MAXUINT32) {
+    g_free(key);
+    if (error != NULL) {
+      *error = g_strdup("petición fuera de límites");
+    }
+    return false;
+  }
+  unsigned char header[8];
+  write_u32(header, (guint32)length);
+  GBytes *entry =
+      plugin->host_requests == 0 ? plugin_entry_bytes(plugin) : NULL;
+  gsize entry_length = 0;
+  const void *entry_data =
+      entry != NULL ? g_bytes_get_data(entry, &entry_length) : NULL;
+  if (entry_length > G_MAXUINT32) {
+    g_free(key);
+    if (error != NULL) {
+      *error = g_strdup("petición fuera de límites");
+    }
+    return false;
+  }
+  write_u32(header + 4, (guint32)entry_length);
+  state->outgoing = g_byte_array_new();
+  g_byte_array_append(state->outgoing, header, sizeof header);
+  g_byte_array_append(state->outgoing, (const guint8 *)request_text, length);
+  if (entry_length > 0) {
+    g_byte_array_append(state->outgoing, entry_data, entry_length);
+  }
+  state->incoming = g_byte_array_new();
+  state->pending_key = key;
+  state->pending_event = is_event;
+  state->event_done = done;
+  state->event_data = data;
+  state->event_block_id = g_strdup(event_block_id);
+  state->deadline_ms = mono_ms() + budget_timeout_ms(request_budget(plugin));
+  state->cpu_budget_ms = budget_cpu_ms(request_budget(plugin));
+  state->cpu_start_ms = worker_tree_cpu_ms(plugin->host_pid);
+  if (!async_flush(plugin)) {
+    async_fail(plugin, "no se pudo enviar la petición", TRUE);
+    return false;
+  }
+  state->watch_id =
+      g_unix_fd_add(plugin->host_fd,
+                    G_IO_IN | (state->outgoing != NULL ? G_IO_OUT : 0),
+                    async_fd_ready, plugin);
+  state->timer_id = g_timeout_add(ISOLATE_CPU_SAMPLE_MS, async_timer, plugin);
+  return true;
+}
+
 bool f_isolated_render_async(FLoadedPlugin *plugin, const char *block_type,
                             const char *block_id, const char *state_json,
                             cairo_t *cr, FRect rect, char **error) {
@@ -1015,51 +1198,36 @@ bool f_isolated_render_async(FLoadedPlugin *plugin, const char *block_type,
     g_free(key);
     return false;
   }
-  if (state->pending_key != NULL) {
-    g_free(key);
-    return false;
-  }
-  if (!ensure_host(plugin, error)) {
-    g_free(key);
-    return false;
-  }
   json_object *request =
       base_request(plugin, "render", block_type, block_id, state_json);
   json_object_object_add(request, "width", json_object_new_double(rect.w));
   json_object_object_add(request, "height", json_object_new_double(rect.h));
   char *request_text = g_strdup(json_object_to_json_string(request));
   json_object_put(request);
-  gsize length = strlen(request_text);
-  if (length == 0 || length > G_MAXUINT32) {
-    g_free(request_text);
-    g_free(key);
-    if (error != NULL) {
-      *error = g_strdup("petición fuera de límites");
-    }
-    return false;
-  }
-  unsigned char header[8];
-  write_u32(header, (guint32)length);
-  write_u32(header + 4, 0);
-  state->outgoing = g_byte_array_new();
-  g_byte_array_append(state->outgoing, header, sizeof header);
-  g_byte_array_append(state->outgoing, (const guint8 *)request_text, length);
+  async_start_request(plugin, request_text, key, FALSE, NULL, NULL, NULL,
+                      error);
   g_free(request_text);
-  state->incoming = g_byte_array_new();
-  state->pending_key = key;
-  state->deadline_ms = mono_ms() + budget_timeout_ms(request_budget(plugin));
-  state->cpu_budget_ms = budget_cpu_ms(request_budget(plugin));
-  state->cpu_start_ms = worker_tree_cpu_ms(plugin->host_pid);
-  if (!async_flush(plugin)) {
-    async_fail(plugin, "no se pudo enviar la petición", TRUE);
-    return false;
-  }
-  state->watch_id =
-      g_unix_fd_add(plugin->host_fd,
-                    G_IO_IN | (state->outgoing != NULL ? G_IO_OUT : 0),
-                    async_fd_ready, plugin);
-  state->timer_id = g_timeout_add(ISOLATE_CPU_SAMPLE_MS, async_timer, plugin);
   return false;
+}
+
+bool f_isolated_event_async(FLoadedPlugin *plugin, const char *block_type,
+                            const char *block_id, const char *state_json,
+                            const char *event_json, FIsolateEventDone done,
+                            gpointer data, char **error) {
+  json_object *request =
+      base_request(plugin, "event", block_type, block_id, state_json);
+  json_object *event = json_tokener_parse(event_json == NULL ? "{}"
+                                                              : event_json);
+  json_object_object_add(request, "event",
+                         event != NULL ? event : json_object_new_object());
+  char *request_text = g_strdup(json_object_to_json_string(request));
+  json_object_put(request);
+  char *key = g_strdup_printf("event|%s|%s", block_id,
+                             event_json == NULL ? "{}" : event_json);
+  bool queued = async_start_request(plugin, request_text, key, TRUE, done,
+                                    data, block_id, error);
+  g_free(request_text);
+  return queued;
 }
 
 /* Frees the non-blocking state (cache included); the worker is already gone. */

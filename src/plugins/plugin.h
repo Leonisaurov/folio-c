@@ -84,4 +84,15 @@ char *f_plugins_event(FPluginRegistry *registry, const char *plugin_id,
                       const char *state_json, const char *event_json,
                       char **error);
 
+/* Non-blocking event for the UI: `done` receives the new state and/or an
+ * error (both owned by the callback) on the main loop. Isolated plugins use
+ * the worker pipeline; other backends answer synchronously. */
+typedef void (*FPluginEventDone)(gpointer data, const char *block_id,
+                                 char *state, char *error);
+void f_plugins_event_async(FPluginRegistry *registry, const char *plugin_id,
+                           const char *block_type, const char *block_id,
+                           const char *state_json, const char *event_json,
+                           FPluginEventDone done, gpointer data,
+                           char **error);
+
 bool f_plugins_lua_available(void);

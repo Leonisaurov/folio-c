@@ -21,6 +21,13 @@ typedef char *(*FPluginEventFunc)(gpointer user_data, const char *plugin_id,
                                   const char *block_type, const char *block_id,
                                   const char *state_json,
                                   const char *event_json, char **error);
+/* Non-blocking event: the result arrives through
+ * f_canvas_plugin_event_done() on the main loop. */
+typedef bool (*FPluginEventAsyncFunc)(gpointer user_data, const char *plugin_id,
+                                      const char *block_type,
+                                      const char *block_id,
+                                      const char *state_json,
+                                      const char *event_json, char **error);
 
 FCanvas *f_canvas_new(void);
 
@@ -33,6 +40,12 @@ void f_canvas_set_asset_resolver(FCanvas *canvas, FAssetResolver resolver,
                                 gpointer user_data);
 void f_canvas_set_plugin_handlers(FCanvas *canvas, FPluginRenderFunc render,
                                  FPluginEventFunc event, gpointer user_data);
+void f_canvas_set_plugin_event_async(FCanvas *canvas,
+                                     FPluginEventAsyncFunc event);
+/* Applies the result of an async plugin event (state and/or error owned by
+ * the caller). */
+void f_canvas_plugin_event_done(FCanvas *canvas, const char *block_id,
+                               const char *state_json, const char *error);
 
 /* Embeds a live web view over a web block. Returns false when the build has
  * no WebKit support. The engine is released when the view is closed or the
