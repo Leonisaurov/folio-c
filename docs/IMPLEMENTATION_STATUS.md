@@ -105,15 +105,20 @@ integración y adversariales) más ASan/UBSan.
   alineación, zoom, undo/redo, borrado, persistencia de texto/tabla/dibujo) y
   ciclos de WebKit dentro de `meson test`.
 
-## Pendiente (priorizado)
+## Pendiente (menor, no bloqueante)
 
-- Auditoría visual integral con Junie y optimización medida en uso real.
-- Validación definitiva y matriz final de entrega.
+- DST y backfill de días pasados en libros diarios; patrones de título
+  configurables; renombrar libros sin duplicar.
+- Agrupación de bloques (D-003: requiere decisión de esquema).
+- Barra de formato visual del editor (los atajos Ctrl+B/I/U/S ya existen).
+- Previsualización de solo lectura de bloques de texto.
+- RSS de WebKit enlazado (~36 MB, D-012) y tema para plugins en modo oscuro.
+- Flatpak (el `.deb` y el PKGBUILD sí están verificados).
 
 ## Siguiente paso
 
-Medición de rendimiento en uso real (arranque, memoria, notas de
-100–10 000 bloques) y validación definitiva con sanitizadores.
+Ninguno obligatorio: la migración está cerrada. Trabajo futuro solo por
+petición expresa (p. ej. barra de formato visual o DST).
 
 ## Reanudar
 

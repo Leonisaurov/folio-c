@@ -1,5 +1,14 @@
 # Changelog
 
+## Cierre de la migración · 2026-12-10
+
+### Añadido
+- Atajos de formato del editor (Ctrl+B/I/U/S) con persistencia real de las
+  marcas en el JSON (la detección de cambios compara también las marcas).
+- Validación definitiva: 18/18 suites en build normal y con ASan/UBSan;
+  compatibilidad bidireccional re-verificada con el oráculo Rust
+  recompilado (la C cifra y el Rust abre y lee).
+
 ## Tema oscuro, validación ASan y entrega · 2026-12-10
 
 ### Corregido

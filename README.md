@@ -10,11 +10,12 @@ referencia histórica. Este directorio no necesita Rust ni Cargo para compilar.
 
 ## Estado
 
-Migración en curso con un subconjunto sólido y probado: modelo de notas
-compatible, bóveda, índice de búsqueda, lienzo con zoom/selección/arrastre,
-edición de texto, imágenes, dibujo, web incrustada y plugins C + Lua.
-El detalle funcional está en [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md) y
-el estado de trabajo en [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+Migración completada y verificada (2026-12-10): modelo y bóveda compatibles
+en ambos sentidos con el original, lienzo completo, plugins C/Lua/WASM
+aislados, cifrado con frase de recuperación, backups, accesibilidad por
+bloque y 18/18 suites en verde (también con ASan/UBSan). El detalle funcional
+está en [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md) y el estado de
+trabajo en [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Compilar
 
