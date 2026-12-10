@@ -748,11 +748,30 @@ static void draw_selection(FCanvas *self, cairo_t *cr) {
   }
 }
 
+/* Optional per-frame timing log (FOLIO_FRAME_LOG=path): one line per drawn
+ * frame with start time, total draw time, layout time and visible/total
+ * block counts. Draw time is CPU time to layout+paint into the cairo
+ * context; presentation/compositing time is not measurable from here. */
+static FILE *frame_log_file(void) {
+  static FILE *file = NULL;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    const char *path = g_getenv("FOLIO_FRAME_LOG");
+    if (path != NULL) {
+      file = fopen(path, "w");
+    }
+  }
+  return file;
+}
+
 static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
                         int height, gpointer user_data) {
   FCanvas *self = user_data;
+  gint64 frame_start = g_get_monotonic_time();
   self->viewport.size = f_size((double)width, (double)height);
   ensure_layout(self);
+  gint64 layout_done = g_get_monotonic_time();
 
   rgb(cr, self->theme.paper_bg);
   cairo_paint(cr);
@@ -793,6 +812,7 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
                  box->rect.h, screen.x, screen.y);
     }
   }
+  int visible_count = 0;
   for (guint i = 0; i < self->draw_order->len; i++) {
     FDrawItem *item = &g_array_index(self->draw_order, FDrawItem, i);
     if (item->index >= self->layout->boxes->len) {
@@ -802,6 +822,7 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
     if (!f_rect_intersects(box->rect, visible)) {
       continue;
     }
+    visible_count++;
     FBlock *block = lookup_block(self, box->id);
     if (block != NULL) {
       draw_block(self, cr, block, box->rect);
@@ -810,6 +831,14 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
   draw_selection(self, cr);
   cairo_restore(cr);
   a11y_schedule(self);
+  if (frame_log_file() != NULL) {
+    gint64 now = g_get_monotonic_time();
+    fprintf(frame_log_file(), "frame %lld %lld %lld %d %u\n",
+            (long long)frame_start, (long long)(now - frame_start),
+            (long long)(layout_done - frame_start), visible_count,
+            self->layout->boxes->len);
+    fflush(frame_log_file());
+  }
 }
 
 /* -------------------------------------------------------------- editing */

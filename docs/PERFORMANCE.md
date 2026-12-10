@@ -151,3 +151,45 @@ Al cerrar, el proceso web termina (tarda varios segundos) y el RSS baja por
 debajo del inicial; el proceso de red de WebKit permanece durante la sesión.
 Con 1,5 s de espera el proceso web seguía vivo: la verificación exige esperar
 a que el sistema operativo lo recoja, no solo destruir el widget.
+
+## Fase RC1 final (2026-12-10): frames, gestos y memoria
+
+Entorno: mismo sandbox (Xvfb 1440×900, Mesa/llvmpipe por software, CPU
+compartida). Los FPS/tiempos de frame son de CPU de dibujo (layout+pintado
+en el contexto Cairo); la presentación real en hardware no se ha medido y
+no debe extrapolarse. Instrumentación: `FOLIO_FRAME_LOG` en el lienzo
+(una línea por frame: inicio, duración total, duración de layout,
+visibles/total) y `tests/performance/frame_bench` (60 pasos de pan/zoom
+programáticos con una ventana real; 61 frames por tamaño).
+
+| Bloques | Frame dibujo mediana | p95 | p99/máx | Layout en pan/zoom | Visibles |
+|---|---|---|---|---|---|
+| 100 | 0,02 ms | 4,0 ms | 12,9 ms | 0,00 ms | ~13/100 |
+| 1000 | 0,06 ms | 4,0 ms | 50,7 ms | 0,00 ms | ~14/1000 |
+| 5000 | 0,24 ms | 4,4 ms | 193,9 ms | 0,00 ms | ~14/5000 |
+
+El máximo en 5000 es el frame de layout inicial (la primera pasada mide
+todos los bloques en flujo con Pango: ~280–300 ms medidos también en
+arranque); el layout no se repite en pan/zoom. La mediana crece con el
+total por el recorrido de orden de dibujo/hit-test, no por lo pintado (la
+rejilla espacial limita lo visible). `layout_bench` (medida simulada):
+0,12 ms (100) → 0,50 ms (1000) → 2,02 ms (5000) → 4,07 ms (10000;
+el modelo capa notas a 5000 bloques al parsear, así que 10000 es el máximo
+del banco, no de una nota real).
+
+Memoria y arranque (`tools/perf_measure.sh`, bóveda de auditoría, árbol
+completo, PSS): RSS 213 MB / PSS 184 MB tras la carga diferida de WebKit
+(antes: 228/199 MB con enlace directo; la diferencia medida es ~15 MB de
+PSS, no los ~36 MB estimados). Ventana visible ~1,15 s y primer frame
+~0,79 s en esta VM. Tiempo de cierre (Ctrl+Q → salida): ~170–210 ms.
+Reposo: ~0,4 % CPU en este contenedor (reserva de sondeo del watcher sin
+inotify; con inotify el coste es ~0).
+
+Comparación con RC1 (19f35ab, mediciones de la sesión anterior en el mismo
+entorno): arranque y PSS equivalentes salvo el ahorro de WebKit; lo nuevo
+de esta fase son los frames por gesto medidos arriba. Frente al Rust
+original no se ha repetido la medición de escritorio en esta fase: se
+mantienen las cifras ya documentadas (compilación ~30 min de Cargo frente
+a ~1 min de Ninja; arranque dominado por GTK/Mesa en ambos). No se
+comparan RSS de un proceso con PSS del árbol como si fueran la misma
+métrica.
