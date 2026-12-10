@@ -1,5 +1,12 @@
 # Changelog
 
+## Rendimiento en uso real · 2026-12-10
+
+### Añadido
+- `tools/perf_measure.sh`: arranque hasta ventana, primer frame, RSS/PSS del
+  árbol e CPU en reposo en Xvfb privado. Resultados en `docs/PERFORMANCE.md`
+  (nota de 5000 bloques: +0,4 s hasta primer frame; reposo ~0 % con inotify).
+
 ## Journal, recuperación y cuarentena · 2026-12-10
 
 ### Añadido

@@ -76,6 +76,28 @@ startup: first-frame     3820 ms
 
 El coste dominante está en GTK/Mesa, no en el código de Folio.
 
+## Medición en uso real (2026-12-10, `tools/perf_measure.sh`)
+
+Árbol completo de procesos (app + `folio-plugin-host` si hay bloques de
+plugin), Xvfb 1440×900, mediana de 3 (2 en la bóveda grande):
+
+| Escenario | Ventana visible | Primer frame | RSS árbol | PSS árbol | CPU reposo |
+|---|---|---|---|---|---|
+| Bóveda de auditoría (8 bloques, todos los tipos) | 1719–2468 ms | 1428–1710 ms | ~230 MB | ~198–209 MB | 0,2–0,4 % |
+| Nota de 5000 bloques (1,5 MB JSON) | 2220–2303 ms | 1792–1920 ms | ~227–236 MB | ~212–221 MB | 0,00 % |
+
+Lectura:
+
+- Abrir una nota de 5000 bloques cuesta ~0,4 s más que una pequeña hasta el
+  primer frame; el layout+culling medido en `layout_bench` (4,4 ms a 5000,
+  10,5 ms a 10 000) no es el cuello de botella: dominan GTK/Mesa y WebKit.
+- La CPU en reposo de la bóveda de auditoría (0,2–0,4 %) viene de la reserva
+  de sondeo del watcher: en este contenedor no quedan instancias de inotify
+  (EMFILE) y se sondean metadatos cada ~500 ms. Con inotify (escritorio
+  normal) el reposo baja a ~0,00 %, como muestra la segunda medición.
+- El RSS del árbol incluye el proceso de red de WebKit y el host de plugins;
+  el PSS (~200 MB) es la cifra honesta de memoria privada total.
+
 ## Pendiente
 
 - Reducir el RSS de WebKit (carga diferida/`dlopen`/proceso auxiliar).

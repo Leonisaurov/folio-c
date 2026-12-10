@@ -6,3 +6,5 @@ artifacts/visual/reports/
 artifacts/packages/*.deb
 *.o
 *.a
+artifacts/perf/
+artifacts/visual/audit-vault/
