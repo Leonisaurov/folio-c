@@ -352,6 +352,35 @@ static void test_groups_hostile_json(void) {
                     id1);
     g_free(out);
     f_note_free(again);
+
+    /* Empty group id is invalid everywhere (parser rejects it): prune and
+     * the serializer drop it without consuming its members. */
+    GPtrArray *cd2 = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(cd2, g_strdup(b3->id));
+    g_ptr_array_add(cd2, g_strdup(b4->id));
+    char *id3 = f_note_create_group(note, cd2);
+    g_ptr_array_unref(cd2);
+    g_assert_nonnull(id3);
+    FGroup *empty = g_ptr_array_index(note->groups, note->groups->len - 1);
+    g_free(empty->id);
+    empty->id = g_strdup("");
+    f_note_prune_groups(note);
+    g_assert_cmpuint(note->groups->len, ==, 1);
+    char *out2 = f_note_to_pretty_json(note);
+    FNote *again2 = f_note_parse(out2, -1, NULL);
+    g_assert_cmpuint(again2->groups->len, ==, 1);
+    g_free(out2);
+    f_note_free(again2);
+    /* Members were not consumed: b3/b4 can be grouped again. */
+    GPtrArray *cd3 = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(cd3, g_strdup(b3->id));
+    g_ptr_array_add(cd3, g_strdup(b4->id));
+    char *id4 = f_note_create_group(note, cd3);
+    g_ptr_array_unref(cd3);
+    g_assert_nonnull(id4);
+    g_assert_cmpuint(note->groups->len, ==, 2);
+    g_free(id3);
+    g_free(id4);
     g_free(id1);
     g_free(id2);
   }

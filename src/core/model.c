@@ -1615,8 +1615,9 @@ char *f_note_to_pretty_json(const FNote *note) {
     for (guint g = 0; g < note->groups->len; g++) {
       FGroup *group = g_ptr_array_index(note->groups, g);
       /* Duplicate group ids: first wins (as in parse and prune); a skipped
-       * duplicate does not consume its member ids. */
-      if (group->id == NULL ||
+       * duplicate does not consume its member ids. Empty ids are invalid
+       * too (the parser rejects them), so they are skipped the same way. */
+      if (group->id == NULL || *group->id == '\0' ||
           g_hash_table_contains(seen_group_ids, group->id)) {
         continue;
       }
@@ -1751,10 +1752,10 @@ void f_note_prune_groups(FNote *note) {
       g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   for (guint g = 0; g < note->groups->len;) {
     FGroup *group = g_ptr_array_index(note->groups, g);
-    if (group->id == NULL ||
+    if (group->id == NULL || *group->id == '\0' ||
         g_hash_table_contains(seen_group_ids, group->id)) {
-      /* Duplicate group id: drop without consuming member ids (mirrors the
-       * serializer and the parser). */
+      /* Duplicate/empty group id: drop without consuming member ids
+       * (mirrors the serializer and the parser). */
       g_ptr_array_remove_index(note->groups, g);
       continue;
     }
