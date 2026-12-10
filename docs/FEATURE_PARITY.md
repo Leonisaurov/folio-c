@@ -41,8 +41,8 @@ documentado).
 | Búsqueda FTS con snippets | CI | Hecho | `f_index_search` |
 | Papelera (mover, no borrar) | CI | Hecho | `.folio/trash/<fecha>-<id>/meta.json` |
 | Versiones por nota (últimas 20) | CI | Hecho | `.folio/versions/<id>/` |
-| Backups por hardlink | CI | Pendiente | Directorio creado; política de copias pendiente |
-| Watcher de cambios externos | CI | Pendiente | |
+| Backups por hardlink | CI | Hecho | `store/backup.c`; manifiesto con BLAKE3, verificación y restauración a carpeta nueva, política automática configurable |
+| Watcher de cambios externos | CI | Hecho | `store/watcher.c`: inotify con reserva de sondeo; recarga/conflicto en la UI |
 | Journal de operaciones multiarchivo y recuperación | CI | Pendiente | La escritura atómica por archivo sí está |
 | Cuarentena de archivos corruptos | CI | Pendiente | |
 | Cifrado de bóveda Argon2id + XChaCha20-Poly1305 | CI | Hecho | `store/crypto.c`; abre y escribe bóvedas cifradas del original (compatibilidad bidireccional probada) |

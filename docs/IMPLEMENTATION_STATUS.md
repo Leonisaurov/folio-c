@@ -107,7 +107,8 @@ integración y adversariales) más ASan/UBSan.
 
 ## Pendiente (priorizado)
 
-- Watcher de cambios externos, journal de operaciones y backups por política.
+- Journal de operaciones multiarchivo y recuperación; cuarentena de archivos
+  corruptos.
 - Mapeo completo e interactivo de todos los nodos `UiNode` de WASM (hoy se
   dibujan; los eventos solo llegan por activación).
 - AT-SPI por bloque del lienzo (hoy es un nodo accesible con anuncios).
@@ -117,8 +118,8 @@ integración y adversariales) más ASan/UBSan.
 
 ## Siguiente paso
 
-Continuar la cola de pendientes por el watcher de cambios externos y los
-backups; después WASM interactivo, AT-SPI por bloque y el paquete de distro.
+Interacción individual de los widgets WASM (botones, checkbox, slider) sobre
+el pipeline asíncrono de eventos ya existente.
 
 ## Reanudar
 

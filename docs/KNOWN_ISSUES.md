@@ -57,3 +57,10 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
   verificada; no hay paquete de distro.
 - **DnD de notas**: funciona dentro de la app (payload de texto); no hay
   negociación de contenido con otras aplicaciones.
+- **Watcher**: en este contenedor no quedan instancias de inotify disponibles
+  (EMFILE), así que se usa la reserva de sondeo de metadatos (cada ~500 ms); en
+  un escritorio normal la ruta inotify es la activa.
+- **Copias de seguridad**: los snapshots usan hardlinks cuando el sistema de
+  archivos lo permite; una escritura en sitio sobre el original también
+  afectaría a la copia (la verificación lo detecta). La restauración siempre va
+  a una carpeta nueva.

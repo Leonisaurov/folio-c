@@ -45,6 +45,9 @@ GPtrArray *f_repository_notes(FRepository *repository, const char *book_id,
                               GError **error);
 FNote *f_repository_load_note(FRepository *repository, const char *book_id,
                              const char *note_id, GError **error);
+/* Absolute path of the note file on disk, or NULL when it does not exist. */
+char *f_repository_note_path(FRepository *repository, const char *book_id,
+                             const char *note_id);
 bool f_repository_save_note(FRepository *repository, const char *book_id,
                             FNote *note, GError **error);
 FNote *f_repository_create_note(FRepository *repository, const char *book_id,

@@ -34,14 +34,15 @@ proyecto Rust original queda intacto como referencia.
   capacidades, señales, UDP/Unix sockets, CPU en vuelo por presupuesto,
   descendientes, IPC adversarial y render asíncrono en la UI. Ver
   `IMPLEMENTATION_STATUS.md`.
-- Cola siguiente: watcher de cambios externos y conflictos, backups y
-  restauración, WASM interactivo, AT-SPI por bloque, fuzzing formal, paquete de
-  distro, auditoría visual con Junie y optimización medida.
+- Watcher de cambios externos, resolución de conflictos y copias de seguridad
+  con restauración verificada (2026-12-10), con prueba gráfica real.
+- Cola siguiente: WASM interactivo, AT-SPI por bloque, fuzzing formal, paquete
+  de distro, auditoría visual con Junie y optimización medida.
 
 ## Siguiente paso concreto
 
-`IMPLEMENTATION_STATUS.md` § «Siguiente paso»: watcher de cambios externos y
-backups por política. Después, el resto de la cola de `KNOWN_ISSUES.md`.
+`IMPLEMENTATION_STATUS.md` § «Siguiente paso»: interacción individual de los
+widgets WASM. Después, el resto de la cola de `KNOWN_ISSUES.md`.
 
 ## Cómo reanudar
 

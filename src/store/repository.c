@@ -368,6 +368,15 @@ FNote *f_repository_load_note(FRepository *repository, const char *book_id,
   return note;
 }
 
+char *f_repository_note_path(FRepository *repository, const char *book_id,
+                             const char *note_id) {
+  if (repository == NULL || book_id == NULL || note_id == NULL) {
+    return NULL;
+  }
+  FBook *book = f_repository_book(repository, book_id);
+  return book == NULL ? NULL : find_note_path(book, note_id, NULL);
+}
+
 bool f_repository_save_note(FRepository *repository, const char *book_id,
                             FNote *note, GError **error) {
   FBook *book = f_repository_book(repository, book_id);

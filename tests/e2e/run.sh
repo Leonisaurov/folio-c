@@ -17,6 +17,12 @@ export XDG_STATE_HOME="$WORK/state"
 export XDG_CONFIG_HOME="$WORK/config"
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 mkdir -p "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
+# Longer autosave so the external-change window is deterministic.
+mkdir -p "$XDG_CONFIG_HOME/folio"
+cat >"$XDG_CONFIG_HOME/folio/config.toml" <<'EOF'
+[editor]
+autosave_ms = 3000
+EOF
 
 FAILED=0
 pass() { echo "PASS: $1"; }
@@ -90,11 +96,58 @@ sleep 1
 xdotool mousemove 700 71 click 1
 sleep 0.3
 xdotool type --delay 25 "E2E-TITULO"
-sleep 2
+sleep 4.5
 if grep -q 'E2E-TITULO' "$NOTE_FILE"; then
   pass "el título editado se guardó en el JSON (autosave)"
 else
   fail "el título editado no llegó al JSON"
+fi
+
+# The automatic backup runs when the vault opens (default policy).
+for _ in $(seq 1 60); do
+  compgen -G "$VAULT/.folio/backups/*/manifest.json" >/dev/null && break
+  sleep 0.1
+done
+if compgen -G "$VAULT/.folio/backups/*/manifest.json" >/dev/null; then
+  pass "copia de seguridad automática al abrir la bóveda"
+else
+  fail "no se creó la copia de seguridad automática"
+fi
+
+# External modification while the note is dirty: the conflict path keeps both
+# versions (the dialog defaults to keeping mine).
+xdotool mousemove 700 71 click 1
+sleep 0.3
+xdotool type --delay 25 " CONFLICTO"
+sleep 0.3
+python3 - "$NOTE_FILE" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data["title"] = "EXTERNO"
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
+PY
+CONFLICT_SEEN=0
+for _ in $(seq 1 80); do
+  if compgen -G "$VAULT/.folio/conflicts/*" >/dev/null; then
+    CONFLICT_SEEN=1
+    break
+  fi
+  sleep 0.1
+done
+if [[ "$CONFLICT_SEEN" == 1 ]]; then
+  pass "el cambio externo concurrente se detecta y conserva"
+else
+  fail "no se detectó el conflicto externo"
+fi
+xdotool key Return
+sleep 4.5
+if grep -q 'CONFLICTO' "$NOTE_FILE"; then
+  pass "«Conservar mis cambios» mantiene la versión local"
+else
+  fail "la versión local se perdió tras el conflicto"
 fi
 
 # Preferences dialog opens with Ctrl+,.

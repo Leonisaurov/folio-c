@@ -7,6 +7,7 @@
 #include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include "canvas.h"
+#include "core/blake3.h"
 #include "core/import.h"
 #include "core/time.h"
 #include "diagnostics/diagnostics.h"
@@ -15,7 +16,10 @@
 #include "export.h"
 #include "plugins/plugin.h"
 #include "store/assets.h"
+#include "store/atomic.h"
+#include "store/backup.h"
 #include "store/repository.h"
+#include "store/watcher.h"
 
 struct _FWindow {
   GtkApplicationWindow parent_instance;
@@ -25,17 +29,22 @@ struct _FWindow {
   FState *state;
   FRepository *repository;
   FPluginRegistry *plugins;
+  FVaultWatcher *watcher;
   FNote *note;
+  char *note_disk_hash;
 
   char *book_id;
   char *note_id;
 
   bool dirty;
+  bool conflict_pending;
   bool loading_title;
   bool rebuilding_rows;
   bool searching;
   guint save_timeout;
   guint state_timeout;
+  guint backup_timeout;
+  bool backup_running;
 
   GtkWidget *stack;
   GtkWidget *welcome;
@@ -74,6 +83,10 @@ static void mark_active_row(GtkListBox *box, GtkListBoxRow *row);
 static void open_note(FWindow *self, const char *book_id, const char *note_id);
 static void flush_save(FWindow *self);
 static void schedule_save(FWindow *self);
+static void start_watcher(FWindow *self);
+static void stop_watcher(FWindow *self);
+static gboolean backup_tick(gpointer data);
+static char *current_note_hash(FWindow *self);
 static void save_window_state(FWindow *self);
 static void apply_theme(FWindow *self);
 static void update_status(FWindow *self);
@@ -485,6 +498,8 @@ static void flush_save(FWindow *self) {
   if (f_repository_save_note(self->repository, self->book_id, self->note,
                              &error)) {
     self->dirty = false;
+    g_free(self->note_disk_hash);
+    self->note_disk_hash = current_note_hash(self);
     char *stamp = f_time_now_rfc3339();
     char *clock = g_strndup(stamp + 11, 8);
     char *label = g_strdup_printf("Guardado %s", clock);
@@ -605,6 +620,8 @@ static void open_note(FWindow *self, const char *book_id, const char *note_id) {
   update_zoom_label(self);
   update_status(self);
   self->dirty = false;
+  g_free(self->note_disk_hash);
+  self->note_disk_hash = current_note_hash(self);
   gtk_label_set_text(GTK_LABEL(self->save_label), "Guardado");
   /* Keep the note list in sync: the opened note must be the selected row. */
   for (GtkWidget *row = gtk_widget_get_first_child(self->note_list);
@@ -618,6 +635,239 @@ static void open_note(FWindow *self, const char *book_id, const char *note_id) {
   }
   f_state_set_last_location(self->state, book_id, note_id);
   schedule_state_save(self);
+}
+
+/* ------------------------------------------------- external changes/conflicts */
+
+static char *current_note_hash(FWindow *self) {
+  if (self->repository == NULL || self->book_id == NULL ||
+      self->note_id == NULL) {
+    return NULL;
+  }
+  char *path =
+      f_repository_note_path(self->repository, self->book_id, self->note_id);
+  if (path == NULL) {
+    return NULL;
+  }
+  gsize length = 0;
+  char *data = f_read_file(path, &length, NULL);
+  g_free(path);
+  if (data == NULL) {
+    return NULL;
+  }
+  char *hash = f_blake3_hex(data, length);
+  g_free(data);
+  return hash;
+}
+
+static void reload_current_note(FWindow *self) {
+  if (self->repository == NULL || self->book_id == NULL ||
+      self->note_id == NULL) {
+    return;
+  }
+  GError *error = NULL;
+  FNote *note = f_repository_load_note(self->repository, self->book_id,
+                                      self->note_id, &error);
+  if (note == NULL) {
+    if (error != NULL) {
+      show_error(self, error->message);
+      g_clear_error(&error);
+    }
+    return;
+  }
+  f_note_free(self->note);
+  self->note = note;
+  f_canvas_set_note(self->canvas, note);
+  update_title_entry(self);
+  update_status(self);
+  self->dirty = false;
+  gtk_label_set_text(GTK_LABEL(self->save_label), "Recargado del disco");
+  g_free(self->note_disk_hash);
+  self->note_disk_hash = current_note_hash(self);
+}
+
+/* One side of a conflict, kept under .folio/conflicts so a choice never loses
+ * data. Written through the vault (encrypted when the vault is). */
+static void write_conflict_copy(FWindow *self, const char *side,
+                                const char *data, gsize length) {
+  FVault *vault = f_repository_vault(self->repository);
+  char *folio = f_vault_folio_dir(vault);
+  char *dir = g_build_filename(folio, "conflicts", NULL);
+  g_free(folio);
+  if (!f_ensure_dir(dir, NULL)) {
+    g_free(dir);
+    return;
+  }
+  char *stamp = f_time_now_rfc3339();
+  for (char *c = stamp; *c != '\0'; c++) {
+    if (!g_ascii_isalnum(*c)) {
+      *c = '-';
+    }
+  }
+  char *name = g_strdup_printf("%s-%s-%s.json", self->note_id, stamp, side);
+  char *path = g_build_filename(dir, name, NULL);
+  f_vault_write_bytes(vault, path, data, length, NULL);
+  g_free(path);
+  g_free(name);
+  g_free(stamp);
+  g_free(dir);
+}
+
+/* The version currently on disk, decrypted when possible; a raw copy is kept
+ * if the file is not a valid vault payload. */
+static void preserve_external_note(FWindow *self) {
+  char *path =
+      f_repository_note_path(self->repository, self->book_id, self->note_id);
+  if (path == NULL) {
+    return;
+  }
+  gsize length = 0;
+  GError *error = NULL;
+  char *plain =
+      f_vault_read_bytes(f_repository_vault(self->repository), path, &length,
+                         &error);
+  if (plain != NULL) {
+    write_conflict_copy(self, "externo", plain, length);
+    g_free(plain);
+  } else {
+    g_clear_error(&error);
+    char *raw = f_read_file(path, &length, NULL);
+    if (raw != NULL) {
+      FVault *vault = f_repository_vault(self->repository);
+      char *folio = f_vault_folio_dir(vault);
+      char *dir = g_build_filename(folio, "conflicts", NULL);
+      f_ensure_dir(dir, NULL);
+      char *name = g_strdup_printf("%s-%" G_GINT64_FORMAT "-externo.raw",
+                                  self->note_id, g_get_real_time());
+      char *target = g_build_filename(dir, name, NULL);
+      f_atomic_write(target, raw, length, NULL);
+      g_free(target);
+      g_free(name);
+      g_free(dir);
+      g_free(folio);
+      g_free(raw);
+    }
+  }
+  g_free(path);
+}
+
+static void on_conflict_choice(GObject *source, GAsyncResult *result,
+                               gpointer data) {
+  FWindow *self = data;
+  self->conflict_pending = false;
+  GError *error = NULL;
+  int choice =
+      gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, &error);
+  if (error != NULL) {
+    g_clear_error(&error);
+  }
+  if (choice == 1) {
+    /* Reload: my unsaved version is preserved first. */
+    char *json = f_note_to_pretty_json(self->note);
+    if (json != NULL) {
+      write_conflict_copy(self, "local", json, strlen(json));
+      g_free(json);
+    }
+    reload_current_note(self);
+  } else {
+    /* Keep mine: the external version was preserved when the dialog opened. */
+    flush_save(self);
+  }
+}
+
+static void show_conflict_dialog(FWindow *self) {
+  if (self->conflict_pending) {
+    return;
+  }
+  self->conflict_pending = true;
+  /* No autosave while the user decides: it would overwrite the other side. */
+  if (self->save_timeout != 0) {
+    g_source_remove(self->save_timeout);
+    self->save_timeout = 0;
+  }
+  preserve_external_note(self);
+  GtkAlertDialog *alert =
+      gtk_alert_dialog_new("La nota cambió fuera de Folio");
+  gtk_alert_dialog_set_detail(
+      alert,
+      "Tienes cambios sin guardar y el archivo se modificó desde otro "
+      "programa. Las dos versiones se conservan en .folio/conflicts.");
+  const char *buttons[] = {"Conservar mis cambios", "Recargar del disco",
+                           NULL};
+  gtk_alert_dialog_set_buttons(alert, buttons);
+  gtk_alert_dialog_set_default_button(alert, 0);
+  gtk_alert_dialog_set_cancel_button(alert, 0);
+  gtk_alert_dialog_choose(alert, GTK_WINDOW(self), NULL, on_conflict_choice,
+                          self);
+  g_object_unref(alert);
+}
+
+static void handle_external_note(FWindow *self) {
+  char *hash = current_note_hash(self);
+  if (hash == NULL) {
+    return;
+  }
+  bool same = self->note_disk_hash != NULL &&
+              strcmp(hash, self->note_disk_hash) == 0;
+  g_free(hash);
+  if (same) {
+    return; /* our own save or an already-seen change */
+  }
+  if (!self->dirty) {
+    reload_current_note(self);
+    set_status(self, "La nota cambió en disco: recargada");
+  } else {
+    show_conflict_dialog(self);
+  }
+}
+
+static void vault_changed(gpointer data, const char *relative) {
+  FWindow *self = data;
+  if (self->repository == NULL) {
+    return;
+  }
+  FVault *vault = f_repository_vault(self->repository);
+  char *full = g_build_filename(vault->root, relative, NULL);
+  char *note_path = self->book_id != NULL && self->note_id != NULL
+                        ? f_repository_note_path(self->repository,
+                                                 self->book_id, self->note_id)
+                        : NULL;
+  if (note_path != NULL && strcmp(full, note_path) == 0) {
+    handle_external_note(self);
+  } else if (self->book_id != NULL && g_str_has_prefix(relative, "books/")) {
+    FBook *book = f_repository_book(self->repository, self->book_id);
+    if (book != NULL && book->dir != NULL &&
+        g_str_has_prefix(full, book->dir)) {
+      refresh_notes(self);
+    }
+  } else if (strcmp(relative, "vault.toml") == 0 ||
+             g_str_has_suffix(relative, "book.toml")) {
+    refresh_books(self);
+  }
+  g_free(note_path);
+  g_free(full);
+}
+
+static void stop_watcher(FWindow *self) {
+  if (self->watcher != NULL) {
+    f_vault_watcher_free(self->watcher);
+    self->watcher = NULL;
+  }
+  if (self->backup_timeout != 0) {
+    g_source_remove(self->backup_timeout);
+    self->backup_timeout = 0;
+  }
+}
+
+static void start_watcher(FWindow *self) {
+  stop_watcher(self);
+  if (self->repository == NULL) {
+    return;
+  }
+  self->watcher = f_vault_watcher_new(
+      f_repository_vault(self->repository), 300, vault_changed, self, NULL);
+  backup_tick(self);
+  self->backup_timeout = g_timeout_add_seconds(60, backup_tick, self);
 }
 
 static void select_book(FWindow *self, const char *book_id) {
@@ -1708,6 +1958,9 @@ typedef struct {
   GtkWidget *cutoff;
   GtkWidget *timezone;
   GtkWidget *autosave;
+  GtkWidget *backups;
+  GtkWidget *backup_keep;
+  GtkWidget *backup_interval;
 } Preferences;
 
 static void preferences_free(Preferences *prefs) {
@@ -1733,6 +1986,15 @@ static void on_preferences_save(GtkButton *button, Preferences *prefs) {
   f_settings_set_int(self->settings, "editor.autosave_ms",
                      (int64_t)gtk_spin_button_get_value_as_int(
                          GTK_SPIN_BUTTON(prefs->autosave)));
+  f_settings_set_bool(
+      self->settings, "backups.enabled",
+      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prefs->backups)));
+  f_settings_set_int(self->settings, "backups.keep",
+                     (int64_t)gtk_spin_button_get_value_as_int(
+                         GTK_SPIN_BUTTON(prefs->backup_keep)));
+  f_settings_set_int(self->settings, "backups.interval_minutes",
+                     (int64_t)gtk_spin_button_get_value_as_int(
+                         GTK_SPIN_BUTTON(prefs->backup_interval)));
   f_settings_save(self->settings, NULL);
   apply_theme(self);
   f_canvas_set_grid(self->canvas,
@@ -1822,6 +2084,24 @@ static void on_preferences(GSimpleAction *action, GVariant *parameter,
       GTK_SPIN_BUTTON(prefs->autosave),
       (double)f_settings_int(self->settings, "editor.autosave_ms", 800));
   prefs_row(grid, 5, "Autoguardado (ms)", prefs->autosave);
+
+  prefs->backups = gtk_toggle_button_new();
+  gtk_toggle_button_set_active(
+      GTK_TOGGLE_BUTTON(prefs->backups),
+      f_settings_bool(self->settings, "backups.enabled", true));
+  prefs_row(grid, 6, "Copias de seguridad automáticas", prefs->backups);
+
+  prefs->backup_keep = gtk_spin_button_new_with_range(1, 30, 1);
+  gtk_spin_button_set_value(
+      GTK_SPIN_BUTTON(prefs->backup_keep),
+      (double)f_settings_int(self->settings, "backups.keep", 7));
+  prefs_row(grid, 7, "Copias a conservar", prefs->backup_keep);
+
+  prefs->backup_interval = gtk_spin_button_new_with_range(5, 1440, 5);
+  gtk_spin_button_set_value(
+      GTK_SPIN_BUTTON(prefs->backup_interval),
+      (double)f_settings_int(self->settings, "backups.interval_minutes", 60));
+  prefs_row(grid, 8, "Intervalo entre copias (min)", prefs->backup_interval);
 
   GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
   gtk_widget_set_halign(buttons, GTK_ALIGN_END);
@@ -2194,6 +2474,7 @@ static bool open_vault_with_credentials(FWindow *window, const char *path,
     return false;
   }
   if (window->repository != NULL) {
+    stop_watcher(window);
     f_repository_free(window->repository);
   }
   window->repository = repository;
@@ -2210,6 +2491,7 @@ static bool open_vault_with_credentials(FWindow *window, const char *path,
   rebuild_plugin_menu(window);
   f_note_free(window->note);
   window->note = NULL;
+  g_clear_pointer(&window->note_disk_hash, g_free);
   g_free(window->book_id);
   window->book_id = NULL;
   g_free(window->note_id);
@@ -2251,6 +2533,7 @@ static bool open_vault_with_credentials(FWindow *window, const char *path,
     f_repository_rebuild_index(repository, &local);
     g_clear_error(&local);
   }
+  start_watcher(window);
   f_diag_startup_report("vault-opened");
   return true;
 }
@@ -2425,6 +2708,8 @@ static void f_window_dispose(GObject *object) {
     f_plugins_set_changed_callback(self->plugins, NULL, NULL);
   }
   g_clear_pointer(&self->plugins, f_plugins_free);
+  stop_watcher(self);
+  g_clear_pointer(&self->note_disk_hash, g_free);
   g_clear_pointer(&self->repository, f_repository_free);
   g_clear_pointer(&self->book_id, g_free);
   g_clear_pointer(&self->note_id, g_free);
@@ -2568,6 +2853,320 @@ static void show_trash_dialog(FWindow *self) {
   gtk_window_present(GTK_WINDOW(dialog));
 }
 
+/* --------------------------------------------------------------- backups */
+
+typedef struct {
+  char *root;
+  guint keep;
+} BackupJob;
+
+typedef struct {
+  FWindow *window;
+  char *backup_dir;
+  GtkWidget *dialog;
+} BackupAction;
+
+static void backup_job_free(BackupJob *job) {
+  g_free(job->root);
+  g_free(job);
+}
+
+static void backup_action_free(BackupAction *action) {
+  g_free(action->backup_dir);
+  g_free(action);
+}
+
+static void backup_action_closure_notify(gpointer data, GClosure *closure) {
+  (void)closure;
+  backup_action_free(data);
+}
+
+static void backup_thread(GTask *task, gpointer source, gpointer task_data,
+                          GCancellable *cancellable) {
+  (void)source;
+  (void)cancellable;
+  BackupJob *job = task_data;
+  GError *error = NULL;
+  char *dir = NULL;
+  FVault *vault = f_vault_open(job->root, &error);
+  if (vault != NULL) {
+    dir = f_backup_create(vault, job->keep, &error);
+    f_vault_free(vault);
+  }
+  if (dir != NULL) {
+    g_task_return_pointer(task, dir, g_free);
+  } else {
+    g_task_return_error(task,
+                        error != NULL
+                            ? error
+                            : g_error_new_literal(G_FILE_ERROR,
+                                                  G_FILE_ERROR_FAILED,
+                                                  "no se pudo crear la copia"));
+  }
+}
+
+/* Snapshot in a worker thread: a large vault never freezes the UI. */
+static void run_backup_async(FWindow *self, guint keep,
+                             GAsyncReadyCallback callback, gpointer data) {
+  if (self->repository == NULL) {
+    return;
+  }
+  BackupJob *job = g_new0(BackupJob, 1);
+  job->root = g_strdup(f_repository_vault(self->repository)->root);
+  job->keep = keep;
+  GTask *task = g_task_new(self, NULL, callback, data);
+  g_task_set_task_data(task, job, (GDestroyNotify)backup_job_free);
+  g_task_run_in_thread(task, backup_thread);
+  g_object_unref(task);
+}
+
+static void on_auto_backup(GObject *source, GAsyncResult *result,
+                           gpointer data) {
+  (void)source;
+  FWindow *self = data;
+  self->backup_running = false;
+  GError *error = NULL;
+  char *dir = g_task_propagate_pointer(G_TASK(result), &error);
+  if (dir != NULL) {
+    set_status(self, "Copia de seguridad automática creada");
+    g_free(dir);
+  } else if (error != NULL) {
+    set_status(self, error->message);
+    g_clear_error(&error);
+  }
+}
+
+static gboolean backup_tick(gpointer data) {
+  FWindow *self = data;
+  if (self->repository == NULL || self->backup_running) {
+    return G_SOURCE_CONTINUE;
+  }
+  if (!f_settings_bool(self->settings, "backups.enabled", true)) {
+    return G_SOURCE_CONTINUE;
+  }
+  gint64 interval =
+      f_settings_int(self->settings, "backups.interval_minutes", 60) * 60;
+  char *latest = f_backup_latest(f_repository_vault(self->repository), NULL);
+  bool due = true;
+  if (latest != NULL) {
+    GStatBuf status;
+    if (g_stat(latest, &status) == 0 &&
+        g_get_real_time() / G_USEC_PER_SEC - (gint64)status.st_mtime <
+            interval) {
+      due = false;
+    }
+    g_free(latest);
+  }
+  if (due) {
+    self->backup_running = true;
+    run_backup_async(
+        self,
+        (guint)MAX(f_settings_int(self->settings, "backups.keep", 7), 0),
+        on_auto_backup, self);
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void show_backups_dialog(FWindow *self);
+
+static void on_manual_backup(GObject *source, GAsyncResult *result,
+                             gpointer data) {
+  (void)source;
+  BackupAction *action = data;
+  FWindow *self = action->window;
+  GError *error = NULL;
+  char *dir = g_task_propagate_pointer(G_TASK(result), &error);
+  if (dir != NULL) {
+    set_status(self, "Copia de seguridad creada");
+    g_free(dir);
+  } else if (error != NULL) {
+    show_error(self, error->message);
+    g_clear_error(&error);
+  }
+  if (action->dialog != NULL && gtk_widget_get_realized(action->dialog)) {
+    gtk_window_destroy(GTK_WINDOW(action->dialog));
+    show_backups_dialog(self);
+  }
+  backup_action_free(action);
+}
+
+static void on_backup_create(GtkButton *button, GtkWidget *dialog) {
+  (void)button;
+  FWindow *self = g_object_get_data(G_OBJECT(dialog), "window");
+  if (self->repository == NULL) {
+    return;
+  }
+  BackupAction *action = g_new0(BackupAction, 1);
+  action->window = self;
+  action->dialog = dialog;
+  run_backup_async(
+      self, (guint)MAX(f_settings_int(self->settings, "backups.keep", 7), 0),
+      on_manual_backup, action);
+}
+
+static void on_backup_verify(GtkButton *button, BackupAction *action) {
+  (void)button;
+  GError *error = NULL;
+  if (f_backup_verify(f_repository_vault(action->window->repository),
+                      action->backup_dir, &error)) {
+    set_status(action->window, "Copia verificada: todos los hashes coinciden");
+  } else {
+    show_error(action->window,
+               error != NULL ? error->message : "la verificación falló");
+    g_clear_error(&error);
+  }
+}
+
+static void on_restore_folder(GObject *source, GAsyncResult *result,
+                              gpointer data) {
+  BackupAction *action = data;
+  FWindow *self = action->window;
+  GError *error = NULL;
+  GFile *file =
+      gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(source), result,
+                                           &error);
+  if (file != NULL) {
+    char *target = g_file_get_path(file);
+    GError *local = NULL;
+    guint restored = self->repository != NULL
+                         ? f_backup_restore(
+                               f_repository_vault(self->repository),
+                               action->backup_dir, target, &local)
+                         : 0;
+    if (restored > 0) {
+      char *message = g_strdup_printf(
+          "Copia restaurada en %s (%u archivos). Ábrela como bóveda.", target,
+          restored);
+      set_status(self, message);
+      g_free(message);
+    } else if (local != NULL) {
+      show_error(self, local->message);
+      g_clear_error(&local);
+    }
+    g_free(target);
+    g_object_unref(file);
+  } else if (error != NULL && !g_error_matches(error, GTK_DIALOG_ERROR,
+                                               GTK_DIALOG_ERROR_DISMISSED)) {
+    show_error(self, error->message);
+  }
+  g_clear_error(&error);
+  backup_action_free(action);
+}
+
+static void on_backup_restore(GtkButton *button, BackupAction *action) {
+  (void)button;
+  GtkFileDialog *dialog = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dialog, "Restaurar la copia en una carpeta nueva");
+  BackupAction *request = g_new0(BackupAction, 1);
+  request->window = action->window;
+  request->backup_dir = g_strdup(action->backup_dir);
+  gtk_file_dialog_select_folder(dialog, GTK_WINDOW(action->window), NULL,
+                                on_restore_folder, request);
+  g_object_unref(dialog);
+}
+
+static void show_backups_dialog(FWindow *self) {
+  if (self->repository == NULL) {
+    return;
+  }
+  GtkWidget *dialog = gtk_application_window_new(GTK_APPLICATION(self->app));
+  gtk_window_set_title(GTK_WINDOW(dialog), "Copias de seguridad");
+  gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+  gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(self));
+  gtk_window_set_default_size(GTK_WINDOW(dialog), 620, 480);
+  g_object_set_data(G_OBJECT(dialog), "window", self);
+
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+  gtk_widget_set_margin_start(box, 14);
+  gtk_widget_set_margin_end(box, 14);
+  gtk_widget_set_margin_top(box, 14);
+  gtk_widget_set_margin_bottom(box, 14);
+  gtk_window_set_child(GTK_WINDOW(dialog), box);
+
+  GPtrArray *entries = f_backup_list(f_repository_vault(self->repository),
+                                    NULL);
+  if (entries->len == 0) {
+    GtkWidget *empty = gtk_label_new("Aún no hay copias de seguridad.");
+    gtk_widget_add_css_class(empty, "dim-label");
+    gtk_box_append(GTK_BOX(box), empty);
+  } else {
+    GtkWidget *scrolled = gtk_scrolled_window_new();
+    gtk_widget_set_vexpand(scrolled, TRUE);
+    GtkWidget *list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), list);
+    gtk_box_append(GTK_BOX(box), scrolled);
+    for (guint i = entries->len; i > 0; i--) {
+      FBackupEntry *entry = g_ptr_array_index(entries, i - 1);
+      GtkWidget *row = gtk_list_box_row_new();
+      GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+      gtk_widget_set_margin_start(hbox, 6);
+      gtk_widget_set_margin_end(hbox, 6);
+      gtk_widget_set_margin_top(hbox, 4);
+      gtk_widget_set_margin_bottom(hbox, 4);
+      GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+      gtk_widget_set_hexpand(texts, TRUE);
+      GtkWidget *title = gtk_label_new(entry->created_at);
+      gtk_label_set_xalign(GTK_LABEL(title), 0);
+      gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+      gtk_widget_add_css_class(title, "heading");
+      char *subtitle_text = g_strdup_printf("%u archivos", entry->file_count);
+      GtkWidget *subtitle = gtk_label_new(subtitle_text);
+      g_free(subtitle_text);
+      gtk_label_set_xalign(GTK_LABEL(subtitle), 0);
+      gtk_widget_add_css_class(subtitle, "dim-label");
+      gtk_box_append(GTK_BOX(texts), title);
+      gtk_box_append(GTK_BOX(texts), subtitle);
+      gtk_box_append(GTK_BOX(hbox), texts);
+      GtkWidget *verify = gtk_button_new_with_label("Verificar");
+      gtk_widget_add_css_class(verify, "flat");
+      BackupAction *verify_action = g_new0(BackupAction, 1);
+      verify_action->window = self;
+      verify_action->backup_dir = g_strdup(entry->dir);
+      g_signal_connect_data(verify, "clicked", G_CALLBACK(on_backup_verify),
+                            verify_action,
+                            backup_action_closure_notify, 0);
+      gtk_box_append(GTK_BOX(hbox), verify);
+      GtkWidget *restore = gtk_button_new_with_label("Restaurar…");
+      gtk_widget_add_css_class(restore, "flat");
+      BackupAction *restore_action = g_new0(BackupAction, 1);
+      restore_action->window = self;
+      restore_action->backup_dir = g_strdup(entry->dir);
+      g_signal_connect_data(restore, "clicked", G_CALLBACK(on_backup_restore),
+                            restore_action,
+                            backup_action_closure_notify, 0);
+      gtk_box_append(GTK_BOX(hbox), restore);
+      gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), hbox);
+      gtk_list_box_append(GTK_LIST_BOX(list), row);
+    }
+  }
+  g_ptr_array_unref(entries);
+
+  GtkWidget *bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  GtkWidget *create = gtk_button_new_with_label("Crear copia ahora");
+  g_signal_connect(create, "clicked", G_CALLBACK(on_backup_create), dialog);
+  GtkWidget *close = gtk_button_new_with_label("Cerrar");
+  gtk_widget_add_css_class(close, "suggested-action");
+  g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy),
+                          dialog);
+  GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_set_hexpand(spacer, TRUE);
+  gtk_box_append(GTK_BOX(bottom), create);
+  gtk_box_append(GTK_BOX(bottom), spacer);
+  gtk_box_append(GTK_BOX(bottom), close);
+  gtk_box_append(GTK_BOX(box), bottom);
+
+  attach_escape_close(dialog);
+  gtk_window_present(GTK_WINDOW(dialog));
+}
+
+static void on_backups_action(GSimpleAction *action, GVariant *parameter,
+                              gpointer data) {
+  (void)action;
+  (void)parameter;
+  show_backups_dialog(data);
+}
+
 static void on_trash_action(GSimpleAction *action, GVariant *parameter,
                             gpointer data) {
   show_trash_dialog(data);
@@ -2588,6 +3187,7 @@ static const GActionEntry WINDOW_ACTIONS[] = {
     {"insert-plugin", on_insert_plugin, "s", NULL, NULL},
     {"import-markdown", on_import_markdown, NULL, NULL, NULL},
     {"trash", on_trash_action, NULL, NULL, NULL},
+    {"backups", on_backups_action, NULL, NULL, NULL},
     {"about", on_about, NULL, NULL, NULL},
     {"quit", on_quit, NULL, NULL, NULL},
 };
@@ -2602,6 +3202,7 @@ static GMenuModel *build_menu(void) {
   g_menu_append(file, "Nueva nota", "win.new-note");
   g_menu_append(file, "Importar Markdown…", "win.import-markdown");
   g_menu_append(file, "Papelera…", "win.trash");
+  g_menu_append(file, "Copias de seguridad…", "win.backups");
   GMenu *export = g_menu_new();
   g_menu_append(export, "Markdown…", "win.export-md");
   g_menu_append(export, "HTML…", "win.export-html");

@@ -47,6 +47,8 @@ core_sources = files(
   'layout/layout.c',
   'store/atomic.c',
   'store/assets.c',
+  'store/backup.c',
+  'store/watcher.c',
   'store/bip39.c',
   'store/crypto.c',
   'store/vault.c',

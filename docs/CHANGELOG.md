@@ -1,5 +1,24 @@
 # Changelog
 
+## Watcher, conflictos y backups · 2026-12-10
+
+### Añadido
+- Watcher de cambios externos de la bóveda con inotify y reserva de sondeo de
+  metadatos cuando no hay instancias de inotify disponibles; debounce,
+  vigilancia recursiva y exclusión de `.folio`/`.git`.
+- Resolución segura de conflictos: si la nota abierta cambia en disco sin
+  cambios locales se recarga; si hay cambios sin guardar se pregunta y la
+  versión que no se conserva se guarda en `.folio/conflicts` (cifrada cuando la
+  bóveda lo está).
+- Copias de seguridad automáticas configurables (activación, número a
+  conservar e intervalo), en hilo de trabajo, con manifiesto compatible con el
+  original (BLAKE3 por archivo) y poda de las antiguas.
+- Diálogo «Copias de seguridad…»: listar, crear ahora, verificar hashes y
+  restaurar en una carpeta nueva (nunca in-place).
+- Pruebas: `test_backup` (crear/verificar/corrupción/podar/restaurar),
+  `test_watcher` (detección, subdirectorios, silencio de `.folio`) y la prueba
+  gráfica e2e ampliada con backup automático y conflicto externo real.
+
 ## Aislamiento de plugins · 2026-12-10
 
 ### Añadido
