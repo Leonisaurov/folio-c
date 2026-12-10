@@ -535,7 +535,15 @@ static void draw_drawing_block(FCanvas *self, cairo_t *cr, FBlock *block,
   if (drawing->background != NULL &&
       strcmp(drawing->background, "transparent") != 0) {
     double color[3] = {1, 1, 1};
-    parse_hex(drawing->background, color);
+    if (strcmp(drawing->background, "paper") == 0) {
+      /* The named paper background follows the theme (dark paper in dark
+       * mode); explicit hex colors are honored as stored. */
+      color[0] = self->theme.paper_bg[0];
+      color[1] = self->theme.paper_bg[1];
+      color[2] = self->theme.paper_bg[2];
+    } else {
+      parse_hex(drawing->background, color);
+    }
     cairo_rectangle(cr, offset_x, offset_y, drawing->width * scale,
                     drawing->height * scale);
     cairo_set_source_rgb(cr, color[0], color[1], color[2]);

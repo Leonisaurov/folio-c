@@ -678,9 +678,7 @@ bool f_wasm_plugin_render(FLoadedPlugin *plugin, const char *block_id,
     cairo_translate(cr, rect.x, rect.y);
     cairo_rectangle(cr, 0, 0, rect.w, rect.h);
     cairo_clip(cr);
-    cairo_set_source_rgb(cr, 0.99, 0.99, 0.98);
-    cairo_rectangle(cr, 0, 0, rect.w, rect.h);
-    cairo_fill(cr);
+    /* No fixed light fill: the card behind the block provides the bg. */
     GPtrArray *regions =
         g_ptr_array_new_with_free_func((GDestroyNotify)ui_region_free);
     GPtrArray *previous = render_regions;

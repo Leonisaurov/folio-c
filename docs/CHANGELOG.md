@@ -1,5 +1,16 @@
 # Changelog
 
+## Tema oscuro, validación ASan y entrega · 2026-12-10
+
+### Corregido
+- Tema oscuro: el fondo «paper» de los dibujos sigue al tema y el host de
+  plugins/WASM ya no precarga un fondo claro fijo (transparente sobre la
+  tarjeta). Captura `dark-workspace` en la auditoría visual.
+- Suite ASan en verde: `folio-plugin-host` no se estrangulaba con
+  `RLIMIT_AS` bajo ASan (su sombra supera el límite; solo afecta a builds con
+  sanitizador), el umbral RSS del soak se adapta a la cuarentena de ASan y el
+  build-asan de referencia se reconfigura con WebKit activado.
+
 ## Rendimiento en uso real · 2026-12-10
 
 ### Añadido

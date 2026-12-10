@@ -1,0 +1,5 @@
+[appearance]
+theme = "dark"
+
+[canvas]
+snap = true

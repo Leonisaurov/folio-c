@@ -186,8 +186,15 @@ static void close_extra_fds(int keep) {
 
 static void apply_limits(void) {
   struct rlimit value;
+#if defined(__SANITIZE_ADDRESS__)
+  /* An ASan build cannot live under a 256 MB address-space cap: its shadow
+   * reservation alone exceeds it and the allocator dies with ENOMEM. The
+   * cap is a production sandbox layer; sanitizer builds keep the other
+   * limits (and are never shipped). */
+#else
   value.rlim_cur = value.rlim_max = 256u * 1024u * 1024u;
   setrlimit(RLIMIT_AS, &value);
+#endif
   /* Backstop only: the worker is persistent, so a 2 s CPU limit would kill
    * healthy plugins after a long session. The per-request budget is measured
    * and enforced by the parent (isolate.c). */
@@ -507,8 +514,8 @@ static void handle_request(json_object *request, int socket, void *module,
     cairo_surface_t *surface = cairo_image_surface_create(
         CAIRO_FORMAT_ARGB32, (int)width, (int)height);
     cairo_t *cr = cairo_create(surface);
-    cairo_set_source_rgb(cr, 0.99, 0.99, 0.98);
-    cairo_paint(cr);
+    /* Transparent base: plugins that do not paint a background inherit the
+     * card/theme behind the block instead of a fixed light fill. */
     FolioPluginBlock info = {FOLIO_PLUGIN_ABI_VERSION, block_id, "",
                              block_type, state, width, height};
     char *plugin_error = NULL;

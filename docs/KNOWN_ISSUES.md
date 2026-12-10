@@ -51,6 +51,10 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
   conservan íntegras.
 - **Multimedia**: la reproducción depende de los plugins GStreamer del
   sistema; sin códecs, GtkMediaFile muestra su error.
+- **Tema oscuro y plugins**: el fondo de dibujo «paper» sigue al tema, pero
+  los plugins nativos/WASM no reciben información de tema (la ABI no la
+  expone): los ejemplos actuales se pintan claros en modo oscuro y el texto
+  del renderizador WASM usa colores claros fijos.
 - **Empaquetado**: `.deb` reproducible (`tools/package.sh`) y PKGBUILD de Arch
   verificados; flatpak no incluido.
 - **DnD de notas**: funciona dentro de la app (payload de texto); no hay
