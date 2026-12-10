@@ -1287,9 +1287,16 @@ static void on_today(GSimpleAction *action, GVariant *parameter, gpointer data) 
       f_settings_string(self->settings, "daily.title_format", "%d/%m/%Y");
   const char *zone = strcmp(timezone, "system") == 0 ? NULL : timezone;
   char *date = f_time_logical_date_in_zone(zone, cutoff);
+  if (date == NULL) {
+    show_error(self, "Zona horaria diaria no válida: comprueba las preferencias.");
+    return;
+  }
   char *title = f_time_title_for_date(date, title_format);
   if (title == NULL) {
     title = f_time_title_for_date(date, "%d/%m/%Y");
+  }
+  if (title == NULL) {
+    title = g_strdup(date);
   }
   GError *error = NULL;
   FBook *book = f_repository_daily_book(self->repository, date, zone, title,

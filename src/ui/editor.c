@@ -621,6 +621,29 @@ static guint mark_mask_at(GtkTextIter *iter) {
   return mask;
 }
 
+/* Appends one paragraph-style marker (0xFE style 0xFE) to a signature,
+ * resolving the style the same way collect() falls back to the previous
+ * paragraph when no style tag is present on the line. */
+static void append_style_marker(GString *out, GtkTextIter *iter,
+                                FTextContent *old, guint line_index) {
+  const char *style = style_tag_at(iter);
+  if (style == NULL) {
+    FParagraph *previous = line_index < old->paragraphs->len
+                               ? g_ptr_array_index(old->paragraphs, line_index)
+                               : NULL;
+    style = previous != NULL ? previous->style : "body";
+    if (style == NULL) {
+      style = "body";
+    }
+  }
+  if (strcmp(style, "code_block") == 0) {
+    style = "code";
+  }
+  g_string_append_c(out, (char)0xFE);
+  g_string_append(out, style);
+  g_string_append_c(out, (char)0xFE);
+}
+
 FTextContent *f_editor_collect(FEditor *editor) {
   if (editor->block == NULL || editor->block->kind != F_BLOCK_TEXT) {
     return NULL;
@@ -679,23 +702,7 @@ FTextContent *f_editor_collect(FEditor *editor) {
     bool at_line_start = true;
     while (!gtk_text_iter_equal(&iter, &end)) {
       if (at_line_start) {
-        const char *style = style_tag_at(&iter);
-        if (style == NULL) {
-          FParagraph *previous = line_index < old->paragraphs->len
-                                     ? g_ptr_array_index(old->paragraphs,
-                                                         line_index)
-                                     : NULL;
-          style = previous != NULL ? previous->style : "body";
-          if (style == NULL) {
-            style = "body";
-          }
-        }
-        if (strcmp(style, "code_block") == 0) {
-          style = "code";
-        }
-        g_string_append_c(after, (char)0xFE);
-        g_string_append(after, style);
-        g_string_append_c(after, (char)0xFE);
+        append_style_marker(after, &iter, old, line_index);
         at_line_start = false;
       }
       guint8 byte = (guint8)mark_mask_at(&iter);
@@ -706,6 +713,13 @@ FTextContent *f_editor_collect(FEditor *editor) {
       }
       g_string_append_c(after, (char)byte);
       gtk_text_iter_forward_char(&iter);
+    }
+    /* Trailing empty paragraph (text ends with '\n', or a single empty
+     * paragraph): the loop never emits its style marker, but "before" has
+     * it — without this the signature always mismatches and collect()
+     * rebuilds, silently dropping span link/color on a no-op edit. */
+    if (at_line_start) {
+      append_style_marker(after, &iter, old, line_index);
     }
     unchanged = before->len == after->len &&
                 memcmp(before->str, after->str, before->len) == 0;

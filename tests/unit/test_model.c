@@ -254,6 +254,78 @@ static void test_groups_roundtrip_and_prune(void) {
   f_note_free(note);
 }
 
+static void test_groups_hostile_json(void) {
+  /* Duplicate memberships and duplicate group ids in stored JSON:
+   * first group wins (matching the serializer), later duplicates drop. */
+  GError *error = NULL;
+  FNote *note = f_note_new("hostil");
+  FBlock *b1 = f_block_text("1");
+  FBlock *b2 = f_block_text("2");
+  FBlock *b3 = f_block_text("3");
+  FBlock *b4 = f_block_text("4");
+  g_ptr_array_add(note->blocks, b1);
+  g_ptr_array_add(note->blocks, b2);
+  g_ptr_array_add(note->blocks, b3);
+  g_ptr_array_add(note->blocks, b4);
+  char *json = f_note_to_pretty_json(note);
+  /* Hand-craft hostile groups into a copy before parsing it back. */
+  g_free(json);
+  {
+    GString *hostile = g_string_new(NULL);
+    g_string_append_printf(hostile,
+                           "{\"schema\":1,\"id\":\"%s\",\"title\":\"h\","
+                           "\"created_at\":\"2026-01-01T00:00:00+01:00\","
+                           "\"updated_at\":\"2026-01-01T00:00:00+01:00\","
+                           "\"layout\":{\"mode\":\"flow\",\"flow_width\":720,"
+                           "\"background\":\"paper\",\"show_grid\":false},"
+                           "\"blocks\":[",
+                           note->id);
+    const char *block_tpl =
+        "{\"id\":\"%s\",\"type\":\"text\",\"placement\":{\"kind\":\"flow\"},"
+        "\"content\":{\"paragraphs\":[{\"style\":\"body\",\"align\":\"left\","
+        "\"indent\":0,\"checked\":null,\"lang\":null,\"spans\":[{\"text\":\"x\","
+        "\"marks\":[]}]}]}}";
+    FBlock *all[] = {b1, b2, b3, b4};
+    for (guint i = 0; i < 4; i++) {
+      if (i > 0) {
+        g_string_append(hostile, ",");
+      }
+      char *block_txt = g_strdup_printf(block_tpl, all[i]->id);
+      g_string_append(hostile, block_txt);
+      g_free(block_txt);
+    }
+    g_string_append_printf(hostile,
+                           "],\"groups\":["
+                           "{\"id\":\"g1\",\"block_ids\":[\"%s\",\"%s\",\"%s\"]},"
+                           "{\"id\":\"g2\",\"block_ids\":[\"%s\",\"%s\"]},"
+                           "{\"id\":\"g1\",\"block_ids\":[\"%s\",\"%s\"]},"
+                           "{\"id\":\"g3\",\"block_ids\":[\"%s\",\"fantasma\"]}]}",
+                           b1->id, b2->id, b1->id, b1->id, b3->id, b3->id,
+                           b4->id, b3->id);
+    FNote *parsed = f_note_parse(hostile->str, -1, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(parsed);
+    /* g1 keeps [b1,b2]; g2 loses b1 to g1 and drops to a singleton; the
+     * second g1 (duplicate id) is rejected at parse; g3 references a
+     * phantom block and drops. Exactly one group survives. */
+    g_assert_cmpuint(parsed->groups->len, ==, 1);
+    FGroup *group = g_ptr_array_index(parsed->groups, 0);
+    g_assert_cmpstr(group->id, ==, "g1");
+    g_assert_cmpuint(group->block_ids->len, ==, 2);
+    g_assert_cmpstr(g_ptr_array_index(group->block_ids, 0), ==, b1->id);
+    g_assert_cmpstr(g_ptr_array_index(group->block_ids, 1), ==, b2->id);
+    /* Serializing the pruned note agrees with the in-memory state. */
+    char *out = f_note_to_pretty_json(parsed);
+    FNote *again = f_note_parse(out, -1, NULL);
+    g_assert_cmpuint(again->groups->len, ==, 1);
+    g_free(out);
+    f_note_free(again);
+    f_note_free(parsed);
+    g_string_free(hostile, TRUE);
+  }
+  f_note_free(note);
+}
+
 static void test_invalid_json_reports_error(void) {
   GError *error = NULL;
   FNote *note = f_note_parse("{ no es json", -1, &error);
@@ -273,6 +345,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/model/table", test_table_roundtrip);
   g_test_add_func("/model/word-count-assets", test_word_count_and_assets);
   g_test_add_func("/model/groups", test_groups_roundtrip_and_prune);
+  g_test_add_func("/model/groups-hostile", test_groups_hostile_json);
   g_test_add_func("/model/invalid-json", test_invalid_json_reports_error);
   return g_test_run();
 }

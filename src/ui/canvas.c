@@ -1366,6 +1366,20 @@ static void apply_press_selection(FCanvas *self, FBlockBox *hit,
   }
 }
 
+static void click_released(GtkGestureClick *gesture, int n_press, double x,
+                           double y, FCanvas *self) {
+  (void)gesture;
+  (void)n_press;
+  (void)x;
+  (void)y;
+  /* A simple click (no drag) leaves press_block set; clear it so the next
+   * drag-begin does not mistake it for a live press of this drag. */
+  if (!self->dragging) {
+    g_clear_pointer(&self->press_block, g_free);
+    self->resizing = false;
+  }
+}
+
 static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
                           double y, FCanvas *self) {
   self->pointer_x = x;
@@ -1495,7 +1509,20 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
   if (self->marquee) {
     return;
   }
-  if (self->press_block == NULL) {
+  /* A live press from click_pressed counts only when it matches this drag
+   * start (same block, same point). A stale press_block left by an earlier
+   * simple click must not suppress deriving this press. */
+  bool need_derive = self->press_block == NULL;
+  if (!need_derive && !self->marquee) {
+    ensure_layout(self);
+    FPoint probe = pointer_world(self, start_x, start_y);
+    FBlockBox *probe_hit = f_layout_hit_test(self->layout, probe);
+    need_derive = probe_hit == NULL ||
+                  strcmp(probe_hit->id, self->press_block) != 0 ||
+                  fabs(self->press_x - start_x) > 0.5 ||
+                  fabs(self->press_y - start_y) > 0.5;
+  }
+  if (need_derive) {
     /* drag-begin can fire before the click gesture's pressed handler runs
      * for this press (observed with synthetic and fast real drags), leaving
      * press_block still NULL and block dragging dead. Derive the press
@@ -2592,6 +2619,7 @@ static void f_canvas_init(FCanvas *self) {
   GtkGesture *click = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
   g_signal_connect(click, "pressed", G_CALLBACK(click_pressed), self);
+  g_signal_connect(click, "released", G_CALLBACK(click_released), self);
   gtk_widget_add_controller(self->drawing, GTK_EVENT_CONTROLLER(click));
 
   GtkGesture *drag = gtk_gesture_drag_new();

@@ -32,6 +32,12 @@ static void test_logical_cutoff_and_zones(void) {
   assert_logical("2026-01-01T01:00:00Z", "America/New_York", 0, "2025-12-31");
   assert_logical("2026-01-01T01:00:00Z", "Asia/Tokyo", 0, "2026-01-01");
   assert_logical("2026-01-01T01:00:00Z", "Europe/Madrid", 0, "2026-01-01");
+
+  /* An unresolvable zone must not silently fall back to the local day. */
+  char *bad = logical_at("2026-01-01T01:00:00Z", "Nope/Zone", 0);
+  g_assert_null(bad);
+  g_assert_null(f_time_logical_date_in_zone("Nope/Zone", 0));
+  g_assert_null(f_time_date_in_zone("Nope/Zone"));
 }
 
 static void test_logical_dst(void) {
@@ -92,6 +98,7 @@ static void test_titles(void) {
   g_assert_null(f_time_title_for_date("2026-01-05", "abc%"));
   g_assert_null(f_time_title_for_date("2026-02-31", "%d/%m/%Y"));
   g_assert_null(f_time_title_for_date("2026-01-05", NULL));
+  g_assert_null(f_time_title_for_date("2026-01-05", ""));
 }
 
 static void test_dates_validity_and_arithmetic(void) {

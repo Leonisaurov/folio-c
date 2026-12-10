@@ -21,7 +21,8 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
 - Al cambiar el texto de una edición se pierden los enlaces y colores por span
   que el editor inline no sabe representar; si el texto no cambia se conservan
   intactos.
-- La accesibilidad AT-SPI del lienzo (dibujado con Cairo) no está expuesta.
+- La accesibilidad AT-SPI se expone por bloque visible (ver «Fase II»); los
+  bloques fuera de pantalla no aparecen hasta hacerse visibles.
 - El coste de WebKit sin abrir ninguna vista web se redujo con carga
   diferida (`dlopen` en el primer uso, sin `DT_NEEDED`): −15 MB de
   RSS/PSS medidos en el árbol (antes ~36 MB estimados con enlace directo).
@@ -53,12 +54,23 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
 - **Editor de tablas**: edita texto plano por celda; los spans enriquecidos de
   una celda editada se simplifican a párrafos. Las celdas no editadas se
   conservan íntegras.
+- **Enlaces y colores por span en el editor**: la barra de formato cubre las
+  8 marcas y los estilos de párrafo; enlaces y color por span se conservan
+  si el texto no cambia, pero se pierden al editar el texto (el editor
+  inline reconstruye los spans desde las marcas). Sin riesgo de pérdida
+  silenciosa de la nota: solo afecta a esos atributos del span editado.
+- **Renombrar un libro diario a otra fecha sin duplicar**: sigue pendiente
+  (la unicidad por fecha lógica sí está garantizada al crear/backfill).
+- **Duplicar un bloque de un grupo**: las copias quedan fuera del grupo
+  (el original no se toca); no se crea grupo espejo. Decisión actual,
+  marcada como observación abierta por la revisión adversarial.
 - **Multimedia**: la reproducción depende de los plugins GStreamer del
   sistema; sin códecs, GtkMediaFile muestra su error.
-- **Tema oscuro y plugins**: el fondo de dibujo «paper» sigue al tema, pero
-  los plugins nativos/WASM no reciben información de tema (la ABI no la
-  expone): los ejemplos actuales se pintan claros en modo oscuro y el texto
-  del renderizador WASM usa colores claros fijos.
+- **Tema oscuro y plugins (resuelto en RC1 final)**: la ABI 2 entrega
+  `FolioPluginTheme` (D-023) por IPC a nativos aislados, como
+  `block.theme` en Lua y `folio_theme_*` en WASM; los ejemplos ya lo usan.
+  Los plugins ABI 1 antiguos siguen funcionando con sus colores fijos
+  históricos (compatibilidad), así que pueden verse claros en oscuro.
 - **Empaquetado**: `.deb` reproducible (`tools/package.sh`) y PKGBUILD de Arch
   verificados; flatpak no incluido.
 - **DnD de notas**: funciona dentro de la app (payload de texto); no hay

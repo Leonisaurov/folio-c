@@ -705,6 +705,32 @@ GPtrArray *f_vault_backfill_daily(FVault *vault, const char *from_date,
   }
   const char *pattern =
       title_format != NULL && *title_format != '\0' ? title_format : "%d/%m/%Y";
+  /* Validate range length and pattern BEFORE creating anything: an invalid
+   * request must not leave a partial backfill behind. (A mid-loop I/O error
+   * may still leave created books; rerunning the backfill resumes safely
+   * because existing days are detected and skipped.) */
+  {
+    int y1 = 0, m1 = 0, d1 = 0, y2 = 0, m2 = 0, d2 = 0;
+    sscanf(from_date, "%4d-%2d-%2d", &y1, &m1, &d1);
+    sscanf(to_date, "%4d-%2d-%2d", &y2, &m2, &d2);
+    GDate *from = g_date_new_dmy(d1, m1, y1);
+    GDate *to = g_date_new_dmy(d2, m2, y2);
+    guint span = (guint)(g_date_get_julian(to) - g_date_get_julian(from) + 1);
+    g_date_free(from);
+    g_date_free(to);
+    if (span > 3660) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "El rango de backfill supera los 3660 días");
+      return NULL;
+    }
+    char *probe = f_time_title_for_date(from_date, pattern);
+    if (probe == NULL) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "Formato de título diario inválido");
+      return NULL;
+    }
+    g_free(probe);
+  }
   GPtrArray *created = g_ptr_array_new_with_free_func(g_free);
   char *cursor = g_strdup(from_date);
   guint count = 0;

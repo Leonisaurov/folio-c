@@ -46,14 +46,16 @@ static GDateTime *now_in_zone(GTimeZone *zone) {
   return g_date_time_new_now(zone);
 }
 
-static GTimeZone *zone_or_local(const char *timezone) {
+/* NULL for an unresolvable IANA name: callers must not silently fall back
+ * to the local zone and compute a different day than the book stores. */
+static GTimeZone *zone_resolve(const char *timezone) {
   if (timezone == NULL || *timezone == '\0' ||
       strcmp(timezone, "system") == 0) {
     return g_time_zone_new_local();
   }
-  GTimeZone *zone = g_time_zone_new_identifier(timezone);
-  return zone != NULL ? zone : g_time_zone_new_local();
+  return g_time_zone_new_identifier(timezone);
 }
+
 
 char *f_time_logical_date_at(GDateTime *instant, const char *timezone,
                              int cutoff_hour) {
@@ -63,7 +65,10 @@ char *f_time_logical_date_at(GDateTime *instant, const char *timezone,
   if (instant == NULL) {
     return NULL;
   }
-  GTimeZone *zone = zone_or_local(timezone);
+  GTimeZone *zone = zone_resolve(timezone);
+  if (zone == NULL) {
+    return NULL; /* unresolvable zone: never guess a different day */
+  }
   GDateTime *local = g_date_time_to_timezone(instant, zone);
   char *text = g_date_time_format(local, "%Y-%m-%d");
   if (g_date_time_get_hour(local) < cutoff_hour) {
@@ -77,7 +82,10 @@ char *f_time_logical_date_at(GDateTime *instant, const char *timezone,
 }
 
 char *f_time_logical_date_in_zone(const char *timezone, int cutoff_hour) {
-  GTimeZone *zone = zone_or_local(timezone);
+  GTimeZone *zone = zone_resolve(timezone);
+  if (zone == NULL) {
+    return NULL;
+  }
   GDateTime *now = now_in_zone(zone);
   /* Convert back through the pure path so "now" handling lives in one place. */
   char *text = f_time_logical_date_at(now, timezone, cutoff_hour);
@@ -91,7 +99,10 @@ char *f_time_logical_date(int cutoff_hour) {
 }
 
 char *f_time_date_in_zone(const char *timezone) {
-  GTimeZone *zone = zone_or_local(timezone);
+  GTimeZone *zone = zone_resolve(timezone);
+  if (zone == NULL) {
+    return NULL;
+  }
   GDateTime *now = now_in_zone(zone);
   char *text = g_date_time_format(now, "%Y-%m-%d");
   g_date_time_unref(now);
@@ -112,7 +123,7 @@ static const char *const DAYS_ABBR[] = {"lun", "mar", "mié", "jue", "vie",
                                         "sáb", "dom"};
 
 char *f_time_title_for_date(const char *iso_date, const char *pattern) {
-  if (!f_time_is_iso_date(iso_date) || pattern == NULL) {
+  if (!f_time_is_iso_date(iso_date) || pattern == NULL || *pattern == '\0') {
     return NULL;
   }
   int year = 0, month = 0, day = 0;

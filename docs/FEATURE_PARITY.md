@@ -56,8 +56,8 @@ documentado).
 | Día lógico con hora de corte | CI | Hecho | `f_time_logical_date`, ajuste `daily.cutoff_hour` |
 | Zona horaria IANA por libro | CI | Hecho | `f_time_date_in_zone`; el libro guarda `daily_timezone` |
 | Crear/abrir el libro de hoy sin duplicados | CI | Hecho | `f_vault_daily_book`; prueba `/store/daily` |
-| Patrones de título en español | CI | Parcial | Formato `DD/MM/AAAA`; patrones configurables pendientes |
-| DST y backfill de días pasados | CI | Pendiente | |
+| Patrones de título en español | CI | Hecho | `daily.title_format` con renderizador `%Y %m %d %B %A %F %j…` en español, editable en Preferencias y validado al guardar |
+| DST y backfill de días pasados | CI | Hecho | Fecha lógica civil por zona (corte por hora local, inmune a DST 23/25 h); backfill inclusivo sin duplicados por API y CLI (`folio daily backfill`); tests deterministas con now fijado (`test_time`) |
 | Renombrar sin duplicar | CI | Pendiente | |
 
 ## Lienzo y geometría
@@ -75,7 +75,7 @@ documentado).
 | Arrastrar, anclar y mover bloques | CI | Hecho | `canvas.c`: arrastre → `Placement::Free` |
 | Redimensionar bloque libre | CI | Hecho | Asa inferior derecha |
 | Selección múltiple + alineación | CI | Hecho | Marquee, Mayús/Ctrl, 6 alineaciones |
-| Agrupación / desagrupación | Documentada | Pendiente | El modelo original no guarda grupos; decisión D-003 |
+| Agrupación / desagrupación | Documentada | Hecho | Campo `groups` de primer nivel en la nota (D-022): selección conjunta, mover, redimensionar proporcional, Alt+clic individual, doble clic edita dentro, undo/redo; el Rust original lo conserva vía `extra` (round-trip del oráculo) |
 | Cuadrícula opcional | CI | Hecho | Se dibuja y persiste |
 | Restaurar posición y zoom por nota | CI | Hecho | `state.json` → `views` |
 
@@ -89,7 +89,7 @@ documentado).
 | Superíndice/subíndice y enlaces conservados al no cambiar el texto | CI | Parcial | Si el texto no cambia se conserva el contenido original; si cambia, se reconstruye desde las marcas editables |
 | Deshacer/rehacer de la nota | CI | Hecho | Snapshots en `canvas.c` (máx. 100) |
 | Autoguardado y recuperación tras cierre súbito | CI | Hecho | Autosave + escritura atómica + versiones + journal `.folio/recovery` con recuperación al abrir |
-| Barra de formato | CI | Pendiente | |
+| Barra de formato | CI | Hecho | Barra contextual sobre el editor: 8 marcas (incl. super/subíndice) y estilos de párrafo (Normal, H1–H3, Cita, Listas) con estado reflejado y persistencia verificada en Xvfb. Enlaces/colores por span no están en la barra: el editor aún no puede persistirlos al cambiar el texto (deuda documentada) |
 | Previsualización de solo lectura | CI | Pendiente | |
 | Contador de palabras | CI | Hecho | Barra de estado |
 | Atajos del editor (Ctrl+B…) | CI | Hecho | Ctrl+B/I/U/S alternan marcas sobre la selección o la palabra; al confirmar se reconstruyen los spans (verificado en Xvfb: la negrita llega al JSON) |
@@ -213,3 +213,18 @@ conflicto. Todo lo listado como hecho tiene prueba ejecutada.
 | Benchmarks de 100–10 000 elementos | No existía | Hecho | `tests/performance/layout_bench` |
 | Pruebas de larga duración | No existía | Hecho | `tests/longrun/test_soak` (300 ciclos) + soak de WebKit |
 | kill -9 durante el guardado | No existía | Hecho | `tests/adversarial/test_adversarial` |
+
+## Actualización RC1 final (2026-12-10)
+
+Sustituye el estado de las filas anteriores que entren en conflicto.
+
+| Funcionalidad | Estado C | Evidencia |
+|---|---|---|
+| Grupos de bloques persistentes | Hecho | `test_model/groups`, round-trip con el Rust original (`note-roundtrip`), interacción real Xvfb (marquesina → agrupar → arrastrar → undo/redo → JSON) |
+| Barra de formato contextual | Hecho | Xvfb: negrita por botón y estilo H1 por dropdown persisten en JSON; gestos en captura sin robar foco |
+| Tema visual en plugins (ABI 2) | Hecho | `FolioPluginTheme` aditivo (ABI 1 sigue válido, `theme=NULL`); IPC al host aislado, `block.theme` en Lua, `folio_theme_*` en WASM; `test_plugins/theme` por píxel claro/oscuro; `notify::dark` en vivo |
+| Diarios DST / backfill / patrones | Hecho | `test_time` (DST Madrid/NY, corte, patrones ES, fechas inválidas), `test_store/daily-backfill`, CLI `folio daily backfill` |
+| WebKit con carga diferida | Hecho | Sin `DT_NEEDED` (verificado con readelf); −15 MB RSS/PSS medidos sin abrir webs; vista web funcional tras `dlopen`; degradación si falta la biblioteca |
+| Arrastrar bloques (arreglo) | Hecho | `drag-begin` deriva la pulsación si corre antes que `pressed`; verificado con XTest (grupo movido y persistido) |
+| Ventana 800×600 | Hecho | Toolbar desplazable, etiquetas elipsadas; auditoría Junie con correcciones verificadas por captura |
+| Rendimiento por gestos | Hecho | `FOLIO_FRAME_LOG` + `frame_bench`: mediana de dibujo 0,02–0,24 ms (100–5000 bloques), layout solo en la primera pasada (~300 ms a 5000) |

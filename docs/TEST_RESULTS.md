@@ -2,7 +2,7 @@
 
 Fecha: 2026-12-10. Entorno: Arch Linux, 1 vCPU, Xvfb 1440×900.
 
-**18/18 OK** en build normal y **18/18 OK** con ASan+UBSan
+**19/19 OK** en build normal y **19/19 OK** con ASan+UBSan
 (`meson setup build-asan -Dsanitizers=true -Dweb=auto`,
 `ASAN_OPTIONS=detect_leaks=0`; LeakSanitizer no funciona bajo el supervisor
 de procesos de esta VM, D-014).
@@ -15,7 +15,7 @@ de procesos de esta VM, D-014).
 | `test_layout` | Unitaria: viewport, zoom anclado, fit, hit-test, snap, culling, coordenadas extremas | OK |
 | `test_blake3` | Unitaria: vectores independientes + streaming en trozos 1..4096 | OK |
 | `test_import` | Unitaria: Markdown → nota | OK |
-| `test_store` | Integración: bóveda, notas, orden, bloqueo, papelera, búsqueda, libro diario, bóveda cifrada del original | OK |
+| `test_store` | Integración: bóveda, notas, orden, bloqueo, papelera, búsqueda, libro diario y backfill sin duplicados, bóveda cifrada del original | OK |
 | `test_backup` | Integración: crear/verificar/corromper/podar/restaurar copias | OK |
 | `test_watcher` | Integración: detección con debounce, subdirectorios, silencio de `.folio` | OK |
 | `test_doctor` | Integración: journal de recuperación y cuarentena de corruptas | OK |
@@ -30,7 +30,7 @@ Comando:
 meson test -C build
 ```
 
-Resultado: **18/18 OK** (unitarias + integración + adversariales + e2e, incluida la compatibilidad cifrada y la prueba gráfica).
+Resultado: **19/19 OK** (unitarias + integración + adversariales + e2e, incluida la compatibilidad cifrada y la prueba gráfica).
 
 ## Sanitizadores
 
@@ -134,6 +134,7 @@ píxeles) sí se ejecutan. Ver `VISUAL_REVIEW.md`.
 
 | Suite | Qué cubre |
 |---|---|
+| `test_time` | Unitaria: fecha lógica con corte y zonas, DST primavera/otoño (Madrid), now fijado, patrones de título en español, fechas inválidas y aritmética de calendario | OK |
 | `test_bip39` | Vectores oficiales BIP39, tamaños 16–32, normalización y errores |
 | `test_crypto` | Fixture Rust, contraseña incorrecta, ida y vuelta, recup. desde fixture Rust, creación con frase |
 | `test_wasm` | Render/evento WASM, módulo inválido, límite de gas (bucle infinito), pipeline de registro con permisos |

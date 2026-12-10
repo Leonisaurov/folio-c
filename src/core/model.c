@@ -1527,13 +1527,23 @@ FNote *f_note_parse(const char *bytes, gssize length, GError **error) {
   json_object *groups = jvalue(root, "groups");
   if (groups != NULL && json_object_is_type(groups, json_type_array)) {
     size_t gcount = json_object_array_length(groups);
+    GHashTable *seen_group_ids =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     for (size_t i = 0; i < gcount; i++) {
       FGroup *group =
           group_from_json(json_object_array_get_idx(groups, i));
       if (group != NULL) {
+        /* Duplicate group ids are ambiguous (first wins everywhere else):
+         * drop later ones at parse instead of keeping both. */
+        if (g_hash_table_contains(seen_group_ids, group->id)) {
+          f_group_free(group);
+          continue;
+        }
+        g_hash_table_add(seen_group_ids, g_strdup(group->id));
         g_ptr_array_add(note->groups, group);
       }
     }
+    g_hash_table_destroy(seen_group_ids);
   }
   f_note_prune_groups(note);
 
@@ -1722,10 +1732,13 @@ void f_note_prune_groups(FNote *note) {
   if (note == NULL || note->groups == NULL) {
     return;
   }
+  /* Forward order, first group wins — exactly the filtering the serializer
+   * applies, so prune and serialization never disagree. Ids of a dropped
+   * group stay consumed (also as in the serializer). */
   GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                            NULL);
-  for (gint g = (gint)note->groups->len - 1; g >= 0; g--) {
-    FGroup *group = g_ptr_array_index(note->groups, (guint)g);
+  for (guint g = 0; g < note->groups->len;) {
+    FGroup *group = g_ptr_array_index(note->groups, g);
     GPtrArray *kept = g_ptr_array_new_with_free_func(g_free);
     for (guint i = 0; i < group->block_ids->len; i++) {
       char *bid = g_ptr_array_index(group->block_ids, i);
@@ -1742,7 +1755,9 @@ void f_note_prune_groups(FNote *note) {
     g_ptr_array_unref(group->block_ids);
     group->block_ids = kept;
     if (kept->len < 2) {
-      g_ptr_array_remove_index(note->groups, (guint)g);
+      g_ptr_array_remove_index(note->groups, g);
+    } else {
+      g++;
     }
   }
   g_hash_table_destroy(seen);
