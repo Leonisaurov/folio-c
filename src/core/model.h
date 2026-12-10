@@ -256,6 +256,20 @@ typedef struct {
   json_object *extra;
 } FNoteMeta;
 
+/* Persistent block group (RC1-final, D-003 superseded): stored as a
+ * first-class top-level note field "groups":[{"id","block_ids"}]. The Rust
+ * original has no groups; its Note.extra (serde flatten) preserves the field
+ * verbatim on rewrite, so no information is lost in either direction. It must
+ * NOT live inside placement: Rust Placement::Flow is a unit variant without
+ * flatten (only Free{..} has it), so flow members could lose it silently. */
+typedef struct {
+  char *id;
+  GPtrArray *block_ids; /* char* */
+  json_object *extra;
+} FGroup;
+
+void f_group_free(FGroup *group);
+
 typedef struct {
   guint32 schema;
   char *id;
@@ -264,6 +278,7 @@ typedef struct {
   char *updated_at;
   FNoteLayout layout;
   GPtrArray *blocks; /* FBlock* */
+  GPtrArray *groups; /* FGroup* (may be empty) */
   FNoteMeta meta;
   json_object *extra;
 } FNote;
@@ -285,6 +300,14 @@ FBlock *f_note_block_by_id(FNote *note, const char *id);
 void f_note_recompose(FNote *note);
 void f_note_touch(FNote *note);
 GPtrArray *f_note_referenced_assets(const FNote *note); /* char* */
+
+/* Groups (see FGroup in model.h). Membership is by block id, so recompose
+ * (which reorders blocks) never breaks a group. Pruning drops ids whose
+ * block is gone, duplicates, and groups shrunk below two members. */
+FGroup *f_note_group_for_block(FNote *note, const char *block_id);
+char *f_note_create_group(FNote *note, GPtrArray *block_ids /* char* */);
+bool f_note_remove_group(FNote *note, const char *group_id);
+void f_note_prune_groups(FNote *note);
 
 /* JSON helpers shared by store and plugins. */
 json_object *f_json_parse(const char *bytes, gssize length, GError **error);

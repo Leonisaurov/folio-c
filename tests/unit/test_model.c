@@ -177,6 +177,83 @@ static void test_word_count_and_assets(void) {
   f_note_free(note);
 }
 
+static void test_groups_roundtrip_and_prune(void) {
+  FNote *note = f_note_new("grupos");
+  FBlock *a = f_block_text("a");
+  FBlock *b = f_block_text("b");
+  FBlock *c = f_block_text("c");
+  g_ptr_array_add(note->blocks, a);
+  g_ptr_array_add(note->blocks, b);
+  g_ptr_array_add(note->blocks, c);
+
+  /* One block, duplicates and unknown ids cannot form a group. */
+  GPtrArray *one = g_ptr_array_new_with_free_func(g_free);
+  g_ptr_array_add(one, g_strdup(a->id));
+  g_ptr_array_add(one, g_strdup(a->id));
+  g_ptr_array_add(one, g_strdup("no-existe"));
+  g_assert_null(f_note_create_group(note, one));
+  g_ptr_array_unref(one);
+
+  GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+  g_ptr_array_add(ids, g_strdup(a->id));
+  g_ptr_array_add(ids, g_strdup(c->id));
+  char *gid = f_note_create_group(note, ids);
+  g_ptr_array_unref(ids);
+  g_assert_nonnull(gid);
+  g_assert_cmpuint(note->groups->len, ==, 1);
+  FGroup *group = f_note_group_for_block(note, a->id);
+  g_assert_nonnull(group);
+  g_assert_cmpstr(group->id, ==, gid);
+  g_assert_null(f_note_group_for_block(note, b->id));
+
+  /* JSON round-trip keeps the first-class "groups" field. */
+  char *json = f_note_to_pretty_json(note);
+  g_assert_nonnull(strstr(json, "\"groups\""));
+  FNote *parsed = f_note_parse(json, -1, NULL);
+  g_free(json);
+  g_assert_nonnull(parsed);
+  g_assert_cmpuint(parsed->groups->len, ==, 1);
+  g_assert_nonnull(f_note_group_for_block(parsed, c->id));
+  f_note_free(parsed);
+
+  /* Deleting a member leaves a singleton: serialization prunes it, and
+   * explicit pruning removes the group, never silently keeping orphans. */
+  g_ptr_array_remove_index(note->blocks, 2); /* c */
+  char *json2 = f_note_to_pretty_json(note);
+  g_assert_null(strstr(json2, "\"groups\""));
+  g_free(json2);
+  f_note_prune_groups(note);
+  g_assert_cmpuint(note->groups->len, ==, 0);
+
+  /* Member leaves a previous group when a new group takes it. */
+  FBlock *d = f_block_text("d");
+  g_ptr_array_add(note->blocks, d);
+  /* a is currently ungrouped (pruned above); group a+b, then b+d. */
+  GPtrArray *ab = g_ptr_array_new_with_free_func(g_free);
+  g_ptr_array_add(ab, g_strdup(a->id));
+  g_ptr_array_add(ab, g_strdup(b->id));
+  char *g1 = f_note_create_group(note, ab);
+  g_ptr_array_unref(ab);
+  g_assert_nonnull(g1);
+  GPtrArray *bd = g_ptr_array_new_with_free_func(g_free);
+  g_ptr_array_add(bd, g_strdup(b->id));
+  g_ptr_array_add(bd, g_strdup(d->id));
+  char *g2 = f_note_create_group(note, bd);
+  g_ptr_array_unref(bd);
+  g_assert_nonnull(g2);
+  g_assert_cmpuint(note->groups->len, ==, 1); /* a singleton pruned away */
+  g_assert_nonnull(f_note_group_for_block(note, d->id));
+  g_assert_null(f_note_group_for_block(note, a->id));
+
+  g_assert_true(f_note_remove_group(note, g2));
+  g_assert_cmpuint(note->groups->len, ==, 0);
+  g_assert_false(f_note_remove_group(note, g2));
+  g_free(gid);
+  g_free(g1);
+  g_free(g2);
+  f_note_free(note);
+}
+
 static void test_invalid_json_reports_error(void) {
   GError *error = NULL;
   FNote *note = f_note_parse("{ no es json", -1, &error);
@@ -195,6 +272,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/model/recompose", test_recompose_orders_visually);
   g_test_add_func("/model/table", test_table_roundtrip);
   g_test_add_func("/model/word-count-assets", test_word_count_and_assets);
+  g_test_add_func("/model/groups", test_groups_roundtrip_and_prune);
   g_test_add_func("/model/invalid-json", test_invalid_json_reports_error);
   return g_test_run();
 }

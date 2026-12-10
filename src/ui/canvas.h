@@ -85,6 +85,9 @@ bool f_canvas_can_redo(FCanvas *canvas);
 
 void f_canvas_add_block(FCanvas *canvas, FBlock *block); /* takes ownership */
 void f_canvas_delete_selection(FCanvas *canvas);
+bool f_canvas_group_selection(FCanvas *canvas);
+bool f_canvas_ungroup_selection(FCanvas *canvas);
+bool f_canvas_selection_is_group(FCanvas *canvas);
 void f_canvas_recompose(FCanvas *canvas);
 void f_canvas_align_selection(FCanvas *canvas, int alignment);
 void f_canvas_begin_edit(FCanvas *canvas, const char *block_id);

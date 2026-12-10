@@ -82,6 +82,9 @@ struct _FCanvas {
   FPoint marquee_start;
   FRect marquee_rect;
   GHashTable *drag_origins; /* id -> FPlacement* */
+  GHashTable *drag_rects;   /* id -> FRect* (group resize origins) */
+  FRect resize_bbox0;
+  bool resize_group;
   char *press_block;
   bool debug_printed;
   bool startup_reported;
@@ -119,6 +122,8 @@ static void mark_changed(FCanvas *self);
 static void rebuild_block_map(FCanvas *self);
 static void push_undo(FCanvas *self);
 static void a11y_schedule(FCanvas *self);
+static FGroup *selected_single_group(FCanvas *self);
+static bool selection_bbox(FCanvas *self, FRect *out);
 
 /* --------------------------------------------------------------- helpers */
 
@@ -698,6 +703,7 @@ static void draw_selection(FCanvas *self, cairo_t *cr) {
   gpointer key;
   g_hash_table_iter_init(&iter, self->selected);
   bool single = g_hash_table_size(self->selected) == 1;
+  bool is_group = selected_single_group(self) != NULL;
   while (g_hash_table_iter_next(&iter, &key, NULL)) {
     FRect rect = f_layout_rect(self->layout, key);
     if (rect.w <= 0 && rect.h <= 0) {
@@ -713,6 +719,22 @@ static void draw_selection(FCanvas *self, cairo_t *cr) {
       double handle = 8.0 / self->viewport.scale;
       cairo_rectangle(cr, f_rect_right(rect) - handle / 2,
                       f_rect_bottom(rect) - handle / 2, handle, handle);
+      cairo_fill(cr);
+    }
+  }
+  if (is_group) {
+    /* One outer outline + resize handle on the group bounding box. */
+    FRect bbox;
+    if (selection_bbox(self, &bbox)) {
+      FRect outline =
+          f_rect(bbox.x - 5, bbox.y - 5, bbox.w + 10, bbox.h + 10);
+      rounded_rect(cr, outline, 8);
+      rgb(cr, self->theme.accent);
+      cairo_set_line_width(cr, 2.0 / self->viewport.scale);
+      cairo_stroke(cr);
+      double handle = 9.0 / self->viewport.scale;
+      cairo_rectangle(cr, f_rect_right(outline) - handle / 2,
+                      f_rect_bottom(outline) - handle / 2, handle, handle);
       cairo_fill(cr);
     }
   }
@@ -939,6 +961,88 @@ static bool is_selected(FCanvas *self, const char *id) {
   return g_hash_table_contains(self->selected, id);
 }
 
+/* Groups: selecting any member normally selects the whole group, so drag,
+ * arrow keys, align and delete act on it as one unit. Alt+click selects a
+ * single member; double-click edits it in place without ungrouping. */
+static FGroup *group_of(FCanvas *self, const char *block_id) {
+  return self->note != NULL ? f_note_group_for_block(self->note, block_id)
+                            : NULL;
+}
+
+static void expand_selection_to_groups(FCanvas *self) {
+  if (self->note == NULL || g_hash_table_size(self->selected) == 0) {
+    return;
+  }
+  GPtrArray *ids = f_canvas_selected_ids(self);
+  for (guint i = 0; i < ids->len; i++) {
+    FGroup *group = group_of(self, g_ptr_array_index(ids, i));
+    if (group != NULL) {
+      for (guint m = 0; m < group->block_ids->len; m++) {
+        g_hash_table_add(self->selected,
+                         g_strdup(g_ptr_array_index(group->block_ids, m)));
+      }
+    }
+  }
+  g_ptr_array_unref(ids);
+}
+
+/* The group iff the selection is exactly that group's members. */
+static FGroup *selected_single_group(FCanvas *self) {
+  guint count = g_hash_table_size(self->selected);
+  if (self->note == NULL || count < 2) {
+    return NULL;
+  }
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, self->selected);
+  if (!g_hash_table_iter_next(&iter, &key, NULL)) {
+    return NULL;
+  }
+  FGroup *group = group_of(self, key);
+  if (group == NULL || group->block_ids->len != count) {
+    return NULL;
+  }
+  for (guint m = 0; m < group->block_ids->len; m++) {
+    if (!is_selected(self, g_ptr_array_index(group->block_ids, m))) {
+      return NULL;
+    }
+  }
+  return group;
+}
+
+static bool selection_bbox(FCanvas *self, FRect *out) {
+  if (self->layout == NULL || g_hash_table_size(self->selected) == 0) {
+    return false;
+  }
+  bool found = false;
+  double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init(&iter, self->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FRect r = f_layout_rect(self->layout, key);
+    if (r.w <= 0 && r.h <= 0) {
+      continue;
+    }
+    if (!found) {
+      x0 = r.x;
+      y0 = r.y;
+      x1 = f_rect_right(r);
+      y1 = f_rect_bottom(r);
+      found = true;
+    } else {
+      x0 = MIN(x0, r.x);
+      y0 = MIN(y0, r.y);
+      x1 = MAX(x1, f_rect_right(r));
+      y1 = MAX(y1, f_rect_bottom(r));
+    }
+  }
+  if (found) {
+    *out = f_rect(x0, y0, x1 - x0, y1 - y0);
+  }
+  return found;
+}
+
 /* Selection reaches screen readers through the per-block accessible rows
  * (see a11y_rebuild) and the status signal; gtk_accessible_announce is not
  * used because it dereferences a missing AT backend when no accessibility
@@ -952,6 +1056,7 @@ void f_canvas_select(FCanvas *canvas, const char *block_id) {
   g_hash_table_remove_all(canvas->selected);
   if (block_id != NULL) {
     g_hash_table_add(canvas->selected, g_strdup(block_id));
+    expand_selection_to_groups(canvas);
   }
   f_canvas_queue_draw(canvas);
   emit_selection(canvas);
@@ -1010,8 +1115,59 @@ void f_canvas_delete_selection(FCanvas *canvas) {
     }
   }
   g_hash_table_remove_all(canvas->selected);
+  f_note_prune_groups(canvas->note); /* drop members that were deleted */
   mark_changed(canvas);
   emit_selection(canvas);
+}
+
+bool f_canvas_group_selection(FCanvas *canvas) {
+  if (canvas->note == NULL || g_hash_table_size(canvas->selected) < 2) {
+    return false;
+  }
+  if (selected_single_group(canvas) != NULL) {
+    return true; /* already one group: nothing to do */
+  }
+  GPtrArray *ids = f_canvas_selected_ids(canvas);
+  guint valid = 0;
+  for (guint i = 0; i < ids->len; i++) {
+    if (lookup_block(canvas, g_ptr_array_index(ids, i)) != NULL) {
+      valid++;
+    }
+  }
+  if (valid < 2) {
+    g_ptr_array_unref(ids);
+    return false;
+  }
+  push_undo(canvas);
+  char *gid = f_note_create_group(canvas->note, ids);
+  g_ptr_array_unref(ids);
+  if (gid == NULL) {
+    return false;
+  }
+  g_free(gid);
+  expand_selection_to_groups(canvas);
+  mark_changed(canvas);
+  emit_selection(canvas);
+  f_canvas_queue_draw(canvas);
+  return true;
+}
+
+bool f_canvas_selection_is_group(FCanvas *canvas) {
+  return canvas != NULL && selected_single_group(canvas) != NULL;
+}
+
+bool f_canvas_ungroup_selection(FCanvas *canvas) {
+  FGroup *group = selected_single_group(canvas);
+  if (group == NULL) {
+    return false;
+  }
+  push_undo(canvas);
+  char *gid = g_strdup(group->id);
+  bool removed = f_note_remove_group(canvas->note, gid);
+  g_free(gid);
+  mark_changed(canvas);
+  f_canvas_queue_draw(canvas);
+  return removed;
 }
 
 void f_canvas_recompose(FCanvas *canvas) {
@@ -1089,6 +1245,16 @@ static void collect_other_rects(FCanvas *self, FRect *out, guint *count) {
 
 static bool point_in_resize_handle(FCanvas *self, FBlockBox *box, double sx,
                                   double sy) {
+  if (selected_single_group(self) != NULL) {
+    FRect bbox;
+    if (!selection_bbox(self, &bbox)) {
+      return false;
+    }
+    FPoint corner = f_viewport_screen_from_world(
+        &self->viewport,
+        f_point(f_rect_right(bbox) + 5, f_rect_bottom(bbox) + 5));
+    return fabs(sx - corner.x) <= 12 && fabs(sy - corner.y) <= 12;
+  }
   if (g_hash_table_size(self->selected) != 1 ||
       !is_selected(self, box->id) ||
       box->free == false) {
@@ -1208,9 +1374,19 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
   }
 
   if (hit != NULL) {
-    if (!additive && !is_selected(self, hit->id)) {
+    bool individual = (state & GDK_ALT_MASK) != 0;
+    if (!additive && individual) {
+      /* Alt+click: one member only, even inside a group. */
       g_hash_table_remove_all(self->selected);
       g_hash_table_add(self->selected, g_strdup(hit->id));
+      emit_selection(self);
+    } else if (!additive && !is_selected(self, hit->id)) {
+      g_hash_table_remove_all(self->selected);
+      g_hash_table_add(self->selected, g_strdup(hit->id));
+      expand_selection_to_groups(self);
+      emit_selection(self);
+    } else if (!additive) {
+      expand_selection_to_groups(self);
       emit_selection(self);
     } else if (additive) {
       if (is_selected(self, hit->id)) {
@@ -1292,6 +1468,24 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
     *origin = f_placement_copy(&block->placement);
     g_hash_table_insert(self->drag_origins, g_strdup(key), origin);
   }
+  /* Group resize: snapshot laid-out rects (flow members included) so the
+   * whole group can scale proportionally from its bounding-box handle. */
+  self->resize_group = false;
+  g_hash_table_remove_all(self->drag_rects);
+  if (self->resizing && selected_single_group(self) != NULL) {
+    ensure_layout(self);
+    FRect bbox;
+    if (selection_bbox(self, &bbox) && bbox.w > 0 && bbox.h > 0) {
+      self->resize_group = true;
+      self->resize_bbox0 = bbox;
+      g_hash_table_iter_init(&iter, self->selected);
+      while (g_hash_table_iter_next(&iter, &key, NULL)) {
+        FRect *rect = g_new(FRect, 1);
+        *rect = f_layout_rect(self->layout, key);
+        g_hash_table_insert(self->drag_rects, g_strdup(key), rect);
+      }
+    }
+  }
 }
 
 static void drag_update(GtkGestureDrag *gesture, double offset_x,
@@ -1333,6 +1527,31 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
   double dx = offset_x / self->viewport.scale;
   double dy = offset_y / self->viewport.scale;
 
+  if (self->resizing && self->resize_group) {
+    /* Scale every member proportionally around the bbox origin; members
+     * become free with their laid-out size as the starting point. */
+    FRect b0 = self->resize_bbox0;
+    double sx = MAX(0.05, (b0.w + dx) / b0.w);
+    double sy = MAX(0.05, (b0.h + dy) / b0.h);
+    GHashTableIter riter;
+    gpointer rkey;
+    gpointer rvalue;
+    g_hash_table_iter_init(&riter, self->drag_rects);
+    while (g_hash_table_iter_next(&riter, &rkey, &rvalue)) {
+      FBlock *member = lookup_block(self, rkey);
+      FRect *r0 = rvalue;
+      if (member == NULL) {
+        continue;
+      }
+      f_placement_clear(&member->placement);
+      member->placement = f_placement_free(
+          b0.x + (r0->x - b0.x) * sx, b0.y + (r0->y - b0.y) * sy,
+          MAX(MIN_FREE_W, r0->w * sx), MAX(MIN_FREE_H, r0->h * sy));
+    }
+    self->layout_dirty = true;
+    f_canvas_queue_draw(self);
+    return;
+  }
   if (self->resizing && self->press_block != NULL) {
     FPlacement *origin = g_hash_table_lookup(self->drag_origins,
                                              self->press_block);
@@ -1394,6 +1613,7 @@ static void drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
           g_hash_table_add(self->selected, g_strdup(box->id));
         }
       }
+      expand_selection_to_groups(self);
       emit_selection(self);
     }
     f_canvas_queue_draw(self);
@@ -1407,8 +1627,10 @@ static void drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
   }
   self->dragging = false;
   self->resizing = false;
+  self->resize_group = false;
   self->drag_moved = false;
   g_hash_table_remove_all(self->drag_origins);
+  g_hash_table_remove_all(self->drag_rects);
   g_clear_pointer(&self->press_block, g_free);
 }
 
@@ -1563,6 +1785,15 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
   }
   if (ctrl && keyval == GDK_KEY_2) {
     f_canvas_fit_all(self);
+    return TRUE;
+  }
+  if (ctrl && (state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_g || keyval == GDK_KEY_G)) {
+    if (shift) {
+      f_canvas_ungroup_selection(self);
+    } else {
+      f_canvas_group_selection(self);
+    }
     return TRUE;
   }
   if (ctrl && shift && keyval == GDK_KEY_g) {
@@ -1921,6 +2152,7 @@ static void f_canvas_dispose(GObject *object) {
   g_clear_pointer(&self->undo, g_ptr_array_unref);
   g_clear_pointer(&self->redo, g_ptr_array_unref);
   g_clear_pointer(&self->drag_origins, g_hash_table_unref);
+  g_clear_pointer(&self->drag_rects, g_hash_table_unref);
   g_clear_pointer(&self->editing_id, g_free);
   g_clear_pointer(&self->press_block, g_free);
   if (self->a11y_idle != 0) {
@@ -2119,6 +2351,8 @@ static void f_canvas_init(FCanvas *self) {
   self->redo = g_ptr_array_new_with_free_func((GDestroyNotify)f_note_free);
   self->drag_origins = g_hash_table_new_full(
       g_str_hash, g_str_equal, g_free, (GDestroyNotify)placement_origin_free);
+  self->drag_rects =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 
   self->drawing = gtk_drawing_area_new();
   gtk_widget_set_hexpand(self->drawing, TRUE);

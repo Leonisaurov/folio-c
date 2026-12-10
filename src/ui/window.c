@@ -66,6 +66,8 @@ struct _FWindow {
   GtkWidget *snap_button;
   GtkWidget *align_button;
   GtkWidget *align_popover;
+  GtkWidget *group_button;
+  GtkWidget *ungroup_button;
   GtkWidget *plugin_button;
   GtkWidget *toolbar;
   GtkWidget *editor_stack;
@@ -963,9 +965,23 @@ static void on_note_changed(FCanvas *canvas, FWindow *self) {
 }
 
 static void on_selection_changed(FCanvas *canvas, FWindow *self) {
+  (void)canvas;
   GPtrArray *selected = f_canvas_selected_ids(self->canvas);
   gtk_widget_set_sensitive(self->align_button, selected->len >= 2);
+  gtk_widget_set_sensitive(self->group_button, selected->len >= 2);
   g_ptr_array_unref(selected);
+  gtk_widget_set_sensitive(self->ungroup_button,
+                           f_canvas_selection_is_group(self->canvas));
+}
+
+static void on_group_selection(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_group_selection(self->canvas);
+}
+
+static void on_ungroup_selection(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_ungroup_selection(self->canvas);
 }
 
 static void on_viewport_changed(FCanvas *canvas, FWindow *self) {
@@ -2417,6 +2433,26 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_widget_set_sensitive(self->align_button, FALSE);
   g_signal_connect(self->align_button, "clicked", G_CALLBACK(on_align), self);
   gtk_box_append(GTK_BOX(toolbar), self->align_button);
+  self->group_button =
+      gtk_button_new_from_icon_name("object-group-symbolic");
+  gtk_widget_set_tooltip_text(self->group_button,
+                              "Agrupar selección (Ctrl+Alt+G)");
+  set_accessible_label(self->group_button, "Agrupar selección");
+  gtk_widget_add_css_class(self->group_button, "flat");
+  gtk_widget_set_sensitive(self->group_button, FALSE);
+  g_signal_connect(self->group_button, "clicked",
+                   G_CALLBACK(on_group_selection), self);
+  gtk_box_append(GTK_BOX(toolbar), self->group_button);
+  self->ungroup_button =
+      gtk_button_new_from_icon_name("object-ungroup-symbolic");
+  gtk_widget_set_tooltip_text(self->ungroup_button,
+                              "Desagrupar (Ctrl+Alt+Shift+G)");
+  set_accessible_label(self->ungroup_button, "Desagrupar");
+  gtk_widget_add_css_class(self->ungroup_button, "flat");
+  gtk_widget_set_sensitive(self->ungroup_button, FALSE);
+  g_signal_connect(self->ungroup_button, "clicked",
+                   G_CALLBACK(on_ungroup_selection), self);
+  gtk_box_append(GTK_BOX(toolbar), self->ungroup_button);
   self->align_popover = gtk_popover_new();
   GtkWidget *align_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
   gtk_widget_set_margin_start(align_box, 6);

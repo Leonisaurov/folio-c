@@ -1428,7 +1428,40 @@ static json_object *block_to_json(const FBlock *block) {
 
 static const char *const NOTE_KEYS[] = {"schema", "id", "title", "created_at",
                                         "updated_at", "layout", "blocks", "meta",
-                                        NULL};
+                                        "groups", NULL};
+static const char *const GROUP_KEYS[] = {"id", "block_ids", NULL};
+
+void f_group_free(FGroup *group) {
+  if (group == NULL) {
+    return;
+  }
+  g_free(group->id);
+  if (group->block_ids != NULL) {
+    g_ptr_array_unref(group->block_ids);
+  }
+  json_object_put(group->extra);
+  g_free(group);
+}
+
+static FGroup *group_from_json(json_object *object) {
+  if (object == NULL || !json_object_is_type(object, json_type_object)) {
+    return NULL;
+  }
+  char *id = jdup_string(object, "id", "");
+  json_object *ids = jvalue(object, "block_ids");
+  if (*id == '\0' || ids == NULL ||
+      !json_object_is_type(ids, json_type_array)) {
+    g_free(id);
+    return NULL;
+  }
+  FGroup *group = g_new0(FGroup, 1);
+  group->id = id;
+  group->block_ids = string_array_from_json(ids);
+  group->extra = extra_fields(object, GROUP_KEYS);
+  return group;
+}
+
+
 static const char *const LAYOUT_KEYS[] = {"mode", "flow_width", "background",
                                           "show_grid", NULL};
 static const char *const META_KEYS[] = {"tags", "word_count", "properties",
@@ -1447,6 +1480,7 @@ FNote *f_note_new(const char *title) {
   note->layout.show_grid = false;
   note->layout.extra = json_object_new_object();
   note->blocks = g_ptr_array_new_with_free_func((GDestroyNotify)f_block_free);
+  note->groups = g_ptr_array_new_with_free_func((GDestroyNotify)f_group_free);
   note->meta.tags = g_ptr_array_new_with_free_func(g_free);
   note->meta.properties = json_object_new_object();
   note->meta.extra = json_object_new_object();
@@ -1488,6 +1522,20 @@ FNote *f_note_parse(const char *bytes, gssize length, GError **error) {
                       block_from_json(json_object_array_get_idx(blocks, i)));
     }
   }
+
+  note->groups = g_ptr_array_new_with_free_func((GDestroyNotify)f_group_free);
+  json_object *groups = jvalue(root, "groups");
+  if (groups != NULL && json_object_is_type(groups, json_type_array)) {
+    size_t gcount = json_object_array_length(groups);
+    for (size_t i = 0; i < gcount; i++) {
+      FGroup *group =
+          group_from_json(json_object_array_get_idx(groups, i));
+      if (group != NULL) {
+        g_ptr_array_add(note->groups, group);
+      }
+    }
+  }
+  f_note_prune_groups(note);
 
   json_object *meta = jvalue(root, "meta");
   note->meta.tags = string_array_from_json(jvalue(meta, "tags"));
@@ -1545,6 +1593,45 @@ char *f_note_to_pretty_json(const FNote *note) {
         blocks, block_to_json(g_ptr_array_index(note->blocks, i)));
   }
   json_object_object_add(root, "blocks", blocks);
+
+  /* Groups serialized first-class, filtered like f_note_prune_groups so a
+   * const serialization never emits dangling/singleton groups. */
+  {
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                             NULL);
+    json_object *groups = json_object_new_array();
+    for (guint g = 0; g < note->groups->len; g++) {
+      FGroup *group = g_ptr_array_index(note->groups, g);
+      json_object *ids = json_object_new_array();
+      for (guint i = 0; i < group->block_ids->len; i++) {
+        const char *bid = g_ptr_array_index(group->block_ids, i);
+        bool exists = false;
+        for (guint b = 0; b < note->blocks->len && !exists; b++) {
+          FBlock *block = g_ptr_array_index(note->blocks, b);
+          exists = block->id != NULL && strcmp(block->id, bid) == 0;
+        }
+        if (exists && !g_hash_table_contains(seen, bid)) {
+          g_hash_table_add(seen, g_strdup(bid));
+          json_object_array_add(ids, json_object_new_string(bid));
+        }
+      }
+      if (json_object_array_length(ids) >= 2) {
+        json_object *object = json_object_new_object();
+        merge_extra(object, group->extra);
+        jset_string(object, "id", group->id);
+        json_object_object_add(object, "block_ids", ids);
+        json_object_array_add(groups, object);
+      } else {
+        json_object_put(ids);
+      }
+    }
+    g_hash_table_destroy(seen);
+    if (json_object_array_length(groups) > 0) {
+      json_object_object_add(root, "groups", groups);
+    } else {
+      json_object_put(groups);
+    }
+  }
 
   json_object *meta = json_object_new_object();
   merge_extra(meta, note->meta.extra);
@@ -1606,11 +1693,114 @@ void f_note_free(FNote *note) {
   g_free(note->layout.background);
   json_object_put(note->layout.extra);
   g_ptr_array_unref(note->blocks);
+  g_ptr_array_unref(note->groups);
   g_ptr_array_unref(note->meta.tags);
   json_object_put(note->meta.properties);
   json_object_put(note->meta.extra);
   json_object_put(note->extra);
   g_free(note);
+}
+
+/* Groups: membership by block id (recompose reorders blocks, never ids). */
+
+FGroup *f_note_group_for_block(FNote *note, const char *block_id) {
+  if (note == NULL || block_id == NULL) {
+    return NULL;
+  }
+  for (guint g = 0; g < note->groups->len; g++) {
+    FGroup *group = g_ptr_array_index(note->groups, g);
+    for (guint i = 0; i < group->block_ids->len; i++) {
+      if (strcmp(g_ptr_array_index(group->block_ids, i), block_id) == 0) {
+        return group;
+      }
+    }
+  }
+  return NULL;
+}
+
+void f_note_prune_groups(FNote *note) {
+  if (note == NULL || note->groups == NULL) {
+    return;
+  }
+  GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                           NULL);
+  for (gint g = (gint)note->groups->len - 1; g >= 0; g--) {
+    FGroup *group = g_ptr_array_index(note->groups, (guint)g);
+    GPtrArray *kept = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < group->block_ids->len; i++) {
+      char *bid = g_ptr_array_index(group->block_ids, i);
+      bool exists = false;
+      for (guint b = 0; b < note->blocks->len && !exists; b++) {
+        FBlock *block = g_ptr_array_index(note->blocks, b);
+        exists = block->id != NULL && strcmp(block->id, bid) == 0;
+      }
+      if (exists && !g_hash_table_contains(seen, bid)) {
+        g_hash_table_add(seen, g_strdup(bid));
+        g_ptr_array_add(kept, g_strdup(bid));
+      }
+    }
+    g_ptr_array_unref(group->block_ids);
+    group->block_ids = kept;
+    if (kept->len < 2) {
+      g_ptr_array_remove_index(note->groups, (guint)g);
+    }
+  }
+  g_hash_table_destroy(seen);
+}
+
+char *f_note_create_group(FNote *note, GPtrArray *block_ids) {
+  if (note == NULL || block_ids == NULL) {
+    return NULL;
+  }
+  /* Distinct existing blocks only; members first leave any old group. */
+  GPtrArray *members = g_ptr_array_new_with_free_func(g_free);
+  for (guint i = 0; i < block_ids->len; i++) {
+    const char *bid = g_ptr_array_index(block_ids, i);
+    bool dup = false;
+    for (guint m = 0; m < members->len && !dup; m++) {
+      dup = strcmp(g_ptr_array_index(members, m), bid) == 0;
+    }
+    if (!dup && f_note_block_by_id(note, bid) != NULL) {
+      g_ptr_array_add(members, g_strdup(bid));
+    }
+  }
+  if (members->len < 2) {
+    g_ptr_array_unref(members);
+    return NULL;
+  }
+  for (guint g = 0; g < note->groups->len; g++) {
+    FGroup *group = g_ptr_array_index(note->groups, g);
+    for (guint m = 0; m < members->len; m++) {
+      const char *bid = g_ptr_array_index(members, m);
+      for (gint i = (gint)group->block_ids->len - 1; i >= 0; i--) {
+        if (strcmp(g_ptr_array_index(group->block_ids, (guint)i), bid) == 0) {
+          g_ptr_array_remove_index(group->block_ids, (guint)i);
+        }
+      }
+    }
+  }
+  f_note_prune_groups(note);
+  FGroup *group = g_new0(FGroup, 1);
+  group->id = f_id_new();
+  group->block_ids = members;
+  group->extra = json_object_new_object();
+  g_ptr_array_add(note->groups, group);
+  return g_strdup(group->id); /* caller frees */
+}
+
+bool f_note_remove_group(FNote *note, const char *group_id) {
+  if (note == NULL || group_id == NULL) {
+    return false;
+  }
+  for (guint g = 0; g < note->groups->len; g++) {
+    FGroup *group = g_ptr_array_index(note->groups, g);
+    if (strcmp(group->id, group_id) == 0) {
+      g_ptr_array_remove_index(note->groups, g);
+      f_note_prune_groups(note);
+      return true;
+    }
+  }
+  return false;
 }
 
 char *f_note_display_title(const FNote *note) {
