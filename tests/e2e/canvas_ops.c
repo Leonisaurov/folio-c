@@ -18,6 +18,54 @@ static FBlock *find_block(FNote *note, const char *id) {
   return NULL;
 }
 
+/* Finds the first widget in the subtree satisfying `pred`. */
+static GtkWidget *find_widget(GtkWidget *root,
+                              bool (*pred)(GtkWidget *, gpointer),
+                              gpointer data) {
+  if (pred(root, data)) {
+    return root;
+  }
+  for (GtkWidget *child = gtk_widget_get_first_child(root); child != NULL;
+       child = gtk_widget_get_next_sibling(child)) {
+    GtkWidget *found = find_widget(child, pred, data);
+    if (found != NULL) {
+      return found;
+    }
+  }
+  return NULL;
+}
+
+static bool is_entry_widget(GtkWidget *widget, gpointer data) {
+  (void)data;
+  return GTK_IS_EDITABLE(widget);
+}
+
+static bool is_text_view(GtkWidget *widget, gpointer data) {
+  (void)data;
+  return GTK_IS_TEXT_VIEW(widget);
+}
+
+static bool button_label_is(GtkWidget *widget, gpointer data) {
+  return GTK_IS_BUTTON(widget) &&
+         g_strcmp0(gtk_button_get_label(GTK_BUTTON(widget)),
+                   (const char *)data) == 0;
+}
+
+static bool is_red_swatch(GtkWidget *widget, gpointer data) {
+  (void)data;
+  return GTK_IS_BUTTON(widget) &&
+         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "folio-hex")) == 1;
+}
+
+static void pump_frames(int count) {
+  for (int i = 0; i < count; i++) {
+    while (g_main_context_pending(NULL)) {
+      g_main_context_iteration(NULL, FALSE);
+    }
+    g_usleep(5000);
+  }
+}
+
 int main(int argc, char **argv) {
   gtk_init();
   GError *error = NULL;
@@ -242,6 +290,61 @@ int main(int argc, char **argv) {
   GPtrArray *a11y_selected = f_canvas_selected_ids(canvas);
   g_assert_cmpuint(a11y_selected->len, ==, 1);
   g_ptr_array_unref(a11y_selected);
+
+  /* Rich-text editing through the real widgets: select all in the inline
+   * editor, apply red via the color swatch and a link via the popover
+   * entry, then insert a character inside the styled range. Link and
+   * color must survive the commit in the model. */
+  f_canvas_begin_edit(canvas, text_id);
+  pump_frames(10);
+  GtkWidget *text_view =
+      find_widget(GTK_WIDGET(canvas), is_text_view, NULL);
+  g_assert_nonnull(text_view);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
+  {
+    GtkTextIter sel_start;
+    GtkTextIter sel_end;
+    gtk_text_buffer_get_bounds(buffer, &sel_start, &sel_end);
+    gtk_text_buffer_select_range(buffer, &sel_start, &sel_end);
+  }
+  GtkWidget *red = find_widget(GTK_WIDGET(canvas), is_red_swatch, NULL);
+  g_assert_nonnull(red);
+  g_signal_emit_by_name(red, "clicked");
+  GtkWidget *entry = find_widget(GTK_WIDGET(canvas), is_entry_widget, NULL);
+  g_assert_nonnull(entry);
+  gtk_editable_set_text(GTK_EDITABLE(entry), "https://example.org/docs");
+  GtkWidget *apply = find_widget(GTK_WIDGET(canvas), button_label_is,
+                                 "Aplicar enlace");
+  g_assert_nonnull(apply);
+  g_signal_emit_by_name(apply, "clicked");
+  /* Insert inside the styled range, then commit. */
+  GtkTextIter insert_at;
+  gtk_text_buffer_get_start_iter(buffer, &insert_at);
+  gtk_text_iter_forward_chars(&insert_at, 2);
+  gtk_text_buffer_place_cursor(buffer, &insert_at);
+  gtk_text_buffer_insert_at_cursor(buffer, "X", -1);
+  f_canvas_commit_edit(canvas);
+  pump_frames(5);
+  {
+    FBlock *text_block = find_block(note, text_id);
+    g_assert_nonnull(text_block);
+    bool saw_link = false, saw_color = false, saw_x = false;
+    for (guint p = 0; p < text_block->content.text.paragraphs->len; p++) {
+      FParagraph *pg =
+          g_ptr_array_index(text_block->content.text.paragraphs, p);
+      for (guint s = 0; s < pg->spans->len; s++) {
+        FSpan *span = g_ptr_array_index(pg->spans, s);
+        saw_link = saw_link || (span->link != NULL &&
+                                strcmp(span->link, "https://example.org/docs") == 0);
+        saw_color = saw_color ||
+                    (span->color != NULL && strcmp(span->color, "#e01b24") == 0);
+        saw_x = saw_x || strstr(span->text, "X") != NULL;
+      }
+    }
+    g_assert_true(saw_color);
+    g_assert_true(saw_link);
+    g_assert_true(saw_x);
+  }
 
   /* The window owns the canvas: destroying it releases both. */
   gtk_window_destroy(GTK_WINDOW(window));

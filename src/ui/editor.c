@@ -10,6 +10,11 @@ struct FEditor {
   GtkWidget *bar;
   GtkWidget *toggles[8];
   GtkWidget *style_drop;
+  GtkWidget *link_button;
+  GtkWidget *color_button;
+  GtkWidget *link_popover;
+  GtkWidget *color_popover;
+  GtkWidget *link_entry;
   bool refreshing_bar;
   bool focus_check_pending;
   GtkWidget *view;
@@ -90,6 +95,145 @@ static void apply_tag(GtkTextBuffer *buffer, const char *tag, int start,
   gtk_text_buffer_apply_tag_by_name(buffer, tag, &first, &last);
 }
 
+/* Link/color tags are dynamic (one per distinct URL/hex): names carry the
+ * value (`folio-link:<url>`, `folio-color:#rrggbb`) so collect() can read
+ * them back into spans without a side table. Created on demand and reused. */
+static GtkTextTag *ensure_prefixed_tag(FEditor *editor, const char *name,
+                                       const char *foreground, bool underline) {
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table(editor->buffer);
+  GtkTextTag *tag = gtk_text_tag_table_lookup(table, name);
+  if (tag != NULL) {
+    return tag;
+  }
+  if (underline) {
+    return gtk_text_buffer_create_tag(editor->buffer, name, "foreground",
+                                      foreground, "underline",
+                                      PANGO_UNDERLINE_SINGLE, NULL);
+  }
+  return gtk_text_buffer_create_tag(editor->buffer, name, "foreground",
+                                    foreground, NULL);
+}
+
+static char *link_tag_name(FEditor *editor, const char *url) {
+  char *name = g_strconcat("folio-link:", url, NULL);
+  ensure_prefixed_tag(editor, name, "#1a4cd0", TRUE);
+  return name; /* caller frees */
+}
+
+static bool valid_hex_color(const char *text) {
+  if (text == NULL || strlen(text) != 7 || text[0] != '#') {
+    return false;
+  }
+  for (int i = 1; i < 7; i++) {
+    if (!g_ascii_isxdigit(text[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static char *color_tag_name(FEditor *editor, const char *hex) {
+  char *name = g_strconcat("folio-color:", hex, NULL);
+  ensure_prefixed_tag(editor, name, hex, FALSE);
+  return name; /* caller frees */
+}
+
+/* Link/color carried by tags at `iter` (newly allocated or NULL). */
+static void span_attrs_at(GtkTextIter *iter, char **link_out,
+                          char **color_out) {
+  *link_out = NULL;
+  *color_out = NULL;
+  GSList *tags = gtk_text_iter_get_tags(iter);
+  for (GSList *item = tags; item != NULL; item = item->next) {
+    char *name = NULL;
+    g_object_get(item->data, "name", &name, NULL);
+    if (name != NULL && *link_out == NULL &&
+        strncmp(name, "folio-link:", 11) == 0) {
+      *link_out = g_strdup(name + 11);
+    } else if (name != NULL && *color_out == NULL &&
+               strncmp(name, "folio-color:", 12) == 0) {
+      *color_out = g_strdup(name + 12);
+    }
+    g_free(name);
+  }
+  g_slist_free(tags);
+}
+
+static void collect_prefix_tag_names(GtkTextTag *tag, gpointer data) {
+  GPtrArray *names = data;
+  char *name = NULL;
+  g_object_get(tag, "name", &name, NULL);
+  if (name != NULL &&
+      (strncmp(name, "folio-link:", 11) == 0 ||
+       strncmp(name, "folio-color:", 12) == 0)) {
+    g_ptr_array_add(names, name);
+  } else {
+    g_free(name);
+  }
+}
+
+static void remove_prefix_tags(GtkTextBuffer *buffer, GtkTextIter *start,
+                               GtkTextIter *end, const char *prefix) {
+  GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+  gtk_text_tag_table_foreach(gtk_text_buffer_get_tag_table(buffer),
+                             collect_prefix_tag_names, names);
+  gsize plen = strlen(prefix);
+  for (guint i = 0; i < names->len; i++) {
+    const char *name = g_ptr_array_index(names, i);
+    if (strncmp(name, prefix, plen) == 0) {
+      GtkTextTag *tag = gtk_text_tag_table_lookup(
+          gtk_text_buffer_get_tag_table(buffer), name);
+      if (tag != NULL) {
+        gtk_text_buffer_remove_tag(buffer, tag, start, end);
+      }
+    }
+  }
+  g_ptr_array_unref(names);
+}
+
+/* Selection, or the word at the cursor when there is no selection. */
+static bool editor_target_range(FEditor *editor, GtkTextIter *start,
+                                GtkTextIter *end) {
+  GtkTextBuffer *buffer = editor->buffer;
+  if (gtk_text_buffer_get_selection_bounds(buffer, start, end)) {
+    return true;
+  }
+  gtk_text_buffer_get_iter_at_mark(buffer, start,
+                                   gtk_text_buffer_get_insert(buffer));
+  *end = *start;
+  gtk_text_iter_forward_word_end(end);
+  gtk_text_iter_backward_word_start(start);
+  return !gtk_text_iter_equal(start, end);
+}
+
+static void apply_link(FEditor *editor, const char *url) {
+  GtkTextIter start;
+  GtkTextIter end;
+  if (!editor_target_range(editor, &start, &end)) {
+    return;
+  }
+  remove_prefix_tags(editor->buffer, &start, &end, "folio-link:");
+  if (url != NULL && *url != '\0') {
+    char *name = link_tag_name(editor, url);
+    gtk_text_buffer_apply_tag_by_name(editor->buffer, name, &start, &end);
+    g_free(name);
+  }
+}
+
+static void apply_color(FEditor *editor, const char *hex) {
+  GtkTextIter start;
+  GtkTextIter end;
+  if (!editor_target_range(editor, &start, &end)) {
+    return;
+  }
+  remove_prefix_tags(editor->buffer, &start, &end, "folio-color:");
+  if (hex != NULL && valid_hex_color(hex)) {
+    char *name = color_tag_name(editor, hex);
+    gtk_text_buffer_apply_tag_by_name(editor->buffer, name, &start, &end);
+    g_free(name);
+  }
+}
+
 static void load_buffer(FEditor *editor) {
   FBlock *block = editor->block;
   GtkTextBuffer *buffer = editor->buffer;
@@ -99,23 +243,50 @@ static void load_buffer(FEditor *editor) {
   }
   FTextContent *content = &block->content.text;
   int offset = 0;
+  /* Link/color tags are applied after the paragraph style tag (lower tag
+   * priority wins for foreground), so collect their ranges first. */
+  typedef struct {
+    int start;
+    int end;
+    char *name;
+  } PendingAttr;
+  GArray *pending = g_array_new(FALSE, FALSE, sizeof(PendingAttr));
   for (guint p = 0; p < content->paragraphs->len; p++) {
     FParagraph *paragraph = g_ptr_array_index(content->paragraphs, p);
     int paragraph_start = offset;
+    guint pending_begin = pending->len;
     for (guint s = 0; s < paragraph->spans->len; s++) {
       FSpan *span = g_ptr_array_index(paragraph->spans, s);
       int span_start = offset;
       GtkTextIter iter;
       gtk_text_buffer_get_end_iter(buffer, &iter);
       gtk_text_buffer_insert(buffer, &iter, span->text, -1);
-      offset += (int)strlen(span->text);
+      /* gtk offsets are in characters, not bytes: multibyte text would
+       * otherwise shift every later tag range (marks, link, color). */
+      offset += (int)g_utf8_strlen(span->text, -1);
       for (guint m = 0; m < span->marks->len; m++) {
         apply_tag(buffer, g_ptr_array_index(span->marks, m), span_start, offset);
+      }
+      if (span->link != NULL && *span->link != '\0') {
+        PendingAttr attr = {span_start, offset,
+                            link_tag_name(editor, span->link)};
+        g_array_append_val(pending, attr);
+      }
+      if (valid_hex_color(span->color)) {
+        PendingAttr attr = {span_start, offset,
+                            color_tag_name(editor, span->color)};
+        g_array_append_val(pending, attr);
       }
     }
     if (paragraph->style != NULL) {
       apply_tag(buffer, paragraph->style, paragraph_start, offset);
     }
+    for (guint i = pending_begin; i < pending->len; i++) {
+      PendingAttr *attr = &g_array_index(pending, PendingAttr, i);
+      apply_tag(buffer, attr->name, attr->start, attr->end);
+      g_free(attr->name);
+    }
+    g_array_set_size(pending, pending_begin);
     if (p + 1 < content->paragraphs->len) {
       GtkTextIter iter;
       gtk_text_buffer_get_end_iter(buffer, &iter);
@@ -123,6 +294,7 @@ static void load_buffer(FEditor *editor) {
       offset += 1;
     }
   }
+  g_array_free(pending, TRUE);
 }
 
 /* One process-wide provider holds every zoom level used so far. This keeps
@@ -175,15 +347,8 @@ static void toggle_mark(FEditor *editor, const char *tag_name) {
   GtkTextBuffer *buffer = editor->buffer;
   GtkTextIter start;
   GtkTextIter end;
-  if (!gtk_text_buffer_get_selection_bounds(buffer, &start, &end)) {
-    gtk_text_buffer_get_iter_at_mark(buffer, &start,
-                                     gtk_text_buffer_get_insert(buffer));
-    end = start;
-    gtk_text_iter_forward_word_end(&end);
-    gtk_text_iter_backward_word_start(&start);
-    if (gtk_text_iter_equal(&start, &end)) {
-      return; /* no word under the cursor */
-    }
+  if (!editor_target_range(editor, &start, &end)) {
+    return; /* no word under the cursor */
   }
   GtkTextTag *tag = gtk_text_tag_table_lookup(
       gtk_text_buffer_get_tag_table(buffer), tag_name);
@@ -352,6 +517,9 @@ static void refresh_bar(FEditor *editor) {
         editor->buffer, &iter, gtk_text_buffer_get_insert(editor->buffer));
   }
   guint mask = mark_mask_at(&iter);
+  char *iter_link = NULL;
+  char *iter_color = NULL;
+  span_attrs_at(&iter, &iter_link, &iter_color);
   editor->refreshing_bar = true;
   for (guint m = 0; EDITOR_MARK_NAMES[m] != NULL; m++) {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(editor->toggles[m]),
@@ -359,6 +527,22 @@ static void refresh_bar(FEditor *editor) {
   }
   guint drop = (guint)style_drop_index(style_tag_at(&iter));
   gtk_drop_down_set_selected(GTK_DROP_DOWN(editor->style_drop), drop);
+  if (editor->link_button != NULL) {
+    if (iter_link != NULL) {
+      gtk_widget_add_css_class(editor->link_button, "suggested-action");
+    } else {
+      gtk_widget_remove_css_class(editor->link_button, "suggested-action");
+    }
+  }
+  if (editor->color_button != NULL) {
+    if (iter_color != NULL) {
+      gtk_widget_add_css_class(editor->color_button, "suggested-action");
+    } else {
+      gtk_widget_remove_css_class(editor->color_button, "suggested-action");
+    }
+  }
+  g_free(iter_link);
+  g_free(iter_color);
   editor->refreshing_bar = false;
 }
 
@@ -452,6 +636,69 @@ static void on_style_changed(GtkDropDown *dropdown, GParamSpec *pspec,
   gtk_widget_grab_focus(editor->view);
 }
 
+static gboolean grab_link_entry_idle(gpointer data) {
+  gtk_widget_grab_focus(((FEditor *)data)->link_entry);
+  return G_SOURCE_REMOVE;
+}
+
+static void on_link_popover_show(GtkWidget *popover, gpointer user_data) {
+  (void)popover;
+  FEditor *editor = user_data;
+  GtkTextIter iter;
+  char *link = NULL;
+  char *color = NULL;
+  if (gtk_text_buffer_get_selection_bounds(editor->buffer, &iter, &(GtkTextIter){0})) {
+    /* selection start */
+  } else {
+    gtk_text_buffer_get_iter_at_mark(editor->buffer, &iter,
+                                     gtk_text_buffer_get_insert(editor->buffer));
+  }
+  span_attrs_at(&iter, &link, &color);
+  gtk_editable_set_text(GTK_EDITABLE(editor->link_entry),
+                        link != NULL ? link : "");
+  g_free(link);
+  g_free(color);
+  /* Grab after the popover surface maps (show fires before that). */
+  g_idle_add(grab_link_entry_idle, editor);
+}
+
+static void on_link_apply(GtkButton *button, gpointer user_data) {
+  (void)button;
+  FEditor *editor = user_data;
+  const char *url = gtk_editable_get_text(GTK_EDITABLE(editor->link_entry));
+  apply_link(editor, url);
+  gtk_popover_popdown(GTK_POPOVER(editor->link_popover));
+  gtk_widget_grab_focus(editor->view);
+  refresh_bar(editor);
+}
+
+static void on_link_remove(GtkButton *button, gpointer user_data) {
+  (void)button;
+  FEditor *editor = user_data;
+  apply_link(editor, NULL);
+  gtk_popover_popdown(GTK_POPOVER(editor->link_popover));
+  gtk_widget_grab_focus(editor->view);
+  refresh_bar(editor);
+}
+
+/* Preset text colors offered by the format bar (model stores #rrggbb). */
+static const char *const EDITOR_SWATCH_HEX[] = {
+    "#e01b24", "#ff7800", "#26a269", "#1a4cd0", "#813d9c", "#111111", "#777777"};
+
+static void on_color_swatch(GtkButton *button, gpointer user_data) {
+  FEditor *editor = user_data;
+  guint index =
+      (guint)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "folio-hex"));
+  const char *hex =
+      index >= 1 && index <= G_N_ELEMENTS(EDITOR_SWATCH_HEX)
+          ? EDITOR_SWATCH_HEX[index - 1]
+          : NULL;
+  apply_color(editor, hex);
+  gtk_popover_popdown(GTK_POPOVER(editor->color_popover));
+  gtk_widget_grab_focus(editor->view);
+  refresh_bar(editor);
+}
+
 static GtkWidget *make_toggle(FEditor *editor, guint index,
                                const char *markup, const char *tooltip) {
   GtkWidget *toggle = gtk_toggle_button_new();
@@ -489,7 +736,14 @@ static GtkWidget *build_format_bar(FEditor *editor) {
         bar_provider,
         ".folio-format-bar { background-color: @card_bg_color;"
         " border-bottom: 1px solid @borders; }"
-        ".folio-format-bar button { padding: 2px 6px; }");
+        ".folio-format-bar button { padding: 2px 6px; }"
+        ".folio-swatch-0 { background-color: #e01b24; }"
+        ".folio-swatch-1 { background-color: #ff7800; }"
+        ".folio-swatch-2 { background-color: #26a269; }"
+        ".folio-swatch-3 { background-color: #1a4cd0; }"
+        ".folio-swatch-4 { background-color: #813d9c; }"
+        ".folio-swatch-5 { background-color: #111111; }"
+        ".folio-swatch-6 { background-color: #777777; }");
     gtk_style_context_add_provider_for_display(
         gdk_display_get_default(), GTK_STYLE_PROVIDER(bar_provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -503,6 +757,74 @@ static GtkWidget *build_format_bar(FEditor *editor) {
       "Superíndice", "Subíndice"};
   for (guint m = 0; EDITOR_MARK_NAMES[m] != NULL; m++) {
     gtk_box_append(GTK_BOX(bar), make_toggle(editor, m, markups[m], tips[m]));
+  }
+  /* Link button with popover (URL entry + apply/remove). */
+  {
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_start(box, 8);
+    gtk_widget_set_margin_end(box, 8);
+    gtk_widget_set_margin_top(box, 8);
+    gtk_widget_set_margin_bottom(box, 8);
+    editor->link_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(editor->link_entry),
+                                   "https://…");
+    gtk_box_append(GTK_BOX(box), editor->link_entry);
+    GtkWidget *apply = gtk_button_new_with_label("Aplicar enlace");
+    gtk_widget_add_css_class(apply, "suggested-action");
+    g_signal_connect(apply, "clicked", G_CALLBACK(on_link_apply), editor);
+    gtk_box_append(GTK_BOX(box), apply);
+    GtkWidget *remove = gtk_button_new_with_label("Quitar enlace");
+    g_signal_connect(remove, "clicked", G_CALLBACK(on_link_remove), editor);
+    gtk_box_append(GTK_BOX(box), remove);
+    editor->link_popover = gtk_popover_new();
+    gtk_popover_set_child(GTK_POPOVER(editor->link_popover), box);
+    g_signal_connect(editor->link_popover, "show",
+                     G_CALLBACK(on_link_popover_show), editor);
+    editor->link_button = gtk_menu_button_new();
+    gtk_widget_set_can_focus(editor->link_button, FALSE);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(editor->link_button), "Enlace");
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(editor->link_button),
+                                editor->link_popover);
+    gtk_widget_set_tooltip_text(editor->link_button,
+                                "Enlace en la selección (o la palabra actual)");
+    gtk_box_append(GTK_BOX(bar), editor->link_button);
+  }
+  /* Color button with preset swatches (model stores #rrggbb per span). */
+  {
+    static const char *const swatch_names[] = {
+        "Rojo", "Naranja", "Verde", "Azul", "Morado", "Negro", "Gris"};
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 4);
+    gtk_widget_set_margin_start(grid, 8);
+    gtk_widget_set_margin_end(grid, 8);
+    gtk_widget_set_margin_top(grid, 8);
+    gtk_widget_set_margin_bottom(grid, 8);
+    for (guint i = 0; i < G_N_ELEMENTS(EDITOR_SWATCH_HEX); i++) {
+      GtkWidget *sw = gtk_button_new();
+      char cls[32];
+      snprintf(cls, sizeof cls, "folio-swatch-%u", i);
+      gtk_widget_add_css_class(sw, cls);
+      gtk_widget_set_size_request(sw, 28, 28);
+      gtk_widget_set_tooltip_text(sw, swatch_names[i]);
+      g_object_set_data(G_OBJECT(sw), "folio-hex", GINT_TO_POINTER(i + 1));
+      g_signal_connect(sw, "clicked", G_CALLBACK(on_color_swatch), editor);
+      gtk_grid_attach(GTK_GRID(grid), sw, (gint)(i % 4), (gint)(i / 4), 1, 1);
+    }
+    GtkWidget *none = gtk_button_new_with_label("Sin color");
+    g_object_set_data(G_OBJECT(none), "folio-hex", GINT_TO_POINTER(0));
+    g_signal_connect(none, "clicked", G_CALLBACK(on_color_swatch), editor);
+    gtk_grid_attach(GTK_GRID(grid), none, 0, 2, 4, 1);
+    editor->color_popover = gtk_popover_new();
+    gtk_popover_set_child(GTK_POPOVER(editor->color_popover), grid);
+    editor->color_button = gtk_menu_button_new();
+    gtk_widget_set_can_focus(editor->color_button, FALSE);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(editor->color_button), "Color");
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(editor->color_button),
+                                editor->color_popover);
+    gtk_widget_set_tooltip_text(editor->color_button,
+                                "Color del texto en la selección");
+    gtk_box_append(GTK_BOX(bar), editor->color_button);
   }
   GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
   gtk_box_append(GTK_BOX(bar), sep);
@@ -698,7 +1020,13 @@ FTextContent *f_editor_collect(FEditor *editor) {
         }
         for (const char *c = span->text; c != NULL && *c != '\0';
              c = g_utf8_find_next_char(c, NULL)) {
+          /* Per-character record: mask byte, link, NUL, color, NUL. The
+           * delimiters make the encoding injective across records. */
           g_string_append_c(before, (char)mask);
+          g_string_append(before, span->link != NULL ? span->link : "");
+          g_string_append_c(before, '\0');
+          g_string_append(before, span->color != NULL ? span->color : "");
+          g_string_append_c(before, '\0');
         }
       }
     }
@@ -713,11 +1041,21 @@ FTextContent *f_editor_collect(FEditor *editor) {
       }
       guint8 byte = (guint8)mark_mask_at(&iter);
       if (gtk_text_iter_get_char(&iter) == '\n') {
-        byte = 0xFF;
+        g_string_append_c(after, (char)0xFF);
         at_line_start = true;
         line_index++;
+      } else {
+        char *iter_link = NULL;
+        char *iter_color = NULL;
+        span_attrs_at(&iter, &iter_link, &iter_color);
+        g_string_append_c(after, (char)byte);
+        g_string_append(after, iter_link != NULL ? iter_link : "");
+        g_string_append_c(after, '\0');
+        g_string_append(after, iter_color != NULL ? iter_color : "");
+        g_string_append_c(after, '\0');
+        g_free(iter_link);
+        g_free(iter_color);
       }
-      g_string_append_c(after, (char)byte);
       gtk_text_iter_forward_char(&iter);
     }
     /* Trailing empty paragraph (text ends with '\n', or a single empty
@@ -779,9 +1117,24 @@ FTextContent *f_editor_collect(FEditor *editor) {
     GtkTextIter run = cursor;
     while (!gtk_text_iter_equal(&run, &line_end)) {
       guint mask = mark_mask_at(&run);
+      char *run_link = NULL;
+      char *run_color = NULL;
+      span_attrs_at(&run, &run_link, &run_color);
       GtkTextIter run_end = run;
-      while (!gtk_text_iter_equal(&run_end, &line_end) &&
-             mark_mask_at(&run_end) == mask) {
+      while (!gtk_text_iter_equal(&run_end, &line_end)) {
+        if (mark_mask_at(&run_end) != mask) {
+          break;
+        }
+        char *next_link = NULL;
+        char *next_color = NULL;
+        span_attrs_at(&run_end, &next_link, &next_color);
+        bool same = g_strcmp0(next_link, run_link) == 0 &&
+                    g_strcmp0(next_color, run_color) == 0;
+        g_free(next_link);
+        g_free(next_color);
+        if (!same) {
+          break;
+        }
         gtk_text_iter_forward_char(&run_end);
       }
       char *text = gtk_text_buffer_get_text(editor->buffer, &run, &run_end, FALSE);
@@ -793,7 +1146,10 @@ FTextContent *f_editor_collect(FEditor *editor) {
         }
       }
       marks[mark_count] = NULL;
-      g_ptr_array_add(paragraph->spans, f_span_marked(text, marks));
+      FSpan *span = f_span_marked(text, marks);
+      span->link = run_link;   /* transferred */
+      span->color = run_color; /* transferred */
+      g_ptr_array_add(paragraph->spans, span);
       g_free(text);
       run = run_end;
     }
