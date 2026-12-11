@@ -120,15 +120,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
-      image: fedora:41
+      image: fedora:43
     steps:
       - name: Install dependencies
         run: |
           for attempt in 1 2 3; do
             if dnf install -y --setopt=install_weak_deps=False \
-              gcc meson ninja pkgconf-pkg-config gtk4-devel libadwaita-devel \
-              webkit2gtk6.0-devel json-c-devel sqlite-devel libsodium-devel \
-              argon2-devel lua-devel desktop-file-utils rpm-build git tar gzip; then
+              gcc meson ninja-build pkgconf-pkg-config gtk4-devel libadwaita-devel \
+              webkitgtk6.0-devel json-c-devel sqlite-devel libsodium-devel \
+              libargon2-devel lua-devel desktop-file-utils rpm-build git tar gzip; then
               break
             fi
             echo "dnf failed (attempt $attempt), retrying..."

@@ -13,21 +13,21 @@ BuildRequires:  ninja-build
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  gtk4-devel
 BuildRequires:  libadwaita-devel
-BuildRequires:  webkit2gtk6.0-devel
+BuildRequires:  webkitgtk6.0-devel
 BuildRequires:  json-c-devel
 BuildRequires:  sqlite-devel
 BuildRequires:  libsodium-devel
-BuildRequires:  argon2-devel
+BuildRequires:  libargon2-devel
 BuildRequires:  lua-devel
 BuildRequires:  desktop-file-utils
 
 Requires:       gtk4
 Requires:       libadwaita
-Requires:       webkit2gtk6.0
+Requires:       webkitgtk6.0
 Requires:       json-c
 Requires:       sqlite-libs
 Requires:       libsodium
-Requires:       argon2-libs
+Requires:       libargon2
 Requires:       lua
 
 %description
