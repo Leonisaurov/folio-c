@@ -72,6 +72,13 @@ static void test_c_plugin_renders_and_handles_events(void) {
   if (plugin->error != NULL) {
     g_printerr("counter load error: %s\n", plugin->error);
   }
+  if (plugin->error != NULL &&
+      strstr(plugin->error, "sandbox no disponible") != NULL) {
+    /* Runners whose seccomp blocks Landlock: isolated plugins stay
+     * disabled fail-closed by design, so this cannot be exercised here. */
+    g_test_skip("Landlock no disponible en este entorno");
+    return;
+  }
   g_assert_null(plugin->error);
   g_assert_cmpint(plugin->language, ==, F_PLUGIN_LANGUAGE_C);
   g_assert_nonnull(f_plugins_block(registry, "org.folio.counter", "counter"));
@@ -150,7 +157,13 @@ static void test_plugin_theme_propagates(void) {
   GError *error = NULL;
   FPluginRegistry *registry = f_plugins_load(vault, true, &error);
   g_assert_no_error(error);
-  g_assert_nonnull(f_plugins_find(registry, "org.folio.counter"));
+  FLoadedPlugin *counter = f_plugins_find(registry, "org.folio.counter");
+  g_assert_nonnull(counter);
+  if (counter->error != NULL &&
+      strstr(counter->error, "sandbox no disponible") != NULL) {
+    g_test_skip("Landlock no disponible en este entorno");
+    return;
+  }
 
   /* Same plugin, same state: only the shared theme switches. The counter
    * paints its background from block.theme (ABI 2), so the sampled pixel
