@@ -323,11 +323,19 @@ int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   /* Some CI sandboxes block the Landlock syscalls (seccomp): the product
    * then disables isolated plugins fail-closed, so the isolation suite
-   * cannot run there. Skip explicitly instead of failing. The env var
-   * forces the skip path for local verification. */
-  bool landlock_ok =
-      g_getenv("FOLIO_TEST_FORCE_NO_SANDBOX") == NULL &&
-      syscall(SYS_landlock_create_ruleset, NULL, 0, 1u) >= 1;
+   * cannot run there. Skip explicitly instead of failing. The probe must
+   * attempt a real ruleset creation (version queries are allowed in
+   * places where creation is blocked). The env var forces the skip path
+   * for local verification. */
+  bool landlock_ok = false;
+  if (g_getenv("FOLIO_TEST_FORCE_NO_SANDBOX") == NULL) {
+    struct {
+      unsigned long long handled_access_fs;
+    } attr = {0};
+    /* handled_access_fs left 0: creation itself is what we probe. */
+    landlock_ok = syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr),
+                          0) >= 0;
+  }
   if (!landlock_ok) {
     g_print("SKIP: Landlock no disponible en este entorno\n");
     return 0;

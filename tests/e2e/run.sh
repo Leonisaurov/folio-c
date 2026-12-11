@@ -207,7 +207,7 @@ fi
 if [[ -n "${FOLIO_WEB_SOAK_BIN:-}" ]]; then
   if "$FOLIO_WEB_SOAK_BIN" >"$WORK/web-soak.log" 2>&1; then
     pass "WebKit libera recursos tras ciclos de apertura/cierre"
-    grep -E '^(base|ciclo|final)' "$WORK/web-soak.log" | sed 's/^/  /'
+    grep -E '^(base|ciclo|final)' "$WORK/web-soak.log" | sed 's/^/  /' || true
   else
     fail "la prueba de liberación de WebKit falló"
     tail -20 "$WORK/web-soak.log" >&2
