@@ -44,6 +44,21 @@ jobs:
             echo "::error::La release $TAG ya existe; no se sustituyen sus artefactos."
             exit 1
           fi
+      - name: Flatten artifacts and add friendly names
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # upload-artifact may preserve subdirectories (e.g. RPMS/x86_64);
+          # flatten everything to dist/ root before hashing/uploading.
+          find dist -mindepth 2 -type f -exec mv {} dist/ \;
+          find dist -mindepth 1 -type d -empty -delete
+          # Fedora artifact loses its name during upload; restore a
+          # versioned name when the rpm is present.
+          TAGV="${TAG#v}"
+          for f in dist/folio.rpm; do
+            [ -f "$f" ] && mv "$f" "dist/folio-$TAGV-1.x86_64.rpm"
+          done
+          ls -la dist
       - name: Checksums and build manifest
         env:
           TAG: ${{ github.ref_name }}

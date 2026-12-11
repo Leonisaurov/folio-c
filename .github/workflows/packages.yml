@@ -5,8 +5,6 @@ name: Packages
 # folio-deb, folio-arch, folio-fedora, folio-deb-arm64 (when available).
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
   workflow_call:
 
@@ -156,9 +154,10 @@ jobs:
           dnf install -y ~/rpmbuild/RPMS/*/folio-*.rpm
           folio --version
           test -f /usr/share/applications/io.github.leonisauro.FolioC.desktop
+          cp ~/rpmbuild/RPMS/*/folio-*.rpm ./folio.rpm
       - uses: actions/upload-artifact@v4
         with:
           name: folio-fedora
-          path: ~/rpmbuild/RPMS/*/folio-*.rpm
+          path: folio.rpm
           retention-days: 30
           if-no-files-found: error
