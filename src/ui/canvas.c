@@ -52,6 +52,11 @@ struct _FCanvas {
 
   char *editing_id;
   bool editor_active;
+  bool edit_direct;
+  GPtrArray *pre_edit_selection; /* char* ids saved at begin_edit (or NULL) */
+  bool press_moved;
+  bool press_committed_editor;
+  GdkModifierType press_state;
 
   FAssetResolver asset_resolver;
   gpointer asset_user_data;
@@ -118,6 +123,7 @@ static guint signals[N_SIGNALS];
 G_DEFINE_FINAL_TYPE(FCanvas, f_canvas, GTK_TYPE_BOX)
 
 static void ensure_layout(FCanvas *self);
+static void emit_selection(FCanvas *self);
 static void mark_changed(FCanvas *self);
 static void rebuild_block_map(FCanvas *self);
 static void push_undo(FCanvas *self);
@@ -394,6 +400,25 @@ static void draw_pango(FCanvas *self, cairo_t *cr, const char *text,
   g_object_unref(layout);
 }
 
+static bool text_content_is_empty(const FTextContent *content) {
+  if (content == NULL || content->paragraphs == NULL) {
+    return true;
+  }
+  for (guint i = 0; i < content->paragraphs->len; i++) {
+    FParagraph *paragraph = g_ptr_array_index(content->paragraphs, i);
+    if (paragraph == NULL || paragraph->spans == NULL) {
+      continue;
+    }
+    for (guint s = 0; s < paragraph->spans->len; s++) {
+      FSpan *span = g_ptr_array_index(paragraph->spans, s);
+      if (span != NULL && span->text != NULL && span->text[0] != '\0') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 static void draw_text_block(FCanvas *self, cairo_t *cr, FBlock *block,
                             FRect rect, bool free_block) {
   cairo_save(cr);
@@ -407,6 +432,14 @@ static void draw_text_block(FCanvas *self, cairo_t *cr, FBlock *block,
    * as code still win through Pango attributes). */
   rgb(cr, self->theme.text);
   f_text_draw(cr, &block->content.text, rect.x + 8, rect.y + 5, rect.w - 16);
+  if (!free_block &&
+      !(self->editor_active && self->editing_id != NULL &&
+        strcmp(self->editing_id, block->id) == 0) &&
+      text_content_is_empty(&block->content.text)) {
+    draw_pango(self, cr, "Empieza a escribir…", rect.x + 8, rect.y + 5,
+               rect.w - 16, 15, PANGO_WEIGHT_NORMAL, self->theme.text_secondary,
+               false);
+  }
   cairo_restore(cr);
 }
 
@@ -847,8 +880,13 @@ static void commit_editor(FCanvas *self, bool commit) {
   if (!self->editor_active) {
     return;
   }
+  char *edited_id = g_strdup(self->editing_id);
+  bool was_direct = self->edit_direct;
+  GPtrArray *saved_selection = self->pre_edit_selection;
+  self->pre_edit_selection = NULL;
   self->editor_active = false;
-  FBlock *block = lookup_block(self, self->editing_id);
+  FBlock *block = lookup_block(self, edited_id);
+  bool edited_exists = block != NULL;
   if (commit && block != NULL) {
     FTextContent *content = f_editor_collect(self->editor);
     if (content != NULL) {
@@ -859,17 +897,47 @@ static void commit_editor(FCanvas *self, bool commit) {
       mark_changed(self);
     }
   }
+  if (commit || was_direct) {
+    if (edited_exists && edited_id != NULL) {
+      g_hash_table_remove_all(self->selected);
+      g_hash_table_add(self->selected, g_strdup(edited_id));
+      emit_selection(self);
+    }
+  } else if (saved_selection != NULL) {
+    /* Classic cancel: restore the selection saved at begin_edit. */
+    g_hash_table_remove_all(self->selected);
+    for (guint i = 0; i < saved_selection->len; i++) {
+      const char *saved_id = g_ptr_array_index(saved_selection, i);
+      if (lookup_block(self, saved_id) != NULL) {
+        g_hash_table_add(self->selected, g_strdup(saved_id));
+      }
+    }
+    emit_selection(self);
+  }
+  if (saved_selection != NULL) {
+    g_ptr_array_unref(saved_selection);
+  }
+  self->edit_direct = false;
+  f_editor_set_escape_commits(self->editor, false);
+  g_free(edited_id);
   g_clear_pointer(&self->editing_id, g_free);
   gtk_widget_set_visible(f_editor_widget(self->editor), FALSE);
   f_canvas_queue_draw(self);
 }
 
-static void editor_done(FEditor *editor, gpointer user_data, bool commit) {
+static void editor_done(FEditor *editor, gpointer user_data, bool commit,
+                        bool via_key) {
+  (void)editor;
   FCanvas *self = user_data;
   commit_editor(self, commit);
+  if (via_key) {
+    gtk_widget_grab_focus(self->drawing);
+  }
 }
 
-void f_canvas_begin_edit(FCanvas *canvas, const char *block_id) {
+static void begin_edit_internal(FCanvas *canvas, const char *block_id,
+                                bool direct, bool has_point, double px,
+                                double py) {
   FBlock *block = lookup_block(canvas, block_id);
   if (block == NULL || block->kind != F_BLOCK_TEXT) {
     return;
@@ -877,6 +945,12 @@ void f_canvas_begin_edit(FCanvas *canvas, const char *block_id) {
   if (canvas->editor_active) {
     commit_editor(canvas, true);
   }
+  /* Save the selection before touching it (restored on classic cancel);
+   * the commit above already released the previous edit's saved copy. */
+  if (canvas->pre_edit_selection != NULL) {
+    g_ptr_array_unref(canvas->pre_edit_selection);
+  }
+  canvas->pre_edit_selection = f_canvas_selected_ids(canvas);
   ensure_layout(canvas);
   FRect rect = f_layout_rect(canvas->layout, block_id);
   FPoint screen = f_viewport_screen_from_world(
@@ -890,7 +964,27 @@ void f_canvas_begin_edit(FCanvas *canvas, const char *block_id) {
   g_free(canvas->editing_id);
   canvas->editing_id = g_strdup(block_id);
   canvas->editor_active = true;
-  f_editor_begin(canvas->editor, block, canvas->viewport.scale);
+  canvas->edit_direct = direct;
+  f_editor_set_escape_commits(canvas->editor, direct);
+  if (direct) {
+    g_hash_table_remove_all(canvas->selected);
+    g_hash_table_add(canvas->selected, g_strdup(block_id));
+    emit_selection(canvas);
+  }
+  if (has_point) {
+    f_editor_begin_at(canvas->editor, block, canvas->viewport.scale,
+                      canvas->drawing, px, py);
+  } else {
+    f_editor_begin(canvas->editor, block, canvas->viewport.scale);
+  }
+}
+
+void f_canvas_begin_edit(FCanvas *canvas, const char *block_id) {
+  begin_edit_internal(canvas, block_id, false, false, 0, 0);
+}
+
+void f_canvas_begin_edit_direct(FCanvas *canvas, const char *block_id) {
+  begin_edit_internal(canvas, block_id, true, false, 0, 0);
 }
 
 bool f_canvas_is_editing(FCanvas *canvas) {
@@ -1369,9 +1463,67 @@ static void apply_press_selection(FCanvas *self, FBlockBox *hit,
 static void click_released(GtkGestureClick *gesture, int n_press, double x,
                            double y, FCanvas *self) {
   (void)gesture;
-  (void)n_press;
-  (void)x;
-  (void)y;
+  if (n_press == 1 && !self->press_moved && !self->dragging &&
+      !self->panning && !self->editor_active && !self->press_committed_editor &&
+      (self->press_state &
+       (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_ALT_MASK)) == 0 &&
+      !self->resizing) {
+    ensure_layout(self);
+    FPoint world = pointer_world(self, x, y);
+    FBlockBox *hit =
+        self->layout != NULL ? f_layout_hit_test(self->layout, world) : NULL;
+    if (hit != NULL) {
+      FBlock *block = lookup_block(self, hit->id);
+      if (block != NULL && block->kind == F_BLOCK_TEXT &&
+          block->placement.kind == F_PLACEMENT_FLOW) {
+        begin_edit_internal(self, block->id, true, true, x, y);
+      }
+    } else if (self->layout != NULL && self->note != NULL) {
+      FRect flow_bbox = f_layout_flow_bbox(self->layout);
+      /* ensure_layout uses the default flow options, whose left is 0.
+       * Y bound (critic round 2): with flow blocks present, only a click
+       * near (in Y) the closest flow text block edits it; creating a text
+       * block from a stray click is reserved for a completely empty flow
+       * column. Fit centres a short column, so the baseline click (world
+       * y=-46 vs block 0..42, scale 0.94) is within the threshold below. */
+      if (flow_bbox.x == 0 && world.x >= 0 &&
+          world.x <= self->layout->flow_width) {
+        bool has_flow_block = false;
+        FBlock *nearest_text = NULL;
+        double nearest_dist = 0.0;
+        for (guint i = 0; i < self->note->blocks->len; i++) {
+          FBlock *candidate = g_ptr_array_index(self->note->blocks, i);
+          if (candidate->placement.kind != F_PLACEMENT_FLOW) {
+            continue;
+          }
+          has_flow_block = true;
+          if (candidate->kind != F_BLOCK_TEXT) {
+            continue;
+          }
+          FRect rect = f_layout_rect(self->layout, candidate->id);
+          double dist = 0.0;
+          if (world.y < rect.y) {
+            dist = rect.y - world.y;
+          } else if (world.y > rect.y + rect.h) {
+            dist = world.y - (rect.y + rect.h);
+          }
+          if (nearest_text == NULL || dist < nearest_dist) {
+            nearest_text = candidate;
+            nearest_dist = dist;
+          }
+        }
+        double threshold = MAX(48.0 / self->viewport.scale, 32.0);
+        if (!has_flow_block) {
+          FBlock *block = f_block_text("");
+          f_canvas_add_block(self, block);
+          /* block is owned by the note now; its id stays valid. */
+          f_canvas_begin_edit_direct(self, block->id);
+        } else if (nearest_text != NULL && nearest_dist <= threshold) {
+          begin_edit_internal(self, nearest_text->id, true, false, 0, 0);
+        }
+      }
+    }
+  }
   /* A simple click (no drag) leaves press_block set; clear it so the next
    * drag-begin does not mistake it for a live press of this drag. */
   if (!self->dragging) {
@@ -1384,6 +1536,10 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
                           double y, FCanvas *self) {
   self->pointer_x = x;
   self->pointer_y = y;
+  self->press_moved = false;
+  self->press_committed_editor = self->editor_active;
+  self->press_state =
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
   gtk_widget_grab_focus(self->drawing);
   if (self->editor_active) {
     commit_editor(self, true);
@@ -1419,7 +1575,13 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
       FBlock *block = lookup_block(self, hit->id);
       if (block != NULL) {
         if (block->kind == F_BLOCK_TEXT) {
-          f_canvas_begin_edit(self, block->id);
+          /* FLOW text always edits direct (Escape commits) regardless of
+           * which pixel the 2nd press lands on; FREE text stays classic. */
+          if (block->placement.kind == F_PLACEMENT_FLOW) {
+            begin_edit_internal(self, block->id, true, false, 0, 0);
+          } else {
+            f_canvas_begin_edit(self, block->id);
+          }
         } else if (block->kind == F_BLOCK_DRAWING) {
           g_signal_emit(self, signals[SIGNAL_EDIT_DRAWING], 0, block->id);
         } else if (block->kind == F_BLOCK_TABLE) {
@@ -1493,6 +1655,9 @@ static void pan_update(GtkGestureDrag *gesture, double offset_x,
   if (!self->panning) {
     return;
   }
+  if (fabs(offset_x) > 2.0 || fabs(offset_y) > 2.0) {
+    self->press_moved = true;
+  }
   self->viewport.offset.x = self->pan_origin_x - offset_x / self->viewport.scale;
   self->viewport.offset.y = self->pan_origin_y - offset_y / self->viewport.scale;
   g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
@@ -1536,6 +1701,7 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
     FBlockBox *hit = f_layout_hit_test(self->layout, world);
     GdkModifierType state = gtk_event_controller_get_current_event_state(
         GTK_EVENT_CONTROLLER(gesture));
+    self->press_state = state;
     bool additive =
         (state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0;
     self->press_x = start_x;
@@ -1611,6 +1777,9 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
 
 static void drag_update(GtkGestureDrag *gesture, double offset_x,
                         double offset_y, FCanvas *self) {
+  if (self->editor_active) {
+    return;
+  }
   if (self->marquee) {
     FPoint current =
         pointer_world(self, self->press_x + offset_x, self->press_y + offset_y);
@@ -1619,6 +1788,10 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
                MIN(current.y, self->marquee_start.y),
                fabs(current.x - self->marquee_start.x),
                fabs(current.y - self->marquee_start.y));
+    if ((fabs(offset_x) > 2.0 || fabs(offset_y) > 2.0) &&
+        (self->marquee_rect.w > 0 || self->marquee_rect.h > 0)) {
+      self->press_moved = true;
+    }
     f_canvas_queue_draw(self);
     return;
   }
@@ -1636,6 +1809,7 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
   if (!self->drag_moved &&
       (fabs(offset_x) > 2.0 || fabs(offset_y) > 2.0)) {
     self->drag_moved = true;
+    self->press_moved = true;
     if (!self->drag_snapshot_taken) {
       push_undo(self);
       self->drag_snapshot_taken = true;
@@ -2394,6 +2568,7 @@ static void f_canvas_dispose(GObject *object) {
   g_clear_pointer(&self->drag_origins, g_hash_table_unref);
   g_clear_pointer(&self->drag_rects, g_hash_table_unref);
   g_clear_pointer(&self->editing_id, g_free);
+  g_clear_pointer(&self->pre_edit_selection, g_ptr_array_unref);
   g_clear_pointer(&self->press_block, g_free);
   if (self->a11y_idle != 0) {
     g_source_remove(self->a11y_idle);

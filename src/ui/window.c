@@ -648,16 +648,20 @@ static void open_note(FWindow *self, const char *book_id, const char *note_id) {
   }
   f_note_free(self->note);
   self->note = note;
+  /* Duplicate before freeing: callers pass self->book_id/self->note_id,
+   * which the free would leave dangling (use-after-free on the new copy). */
+  char *new_book_id = g_strdup(book_id);
+  char *new_note_id = g_strdup(note_id);
   g_free(self->book_id);
-  self->book_id = g_strdup(book_id);
+  self->book_id = new_book_id;
   g_free(self->note_id);
-  self->note_id = g_strdup(note_id);
+  self->note_id = new_note_id;
   f_canvas_set_note(self->canvas, note);
   double zoom = 1;
   double x = 0;
   double y = 0;
   bool known = false;
-  f_state_view(self->state, note_id, &zoom, &x, &y, &known);
+  f_state_view(self->state, self->note_id, &zoom, &x, &y, &known);
   if (known) {
     f_canvas_restore_view(self->canvas, zoom, x, y);
   } else {
@@ -678,13 +682,13 @@ static void open_note(FWindow *self, const char *book_id, const char *note_id) {
   for (GtkWidget *row = gtk_widget_get_first_child(self->note_list);
        row != NULL; row = gtk_widget_get_next_sibling(row)) {
     const char *id = g_object_get_data(G_OBJECT(row), "note-id");
-    if (id != NULL && strcmp(id, note_id) == 0) {
+    if (id != NULL && strcmp(id, self->note_id) == 0) {
       gtk_list_box_select_row(GTK_LIST_BOX(self->note_list),
                               GTK_LIST_BOX_ROW(row));
       break;
     }
   }
-  f_state_set_last_location(self->state, book_id, note_id);
+  f_state_set_last_location(self->state, self->book_id, self->note_id);
   schedule_state_save(self);
 }
 
@@ -1097,9 +1101,20 @@ static void on_new_note(GtkButton *button, FWindow *self) {
     return;
   }
   char *id = g_strdup(note->id);
+  char *seeded_block_id = NULL;
+  if (note->blocks != NULL && note->blocks->len > 0) {
+    FBlock *seeded = g_ptr_array_index(note->blocks, 0);
+    if (seeded != NULL) {
+      seeded_block_id = g_strdup(seeded->id);
+    }
+  }
   f_note_free(note);
   refresh_notes(self);
   open_note(self, self->book_id, id);
+  if (seeded_block_id != NULL) {
+    f_canvas_begin_edit_direct(self->canvas, seeded_block_id);
+  }
+  g_free(seeded_block_id);
   g_free(id);
 }
 

@@ -92,6 +92,7 @@ bool f_canvas_selection_is_group(FCanvas *canvas);
 void f_canvas_recompose(FCanvas *canvas);
 void f_canvas_align_selection(FCanvas *canvas, int alignment);
 void f_canvas_begin_edit(FCanvas *canvas, const char *block_id);
+void f_canvas_begin_edit_direct(FCanvas *canvas, const char *block_id);
 bool f_canvas_is_editing(FCanvas *canvas);
 void f_canvas_commit_edit(FCanvas *canvas);
 

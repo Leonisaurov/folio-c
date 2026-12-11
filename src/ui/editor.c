@@ -4,6 +4,8 @@
 
 #include "core/str.h"
 
+typedef struct FEditorPendingCursor FEditorPendingCursor;
+
 struct FEditor {
   GtkWidget *scroll;
   GtkWidget *container; /* bar + scroll; the widget canvas places */
@@ -25,7 +27,18 @@ struct FEditor {
   gpointer user_data;
   bool committing;
   bool active;
+  bool escape_commits;
   char *zoom_class;
+  guint pending_cursor_source;
+  FEditorPendingCursor *pending_cursor;
+};
+
+struct FEditorPendingCursor {
+  FEditor *editor;
+  FBlock *block;
+  GtkWidget *relative_widget;
+  double x;
+  double y;
 };
 
 /* Mark vocabulary shared by tags, the format bar and span collection.
@@ -400,13 +413,25 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
     }
   }
   if (keyval == GDK_KEY_Escape) {
-    f_editor_cancel(editor);
+    if (editor->escape_commits) {
+      editor->committing = true;
+      editor->active = false;
+      gtk_widget_set_visible(editor->container, FALSE);
+      /* Keep editor->block until done() returns: the canvas collects the
+       * buffer during done(), and collect() needs the block. */
+      if (editor->done != NULL) {
+        editor->done(editor, editor->user_data, true, true);
+      }
+      editor->block = NULL;
+    } else {
+      f_editor_cancel(editor);
+    }
     return TRUE;
   }
   if ((state & GDK_CONTROL_MASK) != 0 && (keyval == GDK_KEY_Return ||
                                          keyval == GDK_KEY_KP_Enter)) {
     if (editor->done != NULL) {
-      editor->done(editor, editor->user_data, true);
+      editor->done(editor, editor->user_data, true, true);
     }
     return TRUE;
   }
@@ -434,7 +459,7 @@ static gboolean focus_leave_idle(gpointer user_data) {
     }
   }
   if (editor->done != NULL) {
-    editor->done(editor, editor->user_data, true);
+    editor->done(editor, editor->user_data, true, false);
   }
   return G_SOURCE_REMOVE;
 }
@@ -895,7 +920,58 @@ GtkWidget *f_editor_widget(FEditor *editor) {
   return editor->container;
 }
 
-void f_editor_begin(FEditor *editor, FBlock *block, double zoom) {
+void f_editor_set_escape_commits(FEditor *editor, bool commits) {
+  editor->escape_commits = commits;
+}
+
+static gboolean pending_cursor_idle(gpointer user_data) {
+  FEditorPendingCursor *pending = user_data;
+  FEditor *editor = pending->editor;
+  editor->pending_cursor_source = 0;
+  if (editor->active && editor->block == pending->block &&
+      pending->relative_widget != NULL) {
+    graphene_point_t point;
+    graphene_point_init(&point, pending->x, pending->y);
+    graphene_point_t view_point;
+    /* gtk_widget_compute_point replaces the deprecated (4.12)
+     * gtk_widget_translate_coordinates in GTK4. */
+    if (gtk_widget_compute_point(pending->relative_widget, editor->view, &point,
+                                 &view_point)) {
+      GtkTextIter iter;
+      if (gtk_text_view_get_iter_at_location(GTK_TEXT_VIEW(editor->view), &iter,
+                                             (int)view_point.x,
+                                             (int)view_point.y)) {
+        gtk_text_buffer_place_cursor(editor->buffer, &iter);
+      }
+    }
+  }
+  if (editor->pending_cursor == pending) {
+    editor->pending_cursor = NULL;
+  }
+  if (pending->relative_widget != NULL) {
+    g_object_unref(pending->relative_widget);
+  }
+  g_free(pending);
+  return G_SOURCE_REMOVE;
+}
+
+static void clear_pending_cursor(FEditor *editor) {
+  if (editor->pending_cursor_source != 0) {
+    g_source_remove(editor->pending_cursor_source);
+    editor->pending_cursor_source = 0;
+  }
+  if (editor->pending_cursor != NULL) {
+    if (editor->pending_cursor->relative_widget != NULL) {
+      g_object_unref(editor->pending_cursor->relative_widget);
+    }
+    g_free(editor->pending_cursor);
+    editor->pending_cursor = NULL;
+  }
+}
+
+static void f_editor_begin_internal(FEditor *editor, FBlock *block, double zoom,
+                                    GtkWidget *relative_widget, double x, double y,
+                                    bool has_point) {
   editor->block = block;
   editor->active = true;
   editor->committing = false;
@@ -907,6 +983,26 @@ void f_editor_begin(FEditor *editor, FBlock *block, double zoom) {
   gtk_text_buffer_get_end_iter(editor->buffer, &end);
   gtk_text_buffer_place_cursor(editor->buffer, &end);
   refresh_bar(editor);
+  if (has_point && relative_widget != NULL) {
+    clear_pending_cursor(editor);
+    FEditorPendingCursor *pending = g_new0(FEditorPendingCursor, 1);
+    pending->editor = editor;
+    pending->block = block;
+    pending->relative_widget = g_object_ref(relative_widget);
+    pending->x = x;
+    pending->y = y;
+    editor->pending_cursor = pending;
+    editor->pending_cursor_source = g_idle_add(pending_cursor_idle, pending);
+  }
+}
+
+void f_editor_begin(FEditor *editor, FBlock *block, double zoom) {
+  f_editor_begin_internal(editor, block, zoom, NULL, 0, 0, false);
+}
+
+void f_editor_begin_at(FEditor *editor, FBlock *block, double zoom,
+                       GtkWidget *relative_widget, double x, double y) {
+  f_editor_begin_internal(editor, block, zoom, relative_widget, x, y, true);
 }
 
 void f_editor_cancel(FEditor *editor) {
@@ -915,7 +1011,7 @@ void f_editor_cancel(FEditor *editor) {
   editor->block = NULL;
   gtk_widget_set_visible(editor->container, FALSE);
   if (editor->done != NULL) {
-    editor->done(editor, editor->user_data, false);
+    editor->done(editor, editor->user_data, false, true);
   }
 }
 
@@ -1167,6 +1263,7 @@ void f_editor_free(FEditor *editor) {
   if (editor == NULL) {
     return;
   }
+  clear_pending_cursor(editor);
   g_idle_remove_by_data(editor);
   g_free(editor->zoom_class);
   g_free(editor);

@@ -387,6 +387,45 @@ static void test_groups_hostile_json(void) {
   f_note_free(note);
 }
 
+static void test_regions_and_groups_survive(void) {
+  const char *json =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"title\":\"T\",\"created_at\":\"2026-10-29T09:10:00Z\","
+      "\"updated_at\":\"2026-10-29T09:42:11Z\","
+      "\"blocks\":[{\"id\":\"rb1\",\"type\":\"text\",\"placement\":{\"kind\":\"flow\"},"
+      "\"content\":{\"paragraphs\":[]}},"
+      "{\"id\":\"rb2\",\"type\":\"text\",\"placement\":{\"kind\":\"flow\"},"
+      "\"content\":{\"paragraphs\":[]}}],"
+      "\"regions\":[{\"id\":\"region-1\",\"block_ids\":[\"rb1\",\"rb2\"],"
+      "\"label\":\"zona-1\"}],"
+      "\"groups\":[{\"id\":\"group-regions\",\"block_ids\":[\"rb1\",\"rb2\"]}]}";
+  GError *error = NULL;
+  FNote *note = f_note_parse(json, -1, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(note);
+  char *out = f_note_to_pretty_json(note);
+  g_assert_nonnull(strstr(out, "\"regions\""));
+  g_assert_nonnull(strstr(out, "region-1"));
+  g_assert_nonnull(strstr(out, "zona-1"));
+  g_assert_nonnull(strstr(out, "\"rb1\""));
+  g_assert_nonnull(strstr(out, "\"rb2\""));
+  g_assert_nonnull(strstr(out, "\"groups\""));
+  g_assert_nonnull(strstr(out, "group-regions"));
+  /* Both survive a second round-trip intact as well. */
+  FNote *again = f_note_parse(out, -1, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(again);
+  char *out2 = f_note_to_pretty_json(again);
+  g_assert_nonnull(strstr(out2, "\"regions\""));
+  g_assert_nonnull(strstr(out2, "region-1"));
+  g_assert_nonnull(strstr(out2, "\"groups\""));
+  g_assert_nonnull(strstr(out2, "group-regions"));
+  g_free(out2);
+  f_note_free(again);
+  g_free(out);
+  f_note_free(note);
+}
+
 static void test_invalid_json_reports_error(void) {
   GError *error = NULL;
   FNote *note = f_note_parse("{ no es json", -1, &error);
@@ -407,6 +446,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/model/word-count-assets", test_word_count_and_assets);
   g_test_add_func("/model/groups", test_groups_roundtrip_and_prune);
   g_test_add_func("/model/groups-hostile", test_groups_hostile_json);
+  g_test_add_func("/model/regions-groups", test_regions_and_groups_survive);
   g_test_add_func("/model/invalid-json", test_invalid_json_reports_error);
   return g_test_run();
 }

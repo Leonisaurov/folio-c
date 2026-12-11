@@ -10,13 +10,20 @@
 typedef struct FEditor FEditor;
 
 typedef void (*FEditorDoneFunc)(FEditor *editor, gpointer user_data,
-                                bool commit);
+                                bool commit, bool via_key);
 
 FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data);
 GtkWidget *f_editor_widget(FEditor *editor);
 
+/* When enabled, Escape commits instead of cancelling. */
+void f_editor_set_escape_commits(FEditor *editor, bool commits);
+
 /* Starts editing `block` at the given zoom level. */
 void f_editor_begin(FEditor *editor, FBlock *block, double zoom);
+/* Starts editing `block` and, once laid out, places the cursor at the
+ * point (x, y) given in `relative_widget` coordinates when possible. */
+void f_editor_begin_at(FEditor *editor, FBlock *block, double zoom,
+                       GtkWidget *relative_widget, double x, double y);
 void f_editor_cancel(FEditor *editor);
 FBlock *f_editor_block(FEditor *editor);
 
