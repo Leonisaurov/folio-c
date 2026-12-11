@@ -58,7 +58,7 @@ documentado).
 | Crear/abrir el libro de hoy sin duplicados | CI | Hecho | `f_vault_daily_book`; prueba `/store/daily` |
 | Patrones de título en español | CI | Hecho | `daily.title_format` con renderizador `%Y %m %d %B %A %F %j…` en español, editable en Preferencias y validado al guardar |
 | DST y backfill de días pasados | CI | Hecho | Fecha lógica civil por zona (corte por hora local, inmune a DST 23/25 h); backfill inclusivo sin duplicados por API y CLI (`folio daily backfill`); tests deterministas con now fijado (`test_time`) |
-| Renombrar sin duplicar | CI | Pendiente | |
+| Renombrar sin duplicar | CI | Hecho | La identidad del diario es su fecha lógica: renombrar el título (y reabrir/backfill) no duplica y conserva el título; test espejo del original (`/store/daily-rename`) |
 
 ## Lienzo y geometría
 
@@ -89,7 +89,7 @@ documentado).
 | Superíndice/subíndice y enlaces conservados al no cambiar el texto | CI | Parcial | Si el texto no cambia se conserva el contenido original; si cambia, se reconstruye desde las marcas editables |
 | Deshacer/rehacer de la nota | CI | Hecho | Snapshots en `canvas.c` (máx. 100) |
 | Autoguardado y recuperación tras cierre súbito | CI | Hecho | Autosave + escritura atómica + versiones + journal `.folio/recovery` con recuperación al abrir |
-| Barra de formato | CI | Hecho | Barra contextual sobre el editor: 8 marcas (incl. super/subíndice) y estilos de párrafo (Normal, H1–H3, Cita, Listas) con estado reflejado y persistencia verificada en Xvfb. Enlaces/colores por span no están en la barra: el editor aún no puede persistirlos al cambiar el texto (deuda documentada) |
+| Barra de formato | CI | Hecho | Barra contextual: 8 marcas, estilos de párrafo, enlace (popover con URL) y color (muestras). Enlaces/colores por span se conservan al editar partes del párrafo (tags dinámicos en collect); verificado en Xvfb y en `canvas_ops` |
 | Previsualización de solo lectura | CI | Pendiente | |
 | Contador de palabras | CI | Hecho | Barra de estado |
 | Atajos del editor (Ctrl+B…) | CI | Hecho | Ctrl+B/I/U/S alternan marcas sobre la selección o la palabra; al confirmar se reconstruyen los spans (verificado en Xvfb: la negrita llega al JSON) |
@@ -228,3 +228,12 @@ Sustituye el estado de las filas anteriores que entren en conflicto.
 | Arrastrar bloques (arreglo) | Hecho | `drag-begin` deriva la pulsación si corre antes que `pressed`; verificado con XTest (grupo movido y persistido) |
 | Ventana 800×600 | Hecho | Toolbar desplazable, etiquetas elipsadas; auditoría Junie con correcciones verificadas por captura |
 | Rendimiento por gestos | Hecho | `FOLIO_FRAME_LOG` + `frame_bench`: mediana de dibujo 0,02–0,24 ms (100–5000 bloques), layout solo en la primera pasada (~300 ms a 5000) |
+
+## Actualización 1.0.1 (2026-12-11)
+
+| Funcionalidad | Estado C | Evidencia |
+|---|---|---|
+| Enlaces/colores por span en edición | Hecho | `canvas_ops` (color+link+inserción asertados), Xvfb (muestras y persistencia), round-trip Rust conserva link/color |
+| Renombrar diarios sin duplicar | Hecho | `/store/daily-rename` (espejo del test Rust `rename_book_does_not_create_duplicate`) |
+| Duplicar grupo completo | Hecho | `canvas_ops`: grupo espejo con ids nuevos, undo/redo y desagrupación por grupo |
+| Cierre con editor abierto | Hecho | El cierre confirma la edición antes de guardar (verificado: 60 caracteres tecleados persisten tras Ctrl+Q) |

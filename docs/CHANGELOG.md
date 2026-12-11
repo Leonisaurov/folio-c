@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.1 · Correcciones finales · 2026-12-11
+
+### Añadido
+- Enlaces y colores por span en el editor: botones Enlace y Color en la
+  barra contextual (popover con URL y muestras de color), tags dinámicos
+  `folio-link:`/`folio-color:` que sobreviven a la edición parcial, la
+  inserción dentro de rangos estilados y el round-trip con Rust. Las
+  partes no modificadas conservan estilos, enlaces, colores y metadatos.
+- Duplicación de grupos completos: duplicar una selección que es un grupo
+  entero crea un grupo nuevo e independiente (ids frescos, mismos
+  offsets relativos); duplicados parciales siguen sin grupo.
+
+### Corregido
+- Cerrar la ventana con el editor abierto perdía lo tecleado sin
+  confirmar: el cierre ahora confirma la edición antes de guardar.
+- `load_buffer` sumaba offsets en bytes (las etiquetas se desplazaban con
+  texto multibyte): ahora en caracteres.
+- Renombrado de diarios: test de regresión espejo del original (la
+  identidad es la fecha lógica; el título renombrado se conserva y
+  backfill/crear no duplican).
+
+### Verificación
+- 19/19 suites normal y ASan/UBSan; `canvas_ops` aserta enlace+color+
+  inserción y duplicación de grupos con undo/redo.
+- Instalación real con pacman 1.0.1 (instalar, ejecutar como usuario
+  ordinario, desinstalar con datos intactos). El `.deb` se verifica por
+  extracción+ejecución (sin dpkg en el contenedor Arch).
+- Junie acotado a texto enriquecido: sin defectos nuevos; dos notas
+  medias de diseño aceptadas y documentadas.
+
+
 ## RC1 final: perfeccionamiento y certificación · 2026-12-10
 
 Sobre RC1 (`19f35ab`), sin reconstruir subsistemas consolidados:

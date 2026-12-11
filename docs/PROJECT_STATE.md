@@ -1,6 +1,8 @@
 # Estado del proyecto (continuidad)
 
-> Última actualización: 2026-12-10 (versión definitiva RC1-final: grupos,
+> Última actualización: 2026-12-11 (1.0.1: texto enriquecido completo,
+> renombrado de diarios verificado, duplicación de grupos, instalación
+> real con pacman).
 > barra de formato, tema de plugins ABI 2, diarios DST/backfill, WebKit
 > diferido, instalación verificada y auditoría Junie final).
 

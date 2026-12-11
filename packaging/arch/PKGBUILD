@@ -1,6 +1,6 @@
 # Maintainer: Folio C contributors
 pkgname=folio-c
-pkgver=1.0.0c1
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="Folio — notas libres sobre un lienzo para Linux X11 (C nativo, GTK4)"
 arch=('x86_64' 'aarch64')

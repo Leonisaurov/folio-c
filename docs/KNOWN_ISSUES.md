@@ -54,16 +54,8 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
 - **Editor de tablas**: edita texto plano por celda; los spans enriquecidos de
   una celda editada se simplifican a párrafos. Las celdas no editadas se
   conservan íntegras.
-- **Enlaces y colores por span en el editor**: la barra de formato cubre las
-  8 marcas y los estilos de párrafo; enlaces y color por span se conservan
-  si el texto no cambia, pero se pierden al editar el texto (el editor
-  inline reconstruye los spans desde las marcas). Sin riesgo de pérdida
-  silenciosa de la nota: solo afecta a esos atributos del span editado.
-- **Renombrar un libro diario a otra fecha sin duplicar**: sigue pendiente
-  (la unicidad por fecha lógica sí está garantizada al crear/backfill).
-- **Duplicar un bloque de un grupo**: las copias quedan fuera del grupo
-  (el original no se toca); no se crea grupo espejo. Decisión actual,
-  marcada como observación abierta por la revisión adversarial.
+- **Duplicar una selección parcial de un grupo**: las copias quedan fuera
+  del grupo (duplicar el grupo entero sí crea un grupo espejo nuevo).
 - **Multimedia**: la reproducción depende de los plugins GStreamer del
   sistema; sin códecs, GtkMediaFile muestra su error.
 - **Tema oscuro y plugins (resuelto en RC1 final)**: la ABI 2 entrega

@@ -213,3 +213,14 @@ Junie no encontró defectos altos. Hallazgos y resolución:
 
 Confirmados correctos por Junie: barra de formato legible sin solapes,
 contorno y asa del grupo, tema oscuro coherente.
+
+## Texto enriquecido 1.0.1 (Junie acotado)
+
+Informe: `artifacts/reviews/junie-richtext-101.json`. Capturas:
+`artifacts/visual/rc1-final/richtext/` (barra con Enlace/Color, popover
+de colores y de enlace). Junie: etiquetas legibles, sin controles
+cortados ni fantasma. Dos observaciones medias aceptadas como inherentes
+al diseño (sin cambio de código): la barra ensancha el editor por encima
+del bloque mientras se edita (cubre temporalmente contenido vecino, que
+reaparece al confirmar) y los popovers tapan parte del texto mientras
+están abiertos (patrón estándar, se cierran al aplicar).

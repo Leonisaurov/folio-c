@@ -107,18 +107,11 @@ integración y adversariales) más ASan/UBSan.
 
 ## Pendiente (menor, no bloqueante)
 
-- Renombrar un libro diario a otra fecha sin duplicar.
-- Enlaces/colores por span persistentes al editar texto en el editor
-  inline (se conservan si el texto no cambia).
-- Duplicar un bloque de un grupo no crea grupo espejo (decisión actual).
+- Lanzar popovers de enlace/color: la barra ensancha el editor por encima
+  del bloque al editar (aceptado en auditoría Junie acotada).
 - Flatpak (el `.deb` y el PKGBUILD sí están verificados e instalados).
 - Plugins ABI 1 antiguos: funcionan, pero con sus colores históricos
   fijos en modo oscuro (sin tema; es la compatibilidad hacia atrás).
-
-## Siguiente paso
-
-Ninguno obligatorio: la versión definitiva está entregada. Trabajo futuro
-solo por petición expresa.
 
 ## Reanudar
 

@@ -13,7 +13,7 @@
 #include "ui/app.h"
 #include "ui/export.h"
 
-#define FOLIO_VERSION "1.0.0-c1"
+#define FOLIO_VERSION "1.0.1"
 
 static void print_help(void) {
   g_print(
