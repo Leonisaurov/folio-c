@@ -2858,6 +2858,12 @@ FWindow *f_window_new(FolioApp *app) {
 }
 
 static gboolean on_close_request(GtkWindow *window, FWindow *self) {
+  (void)window;
+  /* An in-progress inline edit lives only in the editor buffer until
+   * commit: collect it first or closing loses the typed text. */
+  if (self->canvas != NULL) {
+    f_canvas_commit_edit(self->canvas);
+  }
   if (self->save_timeout != 0) {
     g_source_remove(self->save_timeout);
     self->save_timeout = 0;

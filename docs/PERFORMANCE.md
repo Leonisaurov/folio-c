@@ -193,3 +193,22 @@ mantienen las cifras ya documentadas (compilación ~30 min de Cargo frente
 a ~1 min de Ninja; arranque dominado por GTK/Mesa en ambos). No se
 comparan RSS de un proceso con PSS del árbol como si fueran la misma
 métrica.
+
+## 1.0.1: intervalos y latencias (2026-12-11)
+
+De los timestamps del log de frames (`frame_bench`, mismos 60 pasos):
+intervalo entre frames mediana ~70 ms en los tres tamaños, p95 ~86–90 ms,
+p99 292–479 ms (el primer frame incluye el layout inicial). El ritmo lo
+marca el arnés (muestreo del bucle principal entre pasos), no la app: el
+coste de dibujo por frame es ≤0,24 ms de mediana incluso a 5000 bloques,
+así que el lienzo puede seguir el reloj de presentación (60 Hz) sin
+acumular trabajo; la presentación real en hardware no se mide en Xvfb.
+
+Latencia de escritura (Xvfb, eventos XTest reales): 60 teclas seguidas en
+un solo proceso xdotool tardan 1109 ms en total (~18 ms/tecla), dominado
+por el despacho sintético del harness; el procesado en la app (inserción
+en buffer + invalidación del editor) es sub-milisegundo por tecla a
+juzgar por las duraciones de frame. La latencia de dibujo/manipulación
+sigue la misma ruta Cairo ya medida en pan/zoom. Corrección asociada:
+cerrar la ventana con el editor abierto ahora confirma la edición antes
+de guardar (antes se perdía lo tecleado sin confirmar).
