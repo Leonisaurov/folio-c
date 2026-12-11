@@ -154,6 +154,11 @@ static void spin(double seconds) {
 }
 
 int main(int argc, char **argv) {
+#ifndef FOLIO_HAVE_WEB
+  /* Sin WebKit compilado no hay vista que ejercitar: skip explícito. */
+  g_print("web_soak: WebKit deshabilitado en compilación, se omite\n");
+  return 0;
+#else
   gtk_init();
   char *dir = g_dir_make_tmp("folio-web-soak-XXXXXX", NULL);
   g_assert_nonnull(dir);
@@ -225,4 +230,5 @@ int main(int argc, char **argv) {
   g_free(page_path);
   g_free(dir);
   return 0;
+#endif
 }
