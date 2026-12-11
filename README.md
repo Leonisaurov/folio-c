@@ -17,6 +17,17 @@ bloque y 18/18 suites en verde (también con ASan/UBSan). El detalle funcional
 está en [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md) y el estado de
 trabajo en [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
+## Revisión visual/adversarial con Junie (reutilizable)
+
+Mecanismo documentado en [docs/VISUAL_REVIEW.md](docs/VISUAL_REVIEW.md):
+binario `junie` (`~/.local/bin/junie`), capturas con
+`scripts/capture.sh` (+ escenarios en `tools/visual-review/scenarios/`),
+prompts en `tools/visual-review/prompts/` (`junie-review.md` visual,
+`junie-adversarial.md` de seguridad) y comparación perceptual con
+`tools/visual-review/visual_review.py`. Informes en `artifacts/reviews/`.
+Regla aprendida en RC1: las afirmaciones de Junie se confirman con
+capturas/comprobaciones propias; nunca se aceptan sin verificar.
+
 ## Compilar
 
 Dependencias (Arch Linux):
@@ -50,6 +61,23 @@ Opciones: `-Dweb=disabled` (sin WebKitGTK), `-Dsanitizers=true`
 
 En una máquina sin `DISPLAY` puedes probar con `scripts/test-ui.sh` o
 `scripts/capture.sh`, que arrancan un Xvfb privado.
+
+## Instalación desde paquetes (1.0.1)
+
+Artefactos conservados en `artifacts/packages/` (con SHA-256 en el
+mensaje de entrega de 1.0.1):
+
+```sh
+# Debian/Ubuntu:
+sudo dpkg -i artifacts/packages/folio_1.0.1_amd64.deb
+# Arch Linux:
+sudo pacman -U artifacts/packages/folio-c-1.0.1-1-x86_64.pkg.tar.zst
+# Desinstalar (las bóvedas del usuario no se tocan):
+sudo pacman -R folio-c        # o: sudo dpkg -r folio
+```
+
+Luego: `folio --vault ~/Notas`. Regenerar los paquetes desde el código:
+`tools/package.sh` (.deb) y `makepkg` en `packaging/arch/` (.pkg).
 
 ## Estructura
 
