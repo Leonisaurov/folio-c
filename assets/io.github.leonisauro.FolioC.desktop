@@ -1,12 +1,15 @@
 [Desktop Entry]
 Type=Application
+Version=1.0
 Name=Folio
 GenericName=Notas y lienzo
+GenericName[en]=Notes and canvas
 Comment=Notas libres sobre un lienzo infinito
-Exec=folio %U
+Comment[en]=Free notes on an infinite canvas
+Exec=folio
 Icon=io.github.leonisauro.FolioC
 Terminal=false
 Categories=Office;TextEditor;
 Keywords=notes;notas;canvas;lienzo;journal;diario;
-MimeType=text/markdown;text/plain;
 StartupNotify=true
+StartupWMClass=io.github.leonisauro.FolioC
