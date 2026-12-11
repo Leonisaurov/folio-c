@@ -40,11 +40,13 @@ both directions with the original Rust implementation.
 %setup -q
 
 %build
-%meson --buildtype=release
-%meson_build
+# Portable meson invocations (the %meson RPM macros are Fedora-specific;
+# these work identically there and in local rpmbuild checks).
+meson setup build --prefix=%{_prefix} --buildtype=release
+meson compile -C build
 
 %install
-%meson_install
+DESTDIR=%{buildroot} meson install -C build
 
 %check
 # desktop-file-validate is part of desktop-file-utils (BuildRequires).
