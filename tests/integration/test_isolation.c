@@ -331,8 +331,7 @@ int main(int argc, char **argv) {
   if (g_getenv("FOLIO_TEST_FORCE_NO_SANDBOX") == NULL) {
     struct {
       unsigned long long handled_access_fs;
-    } attr = {0};
-    /* handled_access_fs left 0: creation itself is what we probe. */
+    } attr = {1ULL}; /* LANDLOCK_ACCESS_FS_EXECUTE: minimal valid request */
     landlock_ok = syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr),
                           0) >= 0;
   }
