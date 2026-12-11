@@ -1,0 +1,154 @@
+name: Packages
+
+# Builds distributable packages. Runs standalone (manual, or on version
+# tags) and as a reusable workflow from release.yml. Artifacts are named
+# folio-deb, folio-arch, folio-fedora, folio-deb-arm64 (when available).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: Debian/Ubuntu .deb (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc meson ninja-build pkg-config dpkg-dev \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libjson-c-dev libsqlite3-dev libsodium-dev libargon2-dev \
+            liblua5.4-dev desktop-file-utils
+      - name: Build package
+        run: tools/package.sh build artifacts/packages
+      - name: Verify package contents
+        run: |
+          dpkg-deb -I artifacts/packages/*.deb | head -20
+          dpkg-deb -c artifacts/packages/*.deb | grep -E 'usr/bin/folio|desktop|icon|man1'
+          rm -rf /tmp/pkgroot && mkdir -p /tmp/pkgroot
+          dpkg-deb -x artifacts/packages/*.deb /tmp/pkgroot
+          desktop-file-validate /tmp/pkgroot/usr/share/applications/io.github.leonisauro.FolioC.desktop
+      - name: Install and smoke test
+        run: |
+          sudo dpkg -i artifacts/packages/*.deb
+          folio --version
+          test -f /usr/share/applications/io.github.leonisauro.FolioC.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/io.github.leonisauro.FolioC.svg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-deb
+          path: artifacts/packages/*.deb
+          retention-days: 30
+          if-no-files-found: error
+
+  deb-arm64:
+    name: Debian/Ubuntu .deb (ARM64, opportunistic)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc meson ninja-build pkg-config dpkg-dev \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libjson-c-dev libsqlite3-dev libsodium-dev libargon2-dev \
+            liblua5.4-dev desktop-file-utils
+      - name: Build and test (native ARM64)
+        run: |
+          meson setup build --buildtype=release
+          ninja -C build
+          meson test -C build test_model test_layout test_time test_store test_plugins --print-errorlogs
+          tools/package.sh build artifacts/packages
+      - name: Install and smoke test
+        run: |
+          sudo dpkg -i artifacts/packages/*.deb
+          folio --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-deb-arm64
+          path: artifacts/packages/*.deb
+          retention-days: 30
+          if-no-files-found: ignore
+
+  arch:
+    name: Arch Linux .pkg.tar.zst
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: archlinux:base
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel meson ninja pkgconf gtk4 libadwaita webkit2gtk-6.0 \
+            json-c sqlite libsodium argon2 lua desktop-file-utils git
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Build with makepkg (non-root)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          su builder -c 'cd packaging/arch && makepkg -f --noconfirm'
+      - name: Install and smoke test
+        run: |
+          pacman -U --noconfirm packaging/arch/folio-c-*.pkg.tar.zst
+          folio --version
+          test -f /usr/share/applications/io.github.leonisauro.FolioC.desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-arch
+          path: packaging/arch/folio-c-*.pkg.tar.zst
+          retention-days: 30
+          if-no-files-found: error
+
+  fedora:
+    name: Fedora .rpm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: fedora:41
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc meson ninja pkgconf-pkg-config gtk4-devel libadwaita-devel \
+            webkit2gtk6.0-devel json-c-devel sqlite-devel libsodium-devel \
+            argon2-devel lua-devel desktop-file-utils rpm-build git tar gzip
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Build RPM
+        run: |
+          VER=$(sed -n "s/.*version: '\([^']*\)'.*/\1/p" meson.build | head -1)
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git archive --format=tar.gz --prefix="folio-$VER/" HEAD > "/tmp/folio-$VER.tar.gz"
+          mkdir -p ~/rpmbuild/SOURCES ~/rpmbuild/SPECS
+          cp "/tmp/folio-$VER.tar.gz" ~/rpmbuild/SOURCES/
+          cp packaging/fedora/folio.spec ~/rpmbuild/SPECS/
+          rpmbuild -bb ~/rpmbuild/SPECS/folio.spec
+          ls ~/rpmbuild/RPMS/*/folio-*.rpm
+      - name: Install and smoke test
+        run: |
+          dnf install -y ~/rpmbuild/RPMS/*/folio-*.rpm
+          folio --version
+          test -f /usr/share/applications/io.github.leonisauro.FolioC.desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-fedora
+          path: ~/rpmbuild/RPMS/*/folio-*.rpm
+          retention-days: 30
+          if-no-files-found: error

@@ -1,0 +1,77 @@
+name: Release
+
+# Publishes a GitHub Release for a version tag (v*). Builds every package
+# through packages.yml, then creates the release with SHA256SUMS and a
+# build manifest. Fails instead of overwriting an existing release.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  packages:
+    name: Build all packages
+    uses: ./.github/workflows/packages.yml
+    permissions:
+      contents: read
+
+  release:
+    name: Publish GitHub Release
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: folio-*
+          path: dist
+          merge-multiple: true
+      - name: Refuse to overwrite an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::La release $TAG ya existe; no se sustituyen sus artefactos."
+            exit 1
+          fi
+      - name: Checksums and build manifest
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum folio_* folio-c-* *.rpm 2>/dev/null | tee ../SHA256SUMS || true
+          {
+            echo "Folio $TAG — build manifest"
+            echo "commit: ${{ github.sha }}"
+            echo "tag: $TAG"
+            echo "runner: $(uname -srmo)"
+            echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "compiler: $(gcc --version | head -1)"
+            echo "artifacts:"
+            ls -1
+          } > MANIFEST.txt
+          cat MANIFEST.txt
+      - name: Release notes from template
+        run: |
+          sed "s/%VERSION%/${GITHUB_REF_NAME#v}/g; s/%TAG%/${GITHUB_REF_NAME}/g" \
+            .github/release-notes.md > /tmp/notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "Folio C $TAG" \
+            --notes-file /tmp/notes.md \
+            dist/* SHA256SUMS

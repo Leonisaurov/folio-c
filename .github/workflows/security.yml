@@ -1,0 +1,65 @@
+name: Security
+
+# Weekly adversarial campaign: long ASan fuzzing + tracked-tree secret
+# pattern scan. Manual dispatch available. No third-party actions.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz-long:
+    name: Long ASan fuzz campaign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc meson ninja-build pkg-config \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libjson-c-dev libsqlite3-dev libsodium-dev libargon2-dev \
+            liblua5.4-dev
+      - name: Configure (sanitizers)
+        run: meson setup build-asan --buildtype=debug -Dsanitizers=true -Dweb=auto
+      - name: Build
+        run: ninja -C build-asan
+      - name: Fuzz 300k iterations (ASan/UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: scripts/fuzz.sh 300000 20261211 build-asan 2>&1 | tee fuzz.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-log
+          path: fuzz.log
+          retention-days: 30
+          if-no-files-found: ignore
+
+  secret-scan:
+    name: Tracked-tree secret pattern scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan tracked files for credential patterns
+        run: |
+          set -euo pipefail
+          # Patterns mirror the pre-publication audit of 1.0.1. Fixture and
+          # test-only passwords ("correcta") are excluded by exact path.
+          if git grep -I -n -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[bpas]-[A-Za-z0-9-]{10,}' -- . \
+              ':(exclude)tests/fixtures/**' ; then
+            echo "::error::Posible secreto en el arbol versionado"
+            exit 1
+          fi
+          echo "Sin patrones de credenciales en el arbol versionado."

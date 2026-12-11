@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: build+test (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-release
+            cc: gcc
+            buildtype: release
+            web: auto
+          - name: clang-debug
+            cc: clang
+            buildtype: debug
+            web: auto
+          - name: gcc-debug-noweb
+            cc: gcc
+            buildtype: debug
+            web: disabled
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cc == 'gcc' && 'g++' || 'clang++' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build pkg-config ccache \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libjson-c-dev libsqlite3-dev libsodium-dev libargon2-dev \
+            liblua5.4-dev xvfb xdotool imagemagick desktop-file-utils
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ matrix.name }}-
+            ccache-
+      - name: Configure
+        run: meson setup build --buildtype=${{ matrix.buildtype }} -Dweb=${{ matrix.web }}
+      - name: Build
+        run: ninja -C build
+      - name: Test (19 suites incl. Xvfb e2e)
+        run: meson test -C build --print-errorlogs
+        timeout-minutes: 20
+
+  asan:
+    name: ASan+UBSan (gcc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc meson ninja-build pkg-config \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libjson-c-dev libsqlite3-dev libsodium-dev libargon2-dev \
+            liblua5.4-dev xvfb xdotool imagemagick desktop-file-utils
+      - name: Configure (sanitizers)
+        run: meson setup build-asan --buildtype=debug -Dsanitizers=true -Dweb=auto
+      - name: Build
+        run: ninja -C build-asan
+      - name: Test (ASan/UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: meson test -C build-asan --print-errorlogs
+        timeout-minutes: 25
