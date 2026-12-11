@@ -41,6 +41,17 @@
 
 #include "folio/plugin.h"
 
+/* UAPI bits added by kernel ABI v5/v7; older distro headers (e.g. Ubuntu
+ * 24.04) may not define them. The values are stable kernel UAPI, and every
+ * use below is gated on the runtime ABI version, so defining them here is
+ * safe on old headers and old kernels alike. */
+#ifndef LANDLOCK_ACCESS_FS_IOCTL_DEV
+#define LANDLOCK_ACCESS_FS_IOCTL_DEV (1ULL << 15)
+#endif
+#ifndef LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+#define LANDLOCK_ACCESS_FS_RESOLVE_UNIX (1ULL << 16)
+#endif
+
 #define MAX_FRAME (64u * 1024u * 1024u)
 
 static gboolean read_full(int fd, void *buffer, size_t length) {

@@ -1960,8 +1960,12 @@ void f_note_recompose(FNote *note) {
     items[i].index = i;
     items[i].block = g_ptr_array_index(note->blocks, i);
   }
-  g_sort_array(items, count, sizeof(IndexedBlock), compare_block_visual,
-                NULL);
+#if GLIB_CHECK_VERSION(2, 82)
+  g_sort_array(items, count, sizeof(IndexedBlock), compare_block_visual, NULL);
+#else
+  g_qsort_with_data(items, count, sizeof(IndexedBlock), compare_block_visual,
+                    NULL);
+#endif
   g_ptr_array_set_free_func(note->blocks, NULL);
   g_ptr_array_set_size(note->blocks, 0);
   for (guint i = 0; i < count; i++) {

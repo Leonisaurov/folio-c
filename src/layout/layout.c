@@ -417,8 +417,13 @@ GPtrArray *f_layout_recompose_order(const FLayout *layout) {
   for (guint i = 0; i < layout->boxes->len; i++) {
     g_ptr_array_add(boxes, g_ptr_array_index(layout->boxes, i));
   }
+#if GLIB_CHECK_VERSION(2, 82)
   g_sort_array(boxes->pdata, boxes->len, sizeof(gpointer),
                compare_boxes_visual, NULL);
+#else
+  g_qsort_with_data(boxes->pdata, boxes->len, sizeof(gpointer),
+                    compare_boxes_visual, NULL);
+#endif
   for (guint i = 0; i < boxes->len; i++) {
     FBlockBox *box = g_ptr_array_index(boxes, i);
     g_ptr_array_add(ids, g_strdup(box->id));

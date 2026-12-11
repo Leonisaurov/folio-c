@@ -92,7 +92,7 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel meson ninja pkgconf gtk4 libadwaita webkit2gtk-6.0 \
+            base-devel meson ninja pkgconf gtk4 libadwaita webkitgtk-6.0 \
             json-c sqlite libsodium argon2 lua desktop-file-utils git
       - uses: actions/checkout@v4
         with:
@@ -124,10 +124,14 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
-          dnf install -y --setopt=install_weak_deps=False \
-            gcc meson ninja pkgconf-pkg-config gtk4-devel libadwaita-devel \
-            webkit2gtk6.0-devel json-c-devel sqlite-devel libsodium-devel \
-            argon2-devel lua-devel desktop-file-utils rpm-build git tar gzip
+          for attempt in 1 2 3; do
+            dnf install -y --setopt=install_weak_deps=False \
+              gcc meson ninja pkgconf-pkg-config gtk4-devel libadwaita-devel \
+              webkit2gtk6.0-devel json-c-devel sqlite-devel libsodium-devel \
+              argon2-devel lua-devel desktop-file-utils rpm-build git tar gzip && break
+            echo "dnf failed (attempt $attempt), retrying..."
+            sleep 20
+          done
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
