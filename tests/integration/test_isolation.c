@@ -2,7 +2,10 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <linux/landlock.h>
 
 #include "plugins/isolate.h"
 #include "plugins/plugin.h"
@@ -321,19 +324,45 @@ static void test_async_render(void) {
 
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
-  /* Some CI sandboxes block the Landlock syscalls (seccomp): the product
-   * then disables isolated plugins fail-closed, so the isolation suite
-   * cannot run there. Skip explicitly instead of failing. The probe must
-   * attempt a real ruleset creation (version queries are allowed in
-   * places where creation is blocked). The env var forces the skip path
-   * for local verification. */
+  /* Some CI sandboxes block parts of the Landlock sequence (seccomp):
+   * ruleset creation may succeed while add_rule/restrict_self fail, and
+   * the product then disables isolated plugins fail-closed, so the
+   * isolation suite cannot run there. Probe the full sequence in a child
+   * (restrict_self is irreversible) and skip explicitly instead of
+   * failing. The env var forces the skip path for local verification. */
   bool landlock_ok = false;
   if (g_getenv("FOLIO_TEST_FORCE_NO_SANDBOX") == NULL) {
-    struct {
-      unsigned long long handled_access_fs;
-    } attr = {1ULL}; /* LANDLOCK_ACCESS_FS_EXECUTE: minimal valid request */
-    landlock_ok = syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr),
-                          0) >= 0;
+    pid_t pid = fork();
+    if (pid == 0) {
+      struct {
+        unsigned long long handled_access_fs;
+      } attr = {1ULL}; /* LANDLOCK_ACCESS_FS_EXECUTE */
+      int fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr),
+                            0);
+      if (fd < 0) {
+        _exit(1);
+      }
+      int root = open("/", O_PATH | O_DIRECTORY);
+      if (root < 0) {
+        _exit(1);
+      }
+      struct landlock_path_beneath_attr pb = {1ULL, root};
+      if (syscall(SYS_landlock_add_rule, fd, 0 /* PATH_BENEATH */, &pb,
+                  0) != 0) {
+        _exit(1);
+      }
+      if (syscall(SYS_landlock_restrict_self, fd, 0) != 0) {
+        _exit(1);
+      }
+      _exit(0);
+    }
+    if (pid > 0) {
+      int status = 0;
+      if (waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+          WEXITSTATUS(status) == 0) {
+        landlock_ok = true;
+      }
+    }
   }
   if (!landlock_ok) {
     g_print("SKIP: Landlock no disponible en este entorno\n");
