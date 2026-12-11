@@ -40,8 +40,9 @@ both directions with the original Rust implementation.
 %setup -q
 
 %build
-# Portable meson invocations (the %meson RPM macros are Fedora-specific;
-# these work identically there and in local rpmbuild checks).
+# Portable meson invocations (the Fedora-specific meson RPM macros are
+# avoided on purpose; these work identically on Fedora and in local
+# rpmbuild checks).
 meson setup build --prefix=%{_prefix} --buildtype=release
 meson compile -C build
 
