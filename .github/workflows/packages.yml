@@ -125,12 +125,18 @@ jobs:
       - name: Install dependencies
         run: |
           for attempt in 1 2 3; do
-            dnf install -y --setopt=install_weak_deps=False \
+            if dnf install -y --setopt=install_weak_deps=False \
               gcc meson ninja pkgconf-pkg-config gtk4-devel libadwaita-devel \
               webkit2gtk6.0-devel json-c-devel sqlite-devel libsodium-devel \
-              argon2-devel lua-devel desktop-file-utils rpm-build git tar gzip && break
+              argon2-devel lua-devel desktop-file-utils rpm-build git tar gzip; then
+              break
+            fi
             echo "dnf failed (attempt $attempt), retrying..."
-            sleep 20
+            sleep 30
+            if [ "$attempt" = "3" ]; then
+              echo "::error::dnf install failed after 3 attempts"
+              exit 1
+            fi
           done
       - uses: actions/checkout@v4
         with:

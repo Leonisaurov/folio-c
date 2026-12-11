@@ -69,6 +69,9 @@ static void test_c_plugin_renders_and_handles_events(void) {
   g_assert_nonnull(registry);
   FLoadedPlugin *plugin = f_plugins_find(registry, "org.folio.counter");
   g_assert_nonnull(plugin);
+  if (plugin->error != NULL) {
+    g_printerr("counter load error: %s\n", plugin->error);
+  }
   g_assert_null(plugin->error);
   g_assert_cmpint(plugin->language, ==, F_PLUGIN_LANGUAGE_C);
   g_assert_nonnull(f_plugins_block(registry, "org.folio.counter", "counter"));
