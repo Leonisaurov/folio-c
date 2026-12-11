@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.0.2 · Portabilidad, CI/CD e integración Linux · 2026-12-11
+
+Primera release publicada íntegramente por GitHub Actions
+(`release.yml` desde la etiqueta). Sin cambios funcionales respecto a
+1.0.1; consolida los arreglos posteriores a la etiqueta:
+
+### Corregido (portabilidad)
+- Compilación en headers anteriores a Arch: fallbacks UAPI de Landlock
+  (`IOCTL_DEV`/`RESOLVE_UNIX`) y `g_sort_array`/`g_qsort_with_data` según
+  versión de GLib. Destapados por la primera corrida real de CI.
+- Tests de aislamiento: se omiten limpiamente donde seccomp bloquea
+  Landlock (el producto ya deshabilita plugins aislados fail-closed);
+  probe con la secuencia completa en un proceso hijo.
+- `web_soak` se omite sin WebKit y `run.sh` tolera su log vacío.
+
+### Empaquetado / CI/CD
+- Repo en GitHub con CI (gcc/clang, release/debug, ASan/UBSan, sin
+  WebKit, Xvfb), paquetes automáticos (.deb x86_64 y ARM64 nativo,
+  Arch, Fedora 43) y release por etiqueta con `SHA256SUMS` y manifiesto.
+- Fedora: spec verificada con rpmbuild local y en CI (dnf install +
+  smoke); imagen fedora:43 (la 41 está EOL).
+- `.desktop` listo para lanzadores: sin `MimeType` genérico ni `%U`,
+  `StartupWMClass` coherente con el app-id, GenericName/Comment en
+  inglés; validado con `desktop-file-validate`. Arranque sin
+  argumentos verificado (bienvenida → última bóveda → fallback).
+
+### Verificación
+- Suites 19/19 en normal y ASan/UBSan, en local y en GitHub Actions.
+- Primera release automática generada y comprobada desde la etiqueta
+  v1.0.2 (activos: deb x86_64/ARM64, pkg Arch, rpm Fedora, sumas).
+
+
 ## 1.0.1 · Correcciones finales · 2026-12-11
 
 ### Añadido

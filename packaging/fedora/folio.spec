@@ -1,5 +1,5 @@
 Name:           folio
-Version:        1.0.1
+Version:        1.0.2
 Release:        1%{?dist}
 Summary:        Free notes on an infinite canvas (native C/GTK4)
 
@@ -63,5 +63,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.leonisauro.
 %{_mandir}/man1/folio.1*
 
 %changelog
+* Fri Dec 11 2026 Folio C contributors <noreply@github.com> - 1.0.2-1
+- Maintenance release: CI-verified package builds (deb x86_64/ARM64, Arch, Fedora).
 * Fri Dec 11 2026 Folio C contributors <noreply@github.com> - 1.0.1-1
 - Initial Fedora package (verified in CI: build, install, smoke test).

@@ -2245,7 +2245,7 @@ static void on_quit(GSimpleAction *action, GVariant *parameter, gpointer data) {
 
 static void on_about(GSimpleAction *action, GVariant *parameter, gpointer data) {
   FWindow *self = data;
-  GtkAlertDialog *alert = gtk_alert_dialog_new("Folio %s", "1.0.1");
+  GtkAlertDialog *alert = gtk_alert_dialog_new("Folio %s", "1.0.2");
   gtk_alert_dialog_set_detail(
       alert,
       "Notas libres sobre un lienzo infinito.\n"
