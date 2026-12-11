@@ -1960,7 +1960,7 @@ void f_note_recompose(FNote *note) {
     items[i].index = i;
     items[i].block = g_ptr_array_index(note->blocks, i);
   }
-#if GLIB_CHECK_VERSION(2, 82)
+#if GLIB_CHECK_VERSION(2, 82, 0)
   g_sort_array(items, count, sizeof(IndexedBlock), compare_block_visual, NULL);
 #else
   g_qsort_with_data(items, count, sizeof(IndexedBlock), compare_block_visual,
