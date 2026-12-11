@@ -1,5 +1,7 @@
 # Folio C
 
+![CI](https://github.com/Leonisaurov/folio-c/actions/workflows/ci.yml/badge.svg)
+
 Reimplementación nativa en **C11** de Folio, la aplicación de notas libres
 sobre un lienzo infinito. La interfaz usa GTK4 sobre el backend X11 de Linux;
 el lienzo se dibuja con Cairo/Pango y los datos viven en la misma bóveda JSON
@@ -78,6 +80,8 @@ sudo pacman -R folio-c        # o: sudo dpkg -r folio
 
 Luego: `folio --vault ~/Notas`. Regenerar los paquetes desde el código:
 `tools/package.sh` (.deb) y `makepkg` en `packaging/arch/` (.pkg).
+El flujo completo de publicación (etiqueta → paquetes → Release) está en
+[docs/RELEASING.md](docs/RELEASING.md).
 
 ## Estructura
 
