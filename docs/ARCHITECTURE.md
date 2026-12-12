@@ -16,7 +16,7 @@ Reglas:
 
 - `core` no conoce GTK ni el sistema de archivos (solo GLib, json-c, Pango
   para el layout de texto y libsodium/BLAKE3 para utilidades).
-- `layout` solo depende de `core`.
+- `layout` depende de `core`, GLib y Pango; no depende de GTK ni de la UI.
 - `store` depende de `core` (y de SQLite).
 - `render` depende de `core` (Cairo/Pango/GdkPixbuf).
 - `ui` depende de todo lo anterior y es el único que habla con GTK/X11.
@@ -39,7 +39,7 @@ propios. La decisión está registrada como D-001.
 
 | Archivo | Responsabilidad |
 |---|---|
-| `model.[ch]` | Modelo de nota completo: `FNote`, `FBlock`, `FParagraph`, `FSpan`, media, dibujo, plugin, placement. Parseo/serialización JSON preservando campos desconocidos. Validación y operaciones de dominio (título visible, texto plano, recomposición, assets referenciados). |
+| `model.[ch]` | Modelo de nota: `FNote`, `FBlock`, `FParagraph`, `FSpan`, media, dibujo, plugin, placement, contrato opcional `FComposition` y `FDocumentRegion`. Parseo/serialización JSON preservando campos desconocidos; validación de referencias, geometría, IDs y anclajes UTF-8. |
 | `str.[ch]` | Utilidades de cadena, UTF-8, vectores de cadenas. |
 | `time.[ch]` | RFC3339, día lógico con hora de corte, fechas ISO, zonas IANA. |
 | `id.[ch]` | UUIDv7 desde `getrandom()`. |
@@ -59,6 +59,16 @@ zoom anclado, pan, fit), `FLayout` con cajas por bloque, hit-testing con orden
 Z, orden de recomposición, snapping a guías y `FSpatialGrid` (rejilla
 uniforme hash) para consultar solo las celdas que caen en el viewport.
 Complejidad de layout O(bloques); consultas O(celdas visibles).
+
+`composition.[ch]` resta rectángulos de exclusión por banda de línea y fusiona
+solapamientos; `text_composition.[ch]` usa layouts Pango medidos para fragmentar
+un párrafo, aplicar atributos por rangos de bytes UTF-8 y mapear caret/selección
+(incluidos rangos visuales bidi). Son primitivas nuevas del motor, no todavía
+el camino activo del canvas: `layout.c`, `render/text.c` y el overlay
+`GtkTextView` no las consumen. Por tanto no se afirma aún equivalencia visual
+reposo/edición, IME con flotantes ni escritura continua de extremo a extremo.
+Aunque la dirección base y offsets de grafema se conservan, secuencias bidi
+mixtas que cruzan el límite entre fragmentos aún pierden contexto de párrafo.
 
 ### store (`src/store/`)
 
@@ -151,7 +161,11 @@ La bóveda es exactamente la del original: `vault.toml`, `books/*/book.toml`,
 `books/*/notes/<clave>_<uuid>.json`, `assets/<aa>/<bb>/<blake3>.<ext>` y
 `.folio/`. Los campos desconocidos de notas, bloques, spans y metadatos se
 conservan al reescribir, de modo que una nota abierta y guardada por la
-versión C mantiene todo lo que la versión Rust pudo haber escrito.
+versión C mantiene todo lo que la versión Rust pudo haber escrito. Los campos
+experimentales `composition` y `regions` hacen round-trip en el modelo C, pero
+todavía no se ha probado que la versión Rust anterior pueda editarlos y
+reescribirlos sin pérdida ni contradicción; no se consideran compatibles en
+modo bidireccional hasta ejecutar ese oráculo con copias sintéticas.
 
 ## 7. Flujo de una edición
 
@@ -192,3 +206,19 @@ archivo corrupto o un plugin defectuoso. Las funciones de dominio devuelven
 - **Pruebas**: `tests/e2e/canvas_ops.c`, `tests/e2e/web_soak.c`,
   `tests/longrun/test_soak.c`, `tests/unit/test_{bip39,wasm,plugin_signature}.c`
   y la comparación perceptual en `tools/visual-review/visual_review.py`.
+
+## 10. Continuación Folio 2.0: estado del motor de composición
+
+`FComposition` es un contrato común opcional por bloque (modalidad, posición,
+capa, dimensiones/restricciones, margen de exclusión y anclaje por bloque,
+párrafo y byte UTF-8); no se añade una rama exclusiva para imágenes. Las
+regiones persistidas guardan coordenadas de mundo, dimensiones, márgenes,
+padding, IDs miembros, fondo, bloqueo y orden. El esquema sigue siendo
+experimental y no cambia `F_SCHEMA_VERSION` en este hito.
+
+El compositor Pango produce líneas y fragmentos consultables para caret y
+selección, y evita ciclos ante una línea completamente bloqueada. Pendiente:
+conectar su árbol de composición y mediciones al render y al editor existente,
+mantener un único layout al editar, integrar inserción/undo y objetos reales,
+y comprobar round-trip con lectores antiguos. La cola completa se mantiene en
+`docs/FOLIO_2_0_ROADMAP.md`; sus primitivas no son aún una función de producto.

@@ -1,5 +1,6 @@
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <string.h>
 
 #include "core/id.h"
 #include "core/model.h"
@@ -13,6 +14,19 @@ static char *make_tmpdir(void) {
   g_assert_no_error(error);
   g_assert_nonnull(dir);
   return dir;
+}
+
+static guint directory_entry_count(const char *path) {
+  GDir *dir = g_dir_open(path, 0, NULL);
+  if (dir == NULL) {
+    return 0;
+  }
+  guint count = 0;
+  while (g_dir_read_name(dir) != NULL) {
+    count++;
+  }
+  g_dir_close(dir);
+  return count;
 }
 
 static void test_vault_init_idempotent(void) {
@@ -202,6 +216,140 @@ static void test_repository_note_lifecycle(void) {
   g_free(second_id);
   g_free(book_id);
   g_free(target_id);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+static void test_rejected_note_save_has_no_side_effects(void) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Pruebas", &error);
+  g_assert_no_error(error);
+  FBook *book = f_vault_create_book(vault, "Personal", "manual", NULL, NULL,
+                                   &error);
+  g_assert_no_error(error);
+  char *book_id = g_strdup(book->id);
+  f_book_free(book);
+  f_vault_free(vault);
+
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  FNote *note = f_repository_create_note(repository, book_id, "Segura", &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(note);
+  g_free(note->title);
+  note->title = g_strdup("Base guardada");
+  g_assert_true(f_repository_save_note(repository, book_id, note, &error));
+  g_assert_no_error(error);
+
+  char *note_id = g_strdup(note->id);
+  char *path = f_repository_note_path(repository, book_id, note_id);
+  char *before = NULL;
+  gsize before_length = 0;
+  g_assert_true(g_file_get_contents(path, &before, &before_length, &error));
+  g_assert_no_error(error);
+  char *versions = g_build_filename(dir, ".folio", "versions", note_id, NULL);
+  guint versions_before = directory_entry_count(versions);
+  char *updated_at_before = g_strdup(note->updated_at);
+
+  FDocumentRegion *region = f_document_region_new(0.0, 0.0, 640.0);
+  g_ptr_array_add(region->block_ids, g_strdup("missing-block-id"));
+  g_ptr_array_add(note->regions, region);
+  g_assert_false(f_repository_save_note(repository, book_id, note, &error));
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_clear_error(&error);
+  g_assert_cmpstr(note->updated_at, ==, updated_at_before);
+  g_assert_cmpuint(directory_entry_count(versions), ==, versions_before);
+
+  g_ptr_array_remove_index(note->regions, 0);
+  FBlock *text_block = g_ptr_array_index(note->blocks, 0);
+  FParagraph *paragraph = g_ptr_array_index(text_block->content.text.paragraphs, 0);
+  FSpan *span = g_ptr_array_index(paragraph->spans, 0);
+  g_free(span->text);
+  span->text = g_malloc(F_MAX_NOTE_BYTES + 1u);
+  memset(span->text, 'z', F_MAX_NOTE_BYTES);
+  span->text[F_MAX_NOTE_BYTES] = '\0';
+  g_assert_false(f_repository_save_note(repository, book_id, note, &error));
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_assert_nonnull(strstr(error->message, "límite"));
+  g_clear_error(&error);
+  g_assert_cmpstr(note->updated_at, ==, updated_at_before);
+  g_assert_cmpuint(directory_entry_count(versions), ==, versions_before);
+
+  g_free(span->text);
+  span->text = g_strdup("");
+  char *held_path = g_strconcat(path, ".held", NULL);
+  g_assert_cmpint(g_rename(path, held_path), ==, 0);
+  g_assert_cmpint(g_mkdir(path, 0755), ==, 0);
+  char *sentinel = g_build_filename(path, "keep", NULL);
+  g_assert_true(g_file_set_contents(sentinel, "keep", -1, &error));
+  g_assert_no_error(error);
+  g_free(note->title);
+  note->title = g_strdup("Fallará la escritura");
+  g_assert_false(f_repository_save_note(repository, book_id, note, &error));
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  g_assert_cmpstr(note->updated_at, ==, updated_at_before);
+  g_assert_cmpuint(directory_entry_count(versions), ==, versions_before);
+  g_assert_cmpint(g_unlink(sentinel), ==, 0);
+  g_assert_cmpint(g_rmdir(path), ==, 0);
+  g_assert_cmpint(g_rename(held_path, path), ==, 0);
+  g_free(held_path);
+  g_free(sentinel);
+
+  char *after = NULL;
+  gsize after_length = 0;
+  g_assert_true(g_file_get_contents(path, &after, &after_length, &error));
+  g_assert_no_error(error);
+  g_assert_cmpuint(after_length, ==, before_length);
+  g_assert_cmpmem(after, after_length, before, before_length);
+
+  g_free(after);
+  g_free(before);
+  g_free(updated_at_before);
+  g_free(versions);
+  g_free(path);
+  f_note_free(note);
+  f_repository_free(repository);
+  g_free(note_id);
+  g_free(book_id);
+  GError *local = NULL;
+  f_remove_tree(dir, &local);
+  g_assert_no_error(local);
+  g_free(dir);
+}
+
+static void test_version_history_preserves_all_revisions(void) {
+  char *dir = make_tmpdir();
+  GError *error = NULL;
+  FVault *vault = f_vault_init(dir, "Versiones", &error);
+  g_assert_no_error(error);
+  FBook *book = f_vault_create_book(vault, "Personal", "manual", NULL, NULL,
+                                   &error);
+  g_assert_no_error(error);
+  char *book_id = g_strdup(book->id);
+  f_book_free(book);
+  f_vault_free(vault);
+
+  FRepository *repository = f_repository_open(dir, &error);
+  g_assert_no_error(error);
+  FNote *note = f_repository_create_note(repository, book_id, "v0", &error);
+  g_assert_no_error(error);
+  for (guint i = 1; i <= 22; i++) {
+    g_free(note->title);
+    note->title = g_strdup_printf("v%u", i);
+    g_assert_true(f_repository_save_note(repository, book_id, note, &error));
+    g_assert_no_error(error);
+  }
+  char *versions = g_build_filename(dir, ".folio", "versions", note->id, NULL);
+  g_assert_cmpuint(directory_entry_count(versions), ==, 22);
+
+  g_free(versions);
+  f_note_free(note);
+  f_repository_free(repository);
+  g_free(book_id);
   GError *local = NULL;
   f_remove_tree(dir, &local);
   g_assert_no_error(local);
@@ -497,6 +645,10 @@ int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/store/vault-init", test_vault_init_idempotent);
   g_test_add_func("/store/note-lifecycle", test_repository_note_lifecycle);
+  g_test_add_func("/store/rejected-save-no-side-effects",
+                  test_rejected_note_save_has_no_side_effects);
+  g_test_add_func("/store/version-history-retained",
+                  test_version_history_preserves_all_revisions);
   g_test_add_func("/store/lock", test_lock_is_exclusive);
   g_test_add_func("/store/daily", test_daily_book_is_unique);
   g_test_add_func("/store/daily-rename", test_daily_rename_no_duplicate);

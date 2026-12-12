@@ -237,3 +237,23 @@ Sustituye el estado de las filas anteriores que entren en conflicto.
 | Renombrar diarios sin duplicar | Hecho | `/store/daily-rename` (espejo del test Rust `rename_book_does_not_create_duplicate`) |
 | Duplicar grupo completo | Hecho | `canvas_ops`: grupo espejo con ids nuevos, undo/redo y desagrupación por grupo |
 | Cierre con editor abierto | Hecho | El cierre confirma la edición antes de guardar (verificado: 60 caracteres tecleados persisten tras Ctrl+Q) |
+
+## Continuación Folio 2.0 (2026-12-11, desarrollo experimental)
+
+Esta tabla prevalece sobre las filas anteriores solo para el nuevo motor; no
+implica que las capacidades pendientes existan en la aplicación.
+
+| Capacidad Folio 2.0 | Estado | Evidencia y límite |
+|---|---|---|
+| Contrato común de composición por bloque | Parcial | `FComposition`: modos, posición, capa, dimensiones, restricciones, margen y anclaje; no se consume aún en el canvas |
+| Documento multi-región persistente | Parcial | `FDocumentRegion` y validación/round-trip sintético C; no hay render, interacción, duplicación ni encuadre |
+| Geometría de línea frente a objetos | Parcial | Resta y fusiona exclusiones, mide bandas y produce intervalos disponibles; solo núcleo de layout |
+| Texto Unicode/Pango en fragmentos | Parcial | Layouts Pango, atributos byte-ranged, rangos de composición y RTL inicial; no cubre aún continuidad bidi entre fragmentos ni input de edición GTK |
+| Mapeo caret/selección | Parcial | API de cursor y rangos visuales por fragmento con pruebas; sin integración con el `GtkTextView` activo |
+| Ajuste real de imagen en el documento | Pendiente | Falta anclar/renderizar la imagen y compartir exactamente el mismo layout en edición |
+| Continuidad teclado/portapapeles/deshacer | Pendiente | La UI actual conserva el editor anterior por bloques; falta un flujo lógico único |
+| Compatibilidad Rust 1.0.2 con campos nuevos | Pendiente | Aún no se ejecutó lector-escritor Rust sobre copias de fixtures sintéticos |
+| Capturas/interacciones Junie de Folio 2.0 | Pendiente | El nuevo compositor no está conectado a la UI; no se inventan capturas |
+
+La cola completa y sus puertas de aceptación se conserva en
+`docs/FOLIO_2_0_ROADMAP.md`.

@@ -224,3 +224,13 @@ al diseño (sin cambio de código): la barra ensancha el editor por encima
 del bloque mientras se edita (cubre temporalmente contenido vecino, que
 reaparece al confirmar) y los popovers tapan parte del texto mientras
 están abiertos (patrón estándar, se cierran al aplicar).
+
+## Hito de fundamentos Folio 2.0 (2026-12-11)
+
+No se generaron capturas nuevas ni se ejecutó una auditoría visual de
+interacción para este hito: el nuevo compositor Pango todavía no está conectado
+al canvas/editor, por lo que las capturas históricas no serían evidencia de
+reflujo ni de edición continua. Las pruebas actuales son unitarias y usan
+modelos sintéticos. La revisión visual/ergonómica queda como puerta obligatoria
+tras la integración del primer objeto en `FOLIO_2_0_ROADMAP.md`; no se fabrican
+imágenes ni se atribuye al Junie visual una validación inexistente.

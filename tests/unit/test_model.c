@@ -426,6 +426,402 @@ static void test_regions_and_groups_survive(void) {
   f_note_free(note);
 }
 
+static void test_composition_contract_and_region_validation(void) {
+  FNote *note = f_note_new("Composition");
+  FBlock *text = f_block_text("café");
+  FBlock *image = f_block_new("image");
+  g_ptr_array_add(note->blocks, text);
+  g_ptr_array_add(note->blocks, image);
+
+  image->has_composition = true;
+  image->composition.mode = F_COMPOSITION_FLOAT_RIGHT;
+  image->composition.position = F_COMPOSITION_RELATIVE;
+  image->composition.layer = F_COMPOSITION_ABOVE;
+  image->composition.has_anchor = true;
+  image->composition.anchor.block_id = g_strdup(text->id);
+  image->composition.anchor.paragraph = 0;
+  image->composition.anchor.byte_offset = 3; /* UTF-8 start of é */
+  image->composition.anchor.after = false;
+  image->composition.anchor.extra = json_object_new_object();
+  json_object_object_add(image->composition.anchor.extra, "affinity",
+                         json_object_new_string("before"));
+  image->composition.x = 0.0;
+  image->composition.y = 0.0;
+  image->composition.width = 240.0;
+  image->composition.height = 140.0;
+  image->composition.min_width = 80.0;
+  image->composition.max_width = 500.0;
+  image->composition.exclusion_margin = 12.0;
+  image->composition.extra = json_object_new_object();
+  json_object_object_add(image->composition.extra, "plugin_hint",
+                         json_object_new_string("preserve"));
+
+  FDocumentRegion *region = f_document_region_new(-320.0, -90.0, 640.0);
+  region->height = 420.0;
+  region->auto_height = false;
+  region->margin_left = 8.0;
+  region->padding_right = 32.0;
+  g_ptr_array_add(region->block_ids, g_strdup(text->id));
+  g_ptr_array_add(region->block_ids, g_strdup(image->id));
+  json_object_object_add(region->extra, "label",
+                         json_object_new_string("principal"));
+  g_ptr_array_add(note->regions, region);
+
+  GError *error = NULL;
+  g_assert_true(f_note_validate(note, &error));
+  g_assert_no_error(error);
+  g_assert_true(f_note_region_for_block(note, image->id) == region);
+
+  char *json = f_note_to_pretty_json(note);
+  FNote *parsed = f_note_parse(json, -1, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(parsed);
+  g_assert_true(f_note_validate(parsed, &error));
+  g_assert_no_error(error);
+  FBlock *parsed_image = g_ptr_array_index(parsed->blocks, 1);
+  g_assert_true(parsed_image->has_composition);
+  g_assert_cmpint(parsed_image->composition.mode, ==,
+                  F_COMPOSITION_FLOAT_RIGHT);
+  g_assert_cmpuint(parsed_image->composition.anchor.byte_offset, ==, 3);
+  g_assert_cmpfloat(parsed_image->composition.exclusion_margin, ==, 12.0);
+  g_assert_nonnull(strstr(json, "plugin_hint"));
+  g_assert_nonnull(strstr(json, "affinity"));
+  g_assert_nonnull(strstr(json, "principal"));
+  g_assert_nonnull(f_note_region_for_block(parsed, parsed_image->id));
+
+  parsed_image->composition.anchor.byte_offset = 4; /* inside é's UTF-8 bytes */
+  g_assert_false(f_note_validate(parsed, &error));
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_clear_error(&error);
+
+  g_free(json);
+  f_note_free(parsed);
+  f_note_free(note);
+}
+
+static void test_malformed_region_is_preserved_and_rejected(void) {
+  const char *json =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"regions\":[null]}";
+  FNote *note = f_note_parse(json, -1, NULL);
+  g_assert_nonnull(note);
+  g_assert_cmpuint(note->regions->len, ==, 1);
+  GError *error = NULL;
+  g_assert_false(f_note_validate(note, &error));
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_clear_error(&error);
+
+  char *out = f_note_to_pretty_json(note);
+  json_object *root = json_tokener_parse(out);
+  json_object *regions = NULL;
+  g_assert_true(json_object_object_get_ex(root, "regions", &regions));
+  g_assert_cmpuint(json_object_array_length(regions), ==, 1);
+  g_assert_null(json_object_array_get_idx(regions, 0));
+  json_object_put(root);
+  g_free(out);
+  f_note_free(note);
+}
+
+static void test_oversized_region_array_is_preserved_without_expansion(void) {
+  json_object *root = json_object_new_object();
+  json_object_object_add(root, "schema", json_object_new_int(1));
+  json_object_object_add(
+      root, "id", json_object_new_string("01J9Z6Q3K8V5N2M1P0R7T4W6X9"));
+  json_object *regions = json_object_new_array();
+  for (guint i = 0; i <= F_MAX_REGIONS; i++) {
+    json_object *region = json_object_new_object();
+    char *id = g_strdup_printf("region-%u", i);
+    json_object_object_add(region, "id", json_object_new_string(id));
+    g_free(id);
+    json_object_array_add(regions, region);
+  }
+  json_object_object_add(root, "regions", regions);
+
+  const char *input = json_object_to_json_string(root);
+  FNote *note = f_note_parse(input, -1, NULL);
+  g_assert_nonnull(note);
+  g_assert_true(note->has_regions_raw);
+  g_assert_cmpuint(note->regions->len, ==, 0);
+  GError *error = NULL;
+  g_assert_false(f_note_validate(note, &error));
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_clear_error(&error);
+
+  char *output = f_note_to_pretty_json(note);
+  json_object *roundtrip = json_tokener_parse(output);
+  json_object *roundtrip_regions = NULL;
+  g_assert_true(
+      json_object_object_get_ex(roundtrip, "regions", &roundtrip_regions));
+  g_assert_cmpuint(json_object_array_length(roundtrip_regions), ==,
+                   F_MAX_REGIONS + 1);
+
+  json_object_put(roundtrip);
+  g_free(output);
+  f_note_free(note);
+  json_object_put(root);
+}
+
+static void test_composition_anchor_cycles_are_rejected(void) {
+  FNote *note = f_note_new("Cycle");
+  FBlock *first = f_block_text("a");
+  FBlock *second = f_block_text("b");
+  g_ptr_array_add(note->blocks, first);
+  g_ptr_array_add(note->blocks, second);
+
+  first->has_composition = true;
+  first->composition.mode = F_COMPOSITION_FLOW;
+  first->composition.has_anchor = true;
+  first->composition.anchor.block_id = g_strdup(second->id);
+  first->composition.anchor.extra = json_object_new_object();
+  second->has_composition = true;
+  second->composition.mode = F_COMPOSITION_FLOW;
+  second->composition.has_anchor = true;
+  second->composition.anchor.block_id = g_strdup(first->id);
+  second->composition.anchor.extra = json_object_new_object();
+
+  GError *error = NULL;
+  g_assert_false(f_note_validate(note, &error));
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_assert_nonnull(strstr(error->message, "Ciclo"));
+  g_clear_error(&error);
+  f_note_free(note);
+}
+
+static void test_invalid_composition_constraints_are_rejected(void) {
+  FComposition composition = {0};
+  composition.mode = F_COMPOSITION_FLOAT_LEFT;
+  composition.position = F_COMPOSITION_RELATIVE;
+  composition.layer = F_COMPOSITION_NORMAL;
+  composition.min_width = 200.0;
+  composition.max_width = 120.0;
+  GError *error = NULL;
+  g_assert_false(f_composition_validate(&composition, &error));
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_clear_error(&error);
+}
+
+static void test_unknown_composition_mode_is_preserved(void) {
+  const char *input =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"blocks\":[{\"id\":\"image-1\",\"type\":\"image\","
+      "\"placement\":{\"kind\":\"flow\"},\"content\":{\"asset\":\"img.png\"},"
+      "\"composition\":{\"mode\":\"future-wrap\",\"width\":120}}]}";
+  FNote *note = f_note_parse(input, -1, NULL);
+  g_assert_nonnull(note);
+  FBlock *block = g_ptr_array_index(note->blocks, 0);
+  g_assert_false(block->has_composition);
+  char *output = f_note_to_pretty_json(note);
+  json_object *root = json_tokener_parse(output);
+  json_object *blocks = NULL;
+  json_object *serialized_block = NULL;
+  json_object *composition = NULL;
+  g_assert_true(json_object_object_get_ex(root, "blocks", &blocks));
+  serialized_block = json_object_array_get_idx(blocks, 0);
+  g_assert_true(
+      json_object_object_get_ex(serialized_block, "composition", &composition));
+  g_assert_cmpstr(f_json_string(composition, "mode", NULL), ==, "future-wrap");
+  json_object_put(root);
+  g_free(output);
+  f_note_free(note);
+}
+
+static void test_schema_overflow_is_rejected_before_narrowing(void) {
+  const char *input =
+      "{\"schema\":4294967297,"
+      "\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\"}";
+  GError *error = NULL;
+  FNote *note = f_note_parse(input, -1, &error);
+  bool rejected = note == NULL;
+  f_note_free(note);
+  g_assert_true(rejected);
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_clear_error(&error);
+}
+
+static void test_oversized_block_array_is_rejected_without_truncation(void) {
+  json_object *root = json_object_new_object();
+  json_object_object_add(root, "schema", json_object_new_int(1));
+  json_object_object_add(
+      root, "id", json_object_new_string("01J9Z6Q3K8V5N2M1P0R7T4W6X9"));
+  json_object *blocks = json_object_new_array();
+  for (guint i = 0; i <= F_MAX_BLOCKS; i++) {
+    json_object *block = json_object_new_object();
+    char *id = g_strdup_printf("b-%u", i);
+    json_object_object_add(block, "id", json_object_new_string(id));
+    json_object_object_add(block, "type", json_object_new_string("unknown"));
+    g_free(id);
+    json_object_array_add(blocks, block);
+  }
+  json_object_object_add(root, "blocks", blocks);
+  const char *input = json_object_to_json_string(root);
+  GError *error = NULL;
+  FNote *note = f_note_parse(input, -1, &error);
+  bool rejected = note == NULL;
+  f_note_free(note);
+  g_assert_true(rejected);
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_clear_error(&error);
+  json_object_put(root);
+}
+
+static FBlock *first_parsed_block(const char *input, FNote **note_out) {
+  FNote *note = f_note_parse(input, -1, NULL);
+  g_assert_nonnull(note);
+  g_assert_cmpuint(note->blocks->len, ==, 1);
+  *note_out = note;
+  return g_ptr_array_index(note->blocks, 0);
+}
+
+static void test_table_dimension_overflow_is_preserved_raw(void) {
+  const char *input =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"blocks\":[{\"id\":\"table-1\",\"type\":\"table\","
+      "\"placement\":{\"kind\":\"flow\"},"
+      "\"content\":{\"rows\":4294967297,\"cols\":1,\"cells\":[]}}]}";
+  FNote *note = NULL;
+  FBlock *block = first_parsed_block(input, &note);
+  g_assert_true(block->kind == F_BLOCK_RAW);
+  char *output = f_note_to_pretty_json(note);
+  json_object *root = json_tokener_parse(output);
+  json_object *blocks = NULL;
+  json_object *content = NULL;
+  g_assert_true(json_object_object_get_ex(root, "blocks", &blocks));
+  json_object *serialized_block = json_object_array_get_idx(blocks, 0);
+  g_assert_true(
+      json_object_object_get_ex(serialized_block, "content", &content));
+  g_assert_cmpint(f_json_int64(content, "rows", -1), ==, 4294967297LL);
+  json_object_put(root);
+  g_free(output);
+  f_note_free(note);
+}
+
+static void test_malformed_table_cell_is_preserved_raw(void) {
+  const char *input =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"blocks\":[{\"id\":\"table-2\",\"type\":\"table\","
+      "\"placement\":{\"kind\":\"flow\"},"
+      "\"content\":{\"rows\":1,\"cols\":1,\"cells\":[null]}}]}";
+  FNote *note = NULL;
+  FBlock *block = first_parsed_block(input, &note);
+  g_assert_true(block->kind == F_BLOCK_RAW);
+  char *output = f_note_to_pretty_json(note);
+  json_object *root = json_tokener_parse(output);
+  json_object *blocks = NULL;
+  json_object *content = NULL;
+  json_object *cells = NULL;
+  g_assert_true(json_object_object_get_ex(root, "blocks", &blocks));
+  json_object *serialized_block = json_object_array_get_idx(blocks, 0);
+  g_assert_true(
+      json_object_object_get_ex(serialized_block, "content", &content));
+  g_assert_true(json_object_object_get_ex(content, "cells", &cells));
+  g_assert_null(json_object_array_get_idx(cells, 0));
+  json_object_put(root);
+  g_free(output);
+  f_note_free(note);
+}
+
+static void test_plugin_schema_overflow_is_preserved_raw(void) {
+  const char *input =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"blocks\":[{\"id\":\"plugin-1\",\"type\":\"plugin\","
+      "\"placement\":{\"kind\":\"flow\"},\"content\":{"
+      "\"plugin\":\"org.example.demo\",\"block\":\"demo\","
+      "\"schema\":4294967297,\"state\":{\"value\":1}}}]}";
+  FNote *note = NULL;
+  FBlock *block = first_parsed_block(input, &note);
+  g_assert_true(block->kind == F_BLOCK_RAW);
+  char *output = f_note_to_pretty_json(note);
+  json_object *root = json_tokener_parse(output);
+  json_object *blocks = NULL;
+  json_object *content = NULL;
+  g_assert_true(json_object_object_get_ex(root, "blocks", &blocks));
+  json_object *serialized_block = json_object_array_get_idx(blocks, 0);
+  g_assert_true(
+      json_object_object_get_ex(serialized_block, "content", &content));
+  g_assert_cmpint(f_json_int64(content, "schema", -1), ==, 4294967297LL);
+  json_object_put(root);
+  g_free(output);
+  f_note_free(note);
+}
+
+static void test_malformed_text_content_is_preserved_raw(void) {
+  const char *input =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"blocks\":[{\"id\":\"text-raw\",\"type\":\"text\","
+      "\"placement\":{\"kind\":\"flow\"},"
+      "\"content\":{\"paragraphs\":[null]}}]}";
+  FNote *note = NULL;
+  FBlock *block = first_parsed_block(input, &note);
+  g_assert_true(block->kind == F_BLOCK_RAW);
+  char *output = f_note_to_pretty_json(note);
+  json_object *root = json_tokener_parse(output);
+  json_object *blocks = NULL;
+  json_object *content = NULL;
+  json_object *paragraphs = NULL;
+  g_assert_true(json_object_object_get_ex(root, "blocks", &blocks));
+  json_object *serialized_block = json_object_array_get_idx(blocks, 0);
+  g_assert_true(
+      json_object_object_get_ex(serialized_block, "content", &content));
+  g_assert_true(
+      json_object_object_get_ex(content, "paragraphs", &paragraphs));
+  g_assert_null(json_object_array_get_idx(paragraphs, 0));
+  json_object_put(root);
+  g_free(output);
+  f_note_free(note);
+}
+
+static void test_plugin_integer_height_roundtrips(void) {
+  const char *input =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"blocks\":[{\"id\":\"plugin-2\",\"type\":\"plugin\","
+      "\"placement\":{\"kind\":\"flow\"},\"content\":{"
+      "\"plugin\":\"org.example.demo\",\"block\":\"demo\","
+      "\"schema\":2,\"state\":{},\"height\":240}}]}";
+  FNote *note = NULL;
+  FBlock *block = first_parsed_block(input, &note);
+  g_assert_true(block->kind == F_BLOCK_PLUGIN);
+  g_assert_true(block->content.plugin.has_height);
+  g_assert_cmpfloat(block->content.plugin.height, ==, 240.0);
+  char *output = f_note_to_pretty_json(note);
+  json_object *root = json_tokener_parse(output);
+  json_object *blocks = NULL;
+  json_object *content = NULL;
+  g_assert_true(json_object_object_get_ex(root, "blocks", &blocks));
+  json_object *serialized_block = json_object_array_get_idx(blocks, 0);
+  g_assert_true(
+      json_object_object_get_ex(serialized_block, "content", &content));
+  g_assert_cmpfloat(f_json_double(content, "height", -1.0), ==, 240.0);
+  json_object_put(root);
+  g_free(output);
+  f_note_free(note);
+}
+
+static void test_note_byte_limit_is_checked_before_json_parse(void) {
+  const char *prefix =
+      "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
+      "\"extra\":\"";
+  const char *suffix = "\"}";
+  gsize input_length = F_MAX_NOTE_BYTES + 1u;
+  gsize prefix_length = strlen(prefix);
+  gsize suffix_length = strlen(suffix);
+  g_assert_cmpuint(input_length, >, prefix_length + suffix_length);
+  char *input = g_malloc(input_length + 1u);
+  memcpy(input, prefix, prefix_length);
+  memset(input + prefix_length, 'x', input_length - prefix_length - suffix_length);
+  memcpy(input + input_length - suffix_length, suffix, suffix_length);
+  input[input_length] = '\0';
+
+  GError *error = NULL;
+  FNote *note = f_note_parse(input, (gssize)input_length, &error);
+  bool rejected = note == NULL;
+  f_note_free(note);
+  g_assert_true(rejected);
+  g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL);
+  g_assert_nonnull(strstr(error->message, "límite"));
+  g_clear_error(&error);
+  g_free(input);
+}
+
 static void test_invalid_json_reports_error(void) {
   GError *error = NULL;
   FNote *note = f_note_parse("{ no es json", -1, &error);
@@ -447,6 +843,34 @@ int main(int argc, char **argv) {
   g_test_add_func("/model/groups", test_groups_roundtrip_and_prune);
   g_test_add_func("/model/groups-hostile", test_groups_hostile_json);
   g_test_add_func("/model/regions-groups", test_regions_and_groups_survive);
+  g_test_add_func("/model/composition-region-validation",
+                  test_composition_contract_and_region_validation);
+  g_test_add_func("/model/malformed-region",
+                  test_malformed_region_is_preserved_and_rejected);
+  g_test_add_func("/model/oversized-regions",
+                  test_oversized_region_array_is_preserved_without_expansion);
+  g_test_add_func("/model/composition-anchor-cycle",
+                  test_composition_anchor_cycles_are_rejected);
+  g_test_add_func("/model/composition-constraints",
+                  test_invalid_composition_constraints_are_rejected);
+  g_test_add_func("/model/unknown-composition",
+                  test_unknown_composition_mode_is_preserved);
+  g_test_add_func("/model/schema-overflow",
+                  test_schema_overflow_is_rejected_before_narrowing);
+  g_test_add_func("/model/oversized-blocks",
+                  test_oversized_block_array_is_rejected_without_truncation);
+  g_test_add_func("/model/table-dimension-overflow",
+                  test_table_dimension_overflow_is_preserved_raw);
+  g_test_add_func("/model/table-malformed-cell",
+                  test_malformed_table_cell_is_preserved_raw);
+  g_test_add_func("/model/plugin-schema-overflow",
+                  test_plugin_schema_overflow_is_preserved_raw);
+  g_test_add_func("/model/malformed-text-content",
+                  test_malformed_text_content_is_preserved_raw);
+  g_test_add_func("/model/plugin-integer-height",
+                  test_plugin_integer_height_roundtrips);
+  g_test_add_func("/model/note-byte-limit",
+                  test_note_byte_limit_is_checked_before_json_parse);
   g_test_add_func("/model/invalid-json", test_invalid_json_reports_error);
   return g_test_run();
 }

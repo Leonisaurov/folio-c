@@ -8,8 +8,13 @@
 #define F_SCHEMA_VERSION 1u
 #define F_MAX_TITLE_CHARS 500u
 #define F_MAX_BLOCKS 5000u
+#define F_MAX_REGIONS 1024u
 #define F_MAX_NOTE_BYTES (50u * 1024u * 1024u)
 #define F_MAX_PLUGIN_STATE_BYTES (1024u * 1024u)
+#define F_MAX_TABLE_ROWS 10000u
+#define F_MAX_TABLE_COLUMNS 1024u
+#define F_MAX_TABLE_CELLS 100000u
+#define F_MAX_TABLE_CELL_PARAGRAPHS 4096u
 
 extern const char *const F_PARAGRAPH_STYLES[];
 extern const char *const F_TEXT_MARKS[];
@@ -196,6 +201,60 @@ FPlacement f_placement_copy(const FPlacement *placement);
 void f_placement_clear(FPlacement *placement);
 bool f_placement_is_free(const FPlacement *placement);
 
+typedef enum {
+  F_COMPOSITION_FLOW = 0,
+  F_COMPOSITION_INLINE,
+  F_COMPOSITION_FULL_WIDTH,
+  F_COMPOSITION_FLOAT_LEFT,
+  F_COMPOSITION_FLOAT_RIGHT,
+  F_COMPOSITION_FREE,
+  F_COMPOSITION_OVERLAY,
+} FCompositionMode;
+
+typedef enum {
+  F_COMPOSITION_RELATIVE = 0,
+  F_COMPOSITION_ABSOLUTE,
+} FCompositionPosition;
+
+typedef enum {
+  F_COMPOSITION_BELOW = -1,
+  F_COMPOSITION_NORMAL = 0,
+  F_COMPOSITION_ABOVE = 1,
+} FCompositionLayer;
+
+typedef struct {
+  char *block_id;
+  guint32 paragraph; /* zero-based paragraph index */
+  guint64 byte_offset; /* UTF-8 byte boundary in the paragraph */
+  bool after; /* anchor affinity at that boundary */
+  json_object *extra;
+} FTextAnchor;
+
+/* Type-independent placement contract. Relative x/y are parent-region
+ * coordinates; absolute x/y are canvas-world coordinates. A block may omit
+ * this to retain legacy FLOW/FREE placement. Zero preferred/max dimensions
+ * mean intrinsic/unbounded. */
+typedef struct {
+  FCompositionMode mode;
+  FCompositionPosition position;
+  FCompositionLayer layer;
+  bool has_anchor;
+  FTextAnchor anchor;
+  double x;
+  double y;
+  double width;
+  double height;
+  double min_width;
+  double min_height;
+  double max_width;
+  double max_height;
+  double exclusion_margin;
+  json_object *extra;
+} FComposition;
+
+bool f_composition_validate(const FComposition *composition, GError **error);
+void f_composition_clear(FComposition *composition);
+
 /* --------------------------------------------------------------- block */
 
 typedef enum {
@@ -215,6 +274,8 @@ typedef struct {
   char *id;
   char *type;
   FPlacement placement;
+  bool has_composition;
+  FComposition composition;
   FBlockKind kind;
   union {
     FTextContent text;
@@ -270,6 +331,36 @@ typedef struct {
 
 void f_group_free(FGroup *group);
 
+/* Persisted document region. Region x/y are canvas-world coordinates. The
+ * composition engine interprets member-local geometry relative to this origin;
+ * membership itself is independent from legacy groups and vault notes. */
+typedef struct {
+  char *id;
+  double x;
+  double y;
+  double width;
+  double height;
+  bool auto_height;
+  double margin_top;
+  double margin_right;
+  double margin_bottom;
+  double margin_left;
+  double padding_top;
+  double padding_right;
+  double padding_bottom;
+  double padding_left;
+  GPtrArray *block_ids; /* char* */
+  char *background;
+  bool locked;
+  int64_t order;
+  json_object *extra;
+  json_object *raw; /* malformed input retained verbatim; blocks normal saves */
+  bool has_raw;
+} FDocumentRegion;
+
+FDocumentRegion *f_document_region_new(double x, double y, double width);
+void f_document_region_free(FDocumentRegion *region);
+
 typedef struct {
   guint32 schema;
   char *id;
@@ -279,6 +370,9 @@ typedef struct {
   FNoteLayout layout;
   GPtrArray *blocks; /* FBlock* */
   GPtrArray *groups; /* FGroup* (may be empty) */
+  GPtrArray *regions; /* FDocumentRegion* (may be empty) */
+  json_object *regions_raw; /* malformed/oversized array retained verbatim */
+  bool has_regions_raw;
   FNoteMeta meta;
   json_object *extra;
 } FNote;
@@ -305,6 +399,7 @@ GPtrArray *f_note_referenced_assets(const FNote *note); /* char* */
  * (which reorders blocks) never breaks a group. Pruning drops ids whose
  * block is gone, duplicates, and groups shrunk below two members. */
 FGroup *f_note_group_for_block(FNote *note, const char *block_id);
+FDocumentRegion *f_note_region_for_block(FNote *note, const char *block_id);
 char *f_note_create_group(FNote *note, GPtrArray *block_ids /* char* */);
 bool f_note_remove_group(FNote *note, const char *group_id);
 void f_note_prune_groups(FNote *note);

@@ -441,10 +441,283 @@ static json_object *text_content_to_json(const FTextContent *content) {
 static const char *const TABLE_KEYS[] = {"rows", "cols", "header", "widths",
                                          "cells", NULL};
 static const char *const CELL_KEYS[] = {"row", "col", "paragraphs", NULL};
+static bool region_field_has_type(json_object *object, const char *key,
+                                  enum json_type type);
+
+static bool uint32_json_field_valid(json_object *object, const char *key,
+                                    guint32 fallback, guint32 *out) {
+  json_object *value = NULL;
+  if (!json_object_object_get_ex(object, key, &value)) {
+    *out = fallback;
+    return true;
+  }
+  if (value == NULL || !json_object_is_type(value, json_type_int)) {
+    return false;
+  }
+  gint64 parsed = json_object_get_int64(value);
+  if (parsed < 0 || (guint64)parsed > G_MAXUINT32) {
+    return false;
+  }
+  *out = (guint32)parsed;
+  return true;
+}
+
+static bool optional_string_json_field_valid(json_object *object,
+                                             const char *key) {
+  json_object *value = NULL;
+  if (!json_object_object_get_ex(object, key, &value) || value == NULL ||
+      json_object_is_type(value, json_type_null)) {
+    return true;
+  }
+  return json_object_is_type(value, json_type_string);
+}
+
+static bool required_string_json_field_valid(json_object *object,
+                                             const char *key) {
+  json_object *value = NULL;
+  return json_object_object_get_ex(object, key, &value) && value != NULL &&
+         json_object_is_type(value, json_type_string);
+}
+
+static bool paragraph_json_shape_valid(json_object *object) {
+  if (object == NULL || !json_object_is_type(object, json_type_object) ||
+      !region_field_has_type(object, "style", json_type_string) ||
+      !region_field_has_type(object, "align", json_type_string) ||
+      !optional_string_json_field_valid(object, "lang")) {
+    return false;
+  }
+  guint32 indent = 0;
+  if (!uint32_json_field_valid(object, "indent", 0, &indent) ||
+      indent > G_MAXUINT8) {
+    return false;
+  }
+  json_object *checked = NULL;
+  if (json_object_object_get_ex(object, "checked", &checked) &&
+      checked != NULL && !json_object_is_type(checked, json_type_null) &&
+      !json_object_is_type(checked, json_type_boolean)) {
+    return false;
+  }
+  json_object *spans = NULL;
+  if (json_object_object_get_ex(object, "spans", &spans)) {
+    if (spans == NULL || !json_object_is_type(spans, json_type_array) ||
+        json_object_array_length(spans) > F_MAX_TABLE_CELLS) {
+      return false;
+    }
+    for (size_t i = 0; i < json_object_array_length(spans); i++) {
+      json_object *span = json_object_array_get_idx(spans, i);
+      if (span == NULL || !json_object_is_type(span, json_type_object) ||
+          !required_string_json_field_valid(span, "text") ||
+          !optional_string_json_field_valid(span, "link") ||
+          !optional_string_json_field_valid(span, "color")) {
+        return false;
+      }
+      json_object *marks = NULL;
+      if (json_object_object_get_ex(span, "marks", &marks)) {
+        if (marks == NULL || !json_object_is_type(marks, json_type_array)) {
+          return false;
+        }
+        for (size_t m = 0; m < json_object_array_length(marks); m++) {
+          json_object *mark = json_object_array_get_idx(marks, m);
+          if (mark == NULL || !json_object_is_type(mark, json_type_string)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+static bool text_content_is_valid(json_object *object) {
+  if (object == NULL || !json_object_is_type(object, json_type_object)) {
+    return false;
+  }
+  json_object *paragraphs = NULL;
+  if (!json_object_object_get_ex(object, "paragraphs", &paragraphs) ||
+      paragraphs == NULL || !json_object_is_type(paragraphs, json_type_array) ||
+      json_object_array_length(paragraphs) > F_MAX_BLOCKS) {
+    return false;
+  }
+  for (size_t i = 0; i < json_object_array_length(paragraphs); i++) {
+    if (!paragraph_json_shape_valid(
+            json_object_array_get_idx(paragraphs, i))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool table_content_is_valid(json_object *object) {
+  if (object == NULL || !json_object_is_type(object, json_type_object)) {
+    return false;
+  }
+  json_object *dimension_value = NULL;
+  if (!json_object_object_get_ex(object, "rows", &dimension_value) ||
+      !json_object_object_get_ex(object, "cols", &dimension_value)) {
+    return false;
+  }
+  guint32 rows = 0;
+  guint32 cols = 0;
+  if (!uint32_json_field_valid(object, "rows", 0, &rows) ||
+      !uint32_json_field_valid(object, "cols", 0, &cols) ||
+      rows > F_MAX_TABLE_ROWS || cols > F_MAX_TABLE_COLUMNS ||
+      (guint64)rows * cols > F_MAX_TABLE_CELLS ||
+      !region_field_has_type(object, "header", json_type_boolean)) {
+    return false;
+  }
+
+  json_object *widths = NULL;
+  if (json_object_object_get_ex(object, "widths", &widths)) {
+    if (widths == NULL || !json_object_is_type(widths, json_type_array) ||
+        json_object_array_length(widths) > cols) {
+      return false;
+    }
+    for (size_t i = 0; i < json_object_array_length(widths); i++) {
+      json_object *item = json_object_array_get_idx(widths, i);
+      if (item == NULL ||
+          (!json_object_is_type(item, json_type_int) &&
+           !json_object_is_type(item, json_type_double))) {
+        return false;
+      }
+      double width = json_object_get_double(item);
+      if (!isfinite(width) || width <= 0.0 || width > 1000000.0) {
+        return false;
+      }
+    }
+  }
+
+  json_object *cells = NULL;
+  if (!json_object_object_get_ex(object, "cells", &cells)) {
+    return true;
+  }
+  if (cells == NULL || !json_object_is_type(cells, json_type_array) ||
+      json_object_array_length(cells) > F_MAX_TABLE_CELLS) {
+    return false;
+  }
+  GHashTable *coordinates =
+      g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+  bool valid = true;
+  for (size_t i = 0; i < json_object_array_length(cells) && valid; i++) {
+    json_object *cell = json_object_array_get_idx(cells, i);
+    json_object *coordinate = NULL;
+    guint32 row = 0;
+    guint32 col = 0;
+    if (cell == NULL || !json_object_is_type(cell, json_type_object) ||
+        !json_object_object_get_ex(cell, "row", &coordinate) ||
+        !json_object_object_get_ex(cell, "col", &coordinate) ||
+        !uint32_json_field_valid(cell, "row", 0, &row) ||
+        !uint32_json_field_valid(cell, "col", 0, &col) || row >= rows ||
+        col >= cols || !region_field_has_type(cell, "paragraphs",
+                                              json_type_array)) {
+      valid = false;
+      break;
+    }
+    json_object *paragraphs = NULL;
+    bool has_paragraphs =
+        json_object_object_get_ex(cell, "paragraphs", &paragraphs);
+    if (has_paragraphs &&
+        (paragraphs == NULL ||
+         json_object_array_length(paragraphs) >
+             F_MAX_TABLE_CELL_PARAGRAPHS)) {
+      valid = false;
+      break;
+    }
+    if (has_paragraphs) {
+      for (size_t p = 0; p < json_object_array_length(paragraphs); p++) {
+        if (!paragraph_json_shape_valid(
+                json_object_array_get_idx(paragraphs, p))) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) {
+        break;
+      }
+    }
+    guint64 packed = ((guint64)row << 32) | col;
+    if (g_hash_table_contains(coordinates, &packed)) {
+      valid = false;
+      break;
+    }
+    guint64 *key = g_new(guint64, 1);
+    *key = packed;
+    g_hash_table_add(coordinates, key);
+  }
+  g_hash_table_destroy(coordinates);
+  return valid;
+}
+
+static bool drawing_content_is_valid(json_object *object) {
+  if (object == NULL || !json_object_is_type(object, json_type_object)) {
+    return false;
+  }
+  guint32 version = 0;
+  if (!uint32_json_field_valid(object, "version", F_SCHEMA_VERSION, &version)) {
+    return false;
+  }
+  const char *dimensions[] = {"width", "height"};
+  for (guint i = 0; i < G_N_ELEMENTS(dimensions); i++) {
+    json_object *value = NULL;
+    if (json_object_object_get_ex(object, dimensions[i], &value)) {
+      if (value == NULL ||
+          (!json_object_is_type(value, json_type_int) &&
+           !json_object_is_type(value, json_type_double))) {
+        return false;
+      }
+      double dimension = json_object_get_double(value);
+      if (!isfinite(dimension) || dimension <= 0.0 || dimension > 1000000.0) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static bool plugin_content_is_valid(json_object *object) {
+  if (object == NULL || !json_object_is_type(object, json_type_object)) {
+    return false;
+  }
+  if (!required_string_json_field_valid(object, "plugin") ||
+      !required_string_json_field_valid(object, "block")) {
+    return false;
+  }
+  guint32 schema = 0;
+  if (!uint32_json_field_valid(object, "schema", F_SCHEMA_VERSION, &schema)) {
+    return false;
+  }
+  json_object *state = NULL;
+  if (json_object_object_get_ex(object, "state", &state)) {
+    if (state == NULL || !json_object_is_type(state, json_type_object)) {
+      return false;
+    }
+    const char *serialized =
+        json_object_to_json_string_ext(state, JSON_C_TO_STRING_PLAIN);
+    if (serialized == NULL || strlen(serialized) > F_MAX_PLUGIN_STATE_BYTES) {
+      return false;
+    }
+  }
+  json_object *height = NULL;
+  if (json_object_object_get_ex(object, "height", &height) && height != NULL &&
+      !json_object_is_type(height, json_type_null)) {
+    if (!json_object_is_type(height, json_type_int) &&
+        !json_object_is_type(height, json_type_double)) {
+      return false;
+    }
+    double value = json_object_get_double(height);
+    if (!isfinite(value) || value < 0.0 || value > 1000000.0) {
+      return false;
+    }
+  }
+  return true;
+}
 
 static void table_cell_free(FTableCell *cell);
 
 FTableContent *f_table_new(guint32 rows, guint32 cols) {
+  if (rows > F_MAX_TABLE_ROWS || cols > F_MAX_TABLE_COLUMNS ||
+      (guint64)rows * cols > F_MAX_TABLE_CELLS) {
+    return NULL;
+  }
   FTableContent *table = g_new0(FTableContent, 1);
   table->rows = rows;
   table->cols = cols;
@@ -1035,7 +1308,9 @@ static void plugin_from_json(FPluginContent *plugin, json_object *object) {
   }
   json_object *height = jvalue(object, "height");
   plugin->has_height =
-      height != NULL && json_object_is_type(height, json_type_double);
+      height != NULL &&
+      (json_object_is_type(height, json_type_double) ||
+       json_object_is_type(height, json_type_int));
   plugin->height = plugin->has_height ? json_object_get_double(height) : 0;
   json_object_put(plugin->extra);
   plugin->extra = extra_fields(object, PLUGIN_KEYS);
@@ -1137,10 +1412,273 @@ static json_object *placement_to_json(const FPlacement *placement) {
   return object;
 }
 
+static const char *composition_mode_name(FCompositionMode mode) {
+  switch (mode) {
+    case F_COMPOSITION_FLOW: return "flow";
+    case F_COMPOSITION_INLINE: return "inline";
+    case F_COMPOSITION_FULL_WIDTH: return "full_width";
+    case F_COMPOSITION_FLOAT_LEFT: return "float_left";
+    case F_COMPOSITION_FLOAT_RIGHT: return "float_right";
+    case F_COMPOSITION_FREE: return "free";
+    case F_COMPOSITION_OVERLAY: return "overlay";
+  }
+  return NULL;
+}
+
+static bool composition_mode_from_name(const char *name,
+                                       FCompositionMode *mode) {
+  static const struct {
+    const char *name;
+    FCompositionMode mode;
+  } modes[] = {{"flow", F_COMPOSITION_FLOW},
+               {"inline", F_COMPOSITION_INLINE},
+               {"full_width", F_COMPOSITION_FULL_WIDTH},
+               {"float_left", F_COMPOSITION_FLOAT_LEFT},
+               {"float_right", F_COMPOSITION_FLOAT_RIGHT},
+               {"free", F_COMPOSITION_FREE},
+               {"overlay", F_COMPOSITION_OVERLAY}};
+  for (guint i = 0; i < G_N_ELEMENTS(modes); i++) {
+    if (g_strcmp0(name, modes[i].name) == 0) {
+      *mode = modes[i].mode;
+      return true;
+    }
+  }
+  return false;
+}
+
+static const char *const COMPOSITION_KEYS[] = {
+    "mode",          "position",       "layer",        "anchor",
+    "x",             "y",              "width",        "height",
+    "min_width",     "min_height",     "max_width",    "max_height",
+    "exclusion_margin", NULL};
+
+static const char *const ANCHOR_KEYS[] = {
+    "block_id", "paragraph", "byte_offset", "after", NULL};
+
+static bool region_field_has_type(json_object *object, const char *key,
+                                  enum json_type type);
+
+static bool composition_number_fields_valid(json_object *object) {
+  static const char *const number_keys[] = {
+      "x", "y", "width", "height", "min_width", "min_height",
+      "max_width", "max_height", "exclusion_margin", NULL};
+  for (const char *const *key = number_keys; *key != NULL; key++) {
+    json_object *value = NULL;
+    if (json_object_object_get_ex(object, *key, &value) &&
+        (value == NULL ||
+         (!json_object_is_type(value, json_type_double) &&
+          !json_object_is_type(value, json_type_int)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool composition_from_json(json_object *object,
+                                  FComposition *composition) {
+  if (object == NULL || !json_object_is_type(object, json_type_object)) {
+    return false;
+  }
+  if (!region_field_has_type(object, "position", json_type_string) ||
+      !region_field_has_type(object, "layer", json_type_int) ||
+      !composition_number_fields_valid(object)) {
+    return false;
+  }
+  const char *mode_name = f_json_string(object, "mode", NULL);
+  if (!composition_mode_from_name(mode_name, &composition->mode)) {
+    return false;
+  }
+  const char *position = f_json_string(object, "position", "relative");
+  if (strcmp(position, "relative") == 0) {
+    composition->position = F_COMPOSITION_RELATIVE;
+  } else if (strcmp(position, "absolute") == 0) {
+    composition->position = F_COMPOSITION_ABSOLUTE;
+  } else {
+    return false;
+  }
+  gint64 layer = f_json_int64(object, "layer", F_COMPOSITION_NORMAL);
+  if (layer < F_COMPOSITION_BELOW || layer > F_COMPOSITION_ABOVE) {
+    return false;
+  }
+  composition->layer = (FCompositionLayer)layer;
+  composition->x = f_json_double(object, "x", 0.0);
+  composition->y = f_json_double(object, "y", 0.0);
+  composition->width = f_json_double(object, "width", 0.0);
+  composition->height = f_json_double(object, "height", 0.0);
+  composition->min_width = f_json_double(object, "min_width", 0.0);
+  composition->min_height = f_json_double(object, "min_height", 0.0);
+  composition->max_width = f_json_double(object, "max_width", 0.0);
+  composition->max_height = f_json_double(object, "max_height", 0.0);
+  composition->exclusion_margin =
+      f_json_double(object, "exclusion_margin", 0.0);
+  composition->extra = extra_fields(object, COMPOSITION_KEYS);
+
+  json_object *anchor = NULL;
+  bool has_anchor = json_object_object_get_ex(object, "anchor", &anchor);
+  if (has_anchor) {
+    if (!json_object_is_type(anchor, json_type_object)) {
+      json_object_put(composition->extra);
+      composition->extra = NULL;
+      return false;
+    }
+    if (!region_field_has_type(anchor, "block_id", json_type_string) ||
+        !region_field_has_type(anchor, "paragraph", json_type_int) ||
+        !region_field_has_type(anchor, "byte_offset", json_type_int) ||
+        !region_field_has_type(anchor, "after", json_type_boolean) ||
+        f_json_int64(anchor, "paragraph", 0) < 0 ||
+        f_json_int64(anchor, "byte_offset", 0) < 0) {
+      json_object_put(composition->extra);
+      composition->extra = NULL;
+      return false;
+    }
+    composition->anchor.block_id = jdup_string(anchor, "block_id", NULL);
+    guint64 paragraph = f_json_uint64(anchor, "paragraph", 0);
+    if (paragraph > G_MAXUINT32) {
+      g_free(composition->anchor.block_id);
+      composition->anchor.block_id = NULL;
+      json_object_put(composition->extra);
+      composition->extra = NULL;
+      return false;
+    }
+    composition->anchor.paragraph = (guint32)paragraph;
+    composition->anchor.byte_offset =
+        f_json_uint64(anchor, "byte_offset", 0);
+    composition->anchor.after = f_json_bool(anchor, "after", false);
+    composition->has_anchor = composition->anchor.block_id != NULL &&
+                              *composition->anchor.block_id != '\0';
+    composition->anchor.extra = extra_fields(anchor, ANCHOR_KEYS);
+    if (!composition->has_anchor) {
+      g_free(composition->anchor.block_id);
+      composition->anchor.block_id = NULL;
+      json_object_put(composition->anchor.extra);
+      composition->anchor.extra = NULL;
+      json_object_put(composition->extra);
+      composition->extra = NULL;
+      return false;
+    }
+  }
+  GError *error = NULL;
+  bool valid = f_composition_validate(composition, &error);
+  g_clear_error(&error);
+  if (!valid) {
+    g_free(composition->anchor.block_id);
+    composition->anchor.block_id = NULL;
+    json_object_put(composition->anchor.extra);
+    composition->anchor.extra = NULL;
+    json_object_put(composition->extra);
+    composition->extra = NULL;
+  }
+  return valid;
+}
+
+static json_object *composition_to_json(const FComposition *composition) {
+  json_object *object = json_object_new_object();
+  merge_extra(object, composition->extra);
+  jset_string(object, "mode", composition_mode_name(composition->mode));
+  jset_string(object, "position",
+              composition->position == F_COMPOSITION_ABSOLUTE ? "absolute"
+                                                               : "relative");
+  json_object_object_add(object, "layer",
+                         json_object_new_int(composition->layer));
+  json_object_object_add(object, "x", json_object_new_double(composition->x));
+  json_object_object_add(object, "y", json_object_new_double(composition->y));
+  json_object_object_add(object, "width",
+                         json_object_new_double(composition->width));
+  json_object_object_add(object, "height",
+                         json_object_new_double(composition->height));
+  json_object_object_add(object, "min_width",
+                         json_object_new_double(composition->min_width));
+  json_object_object_add(object, "min_height",
+                         json_object_new_double(composition->min_height));
+  json_object_object_add(object, "max_width",
+                         json_object_new_double(composition->max_width));
+  json_object_object_add(object, "max_height",
+                         json_object_new_double(composition->max_height));
+  json_object_object_add(object, "exclusion_margin",
+                         json_object_new_double(composition->exclusion_margin));
+  if (composition->has_anchor) {
+    json_object *anchor = json_object_new_object();
+    merge_extra(anchor, composition->anchor.extra);
+    jset_string(anchor, "block_id", composition->anchor.block_id);
+    json_object_object_add(anchor, "paragraph",
+                           json_object_new_int64(composition->anchor.paragraph));
+    json_object_object_add(
+        anchor, "byte_offset",
+        json_object_new_int64((int64_t)composition->anchor.byte_offset));
+    json_object_object_add(anchor, "after",
+                           json_object_new_boolean(composition->anchor.after));
+    json_object_object_add(object, "anchor", anchor);
+  }
+  return object;
+}
+
+bool f_composition_validate(const FComposition *composition, GError **error) {
+  if (composition == NULL ||
+      composition_mode_name(composition->mode) == NULL ||
+      (composition->position != F_COMPOSITION_RELATIVE &&
+       composition->position != F_COMPOSITION_ABSOLUTE) ||
+      composition->layer < F_COMPOSITION_BELOW ||
+      composition->layer > F_COMPOSITION_ABOVE) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Contrato de composición inválido");
+    return false;
+  }
+  const double values[] = {composition->x,
+                           composition->y,
+                           composition->width,
+                           composition->height,
+                           composition->min_width,
+                           composition->min_height,
+                           composition->max_width,
+                           composition->max_height,
+                           composition->exclusion_margin};
+  for (guint i = 0; i < G_N_ELEMENTS(values); i++) {
+    if (!isfinite(values[i])) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "La composición contiene una dimensión no finita");
+      return false;
+    }
+  }
+  if (composition->width < 0 || composition->height < 0 ||
+      composition->min_width < 0 || composition->min_height < 0 ||
+      composition->max_width < 0 || composition->max_height < 0 ||
+      composition->exclusion_margin < 0 ||
+      (composition->max_width > 0 &&
+       composition->max_width < composition->min_width) ||
+      (composition->max_height > 0 &&
+       composition->max_height < composition->min_height) ||
+      (composition->width > 0 &&
+       (composition->width < composition->min_width ||
+        (composition->max_width > 0 &&
+         composition->width > composition->max_width))) ||
+      (composition->height > 0 &&
+       (composition->height < composition->min_height ||
+        (composition->max_height > 0 &&
+         composition->height > composition->max_height))) ||
+      (composition->has_anchor &&
+       (composition->anchor.block_id == NULL ||
+        *composition->anchor.block_id == '\0'))) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Dimensiones o anclaje de composición inválidos");
+    return false;
+  }
+  return true;
+}
+
+void f_composition_clear(FComposition *composition) {
+  if (composition == NULL) {
+    return;
+  }
+  g_free(composition->anchor.block_id);
+  json_object_put(composition->anchor.extra);
+  json_object_put(composition->extra);
+  memset(composition, 0, sizeof(*composition));
+}
+
 /* ----------------------------------------------------------------- block */
 
 static const char *const BLOCK_KEYS[] = {"id", "type", "placement", "content",
-                                          NULL};
+                                          "composition", NULL};
 
 static FBlockKind kind_from_type(const char *type);
 
@@ -1308,6 +1846,7 @@ void f_block_free(FBlock *block) {
       break;
   }
   json_object_put(block->extra);
+  f_composition_clear(&block->composition);
   g_free(block);
 }
 
@@ -1342,41 +1881,73 @@ static FBlock *block_from_json(json_object *object) {
   block->type = jdup_string(object, "type", "text");
   block->placement = placement_from_json(jvalue(object, "placement"));
   block->kind = kind_from_type(block->type);
-  json_object *content = jvalue(object, "content");
-  switch (block->kind) {
-    case F_BLOCK_TEXT:
-      text_content_from_json(&block->content.text, content);
-      break;
-    case F_BLOCK_TABLE:
-      table_from_json(&block->content.table, content);
-      break;
-    case F_BLOCK_IMAGE:
-      image_from_json(&block->content.image, content);
-      break;
-    case F_BLOCK_FILE:
-      file_from_json(&block->content.file, content);
-      break;
-    case F_BLOCK_AUDIO:
-      audio_from_json(&block->content.audio, content);
-      break;
-    case F_BLOCK_VIDEO:
-      video_from_json(&block->content.video, content);
-      break;
-    case F_BLOCK_WEB:
-      web_from_json(&block->content.web, content);
-      break;
-    case F_BLOCK_DRAWING:
-      drawing_from_json(&block->content.drawing, content);
-      break;
-    case F_BLOCK_PLUGIN:
-      plugin_from_json(&block->content.plugin, content);
-      break;
-    case F_BLOCK_RAW:
-      block->content.raw =
-          content == NULL ? json_object_new_object() : json_object_get(content);
-      break;
+  json_object *content = NULL;
+  bool has_content = json_object_object_get_ex(object, "content", &content);
+  if (has_content && block->kind == F_BLOCK_TEXT &&
+      !text_content_is_valid(content)) {
+    block->kind = F_BLOCK_RAW;
+    block->content.raw = content == NULL ? NULL : json_object_get(content);
+  } else if (has_content && block->kind == F_BLOCK_TABLE &&
+      !table_content_is_valid(content)) {
+    block->kind = F_BLOCK_RAW;
+    block->content.raw = content == NULL ? NULL : json_object_get(content);
+  } else if (has_content && block->kind == F_BLOCK_DRAWING &&
+             !drawing_content_is_valid(content)) {
+    block->kind = F_BLOCK_RAW;
+    block->content.raw = content == NULL ? NULL : json_object_get(content);
+  } else if (has_content && block->kind == F_BLOCK_PLUGIN &&
+             !plugin_content_is_valid(content)) {
+    block->kind = F_BLOCK_RAW;
+    block->content.raw = content == NULL ? NULL : json_object_get(content);
+  } else {
+    switch (block->kind) {
+      case F_BLOCK_TEXT:
+        text_content_from_json(&block->content.text, content);
+        break;
+      case F_BLOCK_TABLE:
+        table_from_json(&block->content.table, content);
+        break;
+      case F_BLOCK_IMAGE:
+        image_from_json(&block->content.image, content);
+        break;
+      case F_BLOCK_FILE:
+        file_from_json(&block->content.file, content);
+        break;
+      case F_BLOCK_AUDIO:
+        audio_from_json(&block->content.audio, content);
+        break;
+      case F_BLOCK_VIDEO:
+        video_from_json(&block->content.video, content);
+        break;
+      case F_BLOCK_WEB:
+        web_from_json(&block->content.web, content);
+        break;
+      case F_BLOCK_DRAWING:
+        drawing_from_json(&block->content.drawing, content);
+        break;
+      case F_BLOCK_PLUGIN:
+        plugin_from_json(&block->content.plugin, content);
+        break;
+      case F_BLOCK_RAW:
+        block->content.raw = !has_content
+                                 ? json_object_new_object()
+                                 : content == NULL ? NULL
+                                                   : json_object_get(content);
+        break;
+    }
   }
   block->extra = extra_fields(object, BLOCK_KEYS);
+  json_object *composition_json = NULL;
+  if (json_object_object_get_ex(object, "composition", &composition_json)) {
+    if (!composition_from_json(composition_json, &block->composition)) {
+      json_object_object_add(block->extra, "composition",
+                             composition_json == NULL
+                                 ? NULL
+                                 : json_object_get(composition_json));
+    } else {
+      block->has_composition = true;
+    }
+  }
   return block;
 }
 
@@ -1387,6 +1958,10 @@ static json_object *block_to_json(const FBlock *block) {
   jset_string(object, "type", block->type);
   json_object_object_add(object, "placement",
                          placement_to_json(&block->placement));
+  if (block->has_composition) {
+    json_object_object_add(object, "composition",
+                           composition_to_json(&block->composition));
+  }
   json_object *content = NULL;
   switch (block->kind) {
     case F_BLOCK_TEXT:
@@ -1428,7 +2003,7 @@ static json_object *block_to_json(const FBlock *block) {
 
 static const char *const NOTE_KEYS[] = {"schema", "id", "title", "created_at",
                                         "updated_at", "layout", "blocks", "meta",
-                                        "groups", NULL};
+                                        "groups", "regions", NULL};
 static const char *const GROUP_KEYS[] = {"id", "block_ids", NULL};
 
 void f_group_free(FGroup *group) {
@@ -1461,6 +2036,162 @@ static FGroup *group_from_json(json_object *object) {
   return group;
 }
 
+static const char *const REGION_KEYS[] = {
+    "id",       "x",       "y",       "width",  "height",
+    "auto_height", "margin_top", "margin_right", "margin_bottom",
+    "margin_left", "padding_top", "padding_right", "padding_bottom",
+    "padding_left", "block_ids", "background", "locked", "order", NULL};
+
+FDocumentRegion *f_document_region_new(double x, double y, double width) {
+  FDocumentRegion *region = g_new0(FDocumentRegion, 1);
+  region->id = f_id_new();
+  region->x = x;
+  region->y = y;
+  region->width = width;
+  region->auto_height = true;
+  region->padding_top = 24.0;
+  region->padding_right = 24.0;
+  region->padding_bottom = 24.0;
+  region->padding_left = 24.0;
+  region->block_ids = g_ptr_array_new_with_free_func(g_free);
+  region->background = g_strdup("paper");
+  region->extra = json_object_new_object();
+  return region;
+}
+
+void f_document_region_free(FDocumentRegion *region) {
+  if (region == NULL) {
+    return;
+  }
+  g_free(region->id);
+  g_ptr_array_unref(region->block_ids);
+  g_free(region->background);
+  json_object_put(region->extra);
+  json_object_put(region->raw);
+  g_free(region);
+}
+
+static bool region_field_has_type(json_object *object, const char *key,
+                                  enum json_type type) {
+  json_object *value = NULL;
+  if (!json_object_object_get_ex(object, key, &value)) {
+    return true;
+  }
+  return value != NULL && json_object_is_type(value, type);
+}
+
+static FDocumentRegion *region_from_json(json_object *object) {
+  FDocumentRegion *region = f_document_region_new(0.0, 0.0, 720.0);
+  if (object == NULL || !json_object_is_type(object, json_type_object)) {
+    region->has_raw = true;
+    region->raw = object == NULL ? NULL : json_object_get(object);
+    return region;
+  }
+  bool valid_shape = region_field_has_type(object, "id", json_type_string) &&
+                     region_field_has_type(object, "background",
+                                           json_type_string) &&
+                     region_field_has_type(object, "auto_height",
+                                           json_type_boolean) &&
+                     region_field_has_type(object, "locked",
+                                           json_type_boolean) &&
+                     region_field_has_type(object, "block_ids",
+                                           json_type_array) &&
+                     region_field_has_type(object, "order", json_type_int);
+  static const char *const number_keys[] = {
+      "x",           "y",           "width",       "height",
+      "margin_top",  "margin_right", "margin_bottom", "margin_left",
+      "padding_top", "padding_right", "padding_bottom", "padding_left",
+      NULL};
+  for (const char *const *key = number_keys; *key != NULL; key++) {
+    json_object *value = NULL;
+    if (json_object_object_get_ex(object, *key, &value) &&
+        (value == NULL ||
+         (!json_object_is_type(value, json_type_double) &&
+          !json_object_is_type(value, json_type_int)))) {
+      valid_shape = false;
+    }
+  }
+  json_object *raw_ids = jvalue(object, "block_ids");
+  if (raw_ids != NULL && json_object_is_type(raw_ids, json_type_array)) {
+    for (size_t i = 0; i < json_object_array_length(raw_ids); i++) {
+      json_object *item = json_object_array_get_idx(raw_ids, i);
+      if (item == NULL || !json_object_is_type(item, json_type_string)) {
+        valid_shape = false;
+        break;
+      }
+    }
+  }
+  g_free(region->id);
+  region->id = jdup_string(object, "id", "");
+  region->x = f_json_double(object, "x", 0.0);
+  region->y = f_json_double(object, "y", 0.0);
+  region->width = f_json_double(object, "width", 720.0);
+  region->height = f_json_double(object, "height", 0.0);
+  region->auto_height = f_json_bool(object, "auto_height", true);
+  region->margin_top = f_json_double(object, "margin_top", 0.0);
+  region->margin_right = f_json_double(object, "margin_right", 0.0);
+  region->margin_bottom = f_json_double(object, "margin_bottom", 0.0);
+  region->margin_left = f_json_double(object, "margin_left", 0.0);
+  region->padding_top = f_json_double(object, "padding_top", 24.0);
+  region->padding_right = f_json_double(object, "padding_right", 24.0);
+  region->padding_bottom = f_json_double(object, "padding_bottom", 24.0);
+  region->padding_left = f_json_double(object, "padding_left", 24.0);
+  g_ptr_array_unref(region->block_ids);
+  region->block_ids = string_array_from_json(jvalue(object, "block_ids"));
+  g_free(region->background);
+  region->background = jdup_string(object, "background", "paper");
+  region->locked = f_json_bool(object, "locked", false);
+  region->order = f_json_int64(object, "order", 0);
+  json_object_put(region->extra);
+  region->extra = extra_fields(object, REGION_KEYS);
+  if (!valid_shape || *region->id == '\0') {
+    region->has_raw = true;
+    region->raw = json_object_get(object);
+  }
+  return region;
+}
+
+static json_object *region_to_json(const FDocumentRegion *region) {
+  if (region->has_raw) {
+    return region->raw == NULL ? NULL : json_object_get(region->raw);
+  }
+  json_object *object = json_object_new_object();
+  merge_extra(object, region->extra);
+  jset_string(object, "id", region->id);
+  json_object_object_add(object, "x", json_object_new_double(region->x));
+  json_object_object_add(object, "y", json_object_new_double(region->y));
+  json_object_object_add(object, "width",
+                         json_object_new_double(region->width));
+  json_object_object_add(object, "height",
+                         json_object_new_double(region->height));
+  json_object_object_add(object, "auto_height",
+                         json_object_new_boolean(region->auto_height));
+  json_object_object_add(object, "margin_top",
+                         json_object_new_double(region->margin_top));
+  json_object_object_add(object, "margin_right",
+                         json_object_new_double(region->margin_right));
+  json_object_object_add(object, "margin_bottom",
+                         json_object_new_double(region->margin_bottom));
+  json_object_object_add(object, "margin_left",
+                         json_object_new_double(region->margin_left));
+  json_object_object_add(object, "padding_top",
+                         json_object_new_double(region->padding_top));
+  json_object_object_add(object, "padding_right",
+                         json_object_new_double(region->padding_right));
+  json_object_object_add(object, "padding_bottom",
+                         json_object_new_double(region->padding_bottom));
+  json_object_object_add(object, "padding_left",
+                         json_object_new_double(region->padding_left));
+  json_object_object_add(object, "block_ids",
+                         string_array_to_json(region->block_ids));
+  jset_string(object, "background", region->background);
+  json_object_object_add(object, "locked",
+                         json_object_new_boolean(region->locked));
+  json_object_object_add(object, "order",
+                         json_object_new_int64(region->order));
+  return object;
+}
+
 
 static const char *const LAYOUT_KEYS[] = {"mode", "flow_width", "background",
                                           "show_grid", NULL};
@@ -1481,6 +2212,8 @@ FNote *f_note_new(const char *title) {
   note->layout.extra = json_object_new_object();
   note->blocks = g_ptr_array_new_with_free_func((GDestroyNotify)f_block_free);
   note->groups = g_ptr_array_new_with_free_func((GDestroyNotify)f_group_free);
+  note->regions =
+      g_ptr_array_new_with_free_func((GDestroyNotify)f_document_region_free);
   note->meta.tags = g_ptr_array_new_with_free_func(g_free);
   note->meta.properties = json_object_new_object();
   note->meta.extra = json_object_new_object();
@@ -1488,8 +2221,41 @@ FNote *f_note_new(const char *title) {
   return note;
 }
 
+static bool note_input_size(const char *bytes, gssize length,
+                            gsize *byte_length, GError **error) {
+  if (bytes == NULL) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "JSON vacío");
+    return false;
+  }
+  if (length >= 0) {
+    if ((guint64)length > F_MAX_NOTE_BYTES) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "La nota excede el límite de %u bytes", F_MAX_NOTE_BYTES);
+      return false;
+    }
+    *byte_length = (gsize)length;
+    return true;
+  }
+  for (gsize i = 0; i <= F_MAX_NOTE_BYTES; i++) {
+    if (bytes[i] == '\0') {
+      *byte_length = i;
+      return true;
+    }
+  }
+  g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+              "La nota excede el límite de %u bytes", F_MAX_NOTE_BYTES);
+  return false;
+}
+
+/* A raw note is bounded before invoking json-c, so even unknown nested fields
+ * cannot force an unbounded allocation during deserialization. */
+
 FNote *f_note_parse(const char *bytes, gssize length, GError **error) {
-  json_object *root = f_json_parse(bytes, length, error);
+  gsize input_length = 0;
+  if (!note_input_size(bytes, length, &input_length, error)) {
+    return NULL;
+  }
+  json_object *root = f_json_parse(bytes, (gssize)input_length, error);
   if (root == NULL) {
     return NULL;
   }
@@ -1499,8 +2265,49 @@ FNote *f_note_parse(const char *bytes, gssize length, GError **error) {
     json_object_put(root);
     return NULL;
   }
+  json_object *schema_json = NULL;
+  bool has_schema = json_object_object_get_ex(root, "schema", &schema_json);
+  gint64 schema_value = F_SCHEMA_VERSION;
+  if (has_schema &&
+      (schema_json == NULL ||
+       !json_object_is_type(schema_json, json_type_int) ||
+       (schema_value = json_object_get_int64(schema_json)) < 0 ||
+       (guint64)schema_value > F_SCHEMA_VERSION)) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Schema de nota inválido o no soportado");
+    json_object_put(root);
+    return NULL;
+  }
+  json_object *blocks = NULL;
+  bool has_blocks = json_object_object_get_ex(root, "blocks", &blocks);
+  if (has_blocks &&
+      (blocks == NULL || !json_object_is_type(blocks, json_type_array))) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "El campo blocks debe ser un array");
+    json_object_put(root);
+    return NULL;
+  }
+  if (has_blocks && json_object_array_length(blocks) > F_MAX_BLOCKS) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Demasiados bloques (máximo %u); nota no cargada",
+                F_MAX_BLOCKS);
+    json_object_put(root);
+    return NULL;
+  }
+  if (has_blocks) {
+    size_t count = json_object_array_length(blocks);
+    for (size_t i = 0; i < count; i++) {
+      json_object *block = json_object_array_get_idx(blocks, i);
+      if (block == NULL || !json_object_is_type(block, json_type_object)) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                    "El bloque %zu no es un objeto; nota no cargada", i);
+        json_object_put(root);
+        return NULL;
+      }
+    }
+  }
   FNote *note = g_new0(FNote, 1);
-  note->schema = (guint32)f_json_uint64(root, "schema", F_SCHEMA_VERSION);
+  note->schema = (guint32)schema_value;
   note->id = jdup_string(root, "id", "");
   note->title = jdup_string(root, "title", "");
   note->created_at = jdup_string(root, "created_at", "");
@@ -1514,13 +2321,30 @@ FNote *f_note_parse(const char *bytes, gssize length, GError **error) {
   note->layout.extra = extra_fields(layout, LAYOUT_KEYS);
 
   note->blocks = g_ptr_array_new_with_free_func((GDestroyNotify)f_block_free);
-  json_object *blocks = jvalue(root, "blocks");
-  if (blocks != NULL && json_object_is_type(blocks, json_type_array)) {
+  if (has_blocks) {
     size_t count = json_object_array_length(blocks);
-    for (size_t i = 0; i < count && i < F_MAX_BLOCKS; i++) {
+    for (size_t i = 0; i < count; i++) {
       g_ptr_array_add(note->blocks,
                       block_from_json(json_object_array_get_idx(blocks, i)));
     }
+  }
+
+  note->regions =
+      g_ptr_array_new_with_free_func((GDestroyNotify)f_document_region_free);
+  json_object *regions = NULL;
+  bool has_regions = json_object_object_get_ex(root, "regions", &regions);
+  if (has_regions && regions != NULL &&
+      json_object_is_type(regions, json_type_array) &&
+      json_object_array_length(regions) <= F_MAX_REGIONS) {
+    size_t count = json_object_array_length(regions);
+    for (size_t i = 0; i < count; i++) {
+      FDocumentRegion *region =
+          region_from_json(json_object_array_get_idx(regions, i));
+      g_ptr_array_add(note->regions, region);
+    }
+  } else if (has_regions) {
+    note->regions_raw = regions == NULL ? NULL : json_object_get(regions);
+    note->has_regions_raw = true;
   }
 
   note->groups = g_ptr_array_new_with_free_func((GDestroyNotify)f_group_free);
@@ -1604,6 +2428,20 @@ char *f_note_to_pretty_json(const FNote *note) {
   }
   json_object_object_add(root, "blocks", blocks);
 
+  if (note->has_regions_raw) {
+    json_object_object_add(root, "regions",
+                           note->regions_raw == NULL
+                               ? NULL
+                               : json_object_get(note->regions_raw));
+  } else if (note->regions->len > 0) {
+    json_object *regions = json_object_new_array();
+    for (guint i = 0; i < note->regions->len; i++) {
+      json_object_array_add(
+          regions, region_to_json(g_ptr_array_index(note->regions, i)));
+    }
+    json_object_object_add(root, "regions", regions);
+  }
+
   /* Groups serialized first-class, filtered like f_note_prune_groups so a
    * const serialization never emits dangling/singleton groups. */
   {
@@ -1669,6 +2507,142 @@ char *f_note_to_pretty_json(const FNote *note) {
   return text;
 }
 
+static bool validate_regions(const FNote *note, GHashTable *blocks,
+                             GError **error) {
+  if (note->has_regions_raw || note->regions == NULL ||
+      note->regions->len > F_MAX_REGIONS) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Cantidad de regiones inválida (máximo %u)", F_MAX_REGIONS);
+    return false;
+  }
+  GHashTable *region_ids =
+      g_hash_table_new(g_str_hash, g_str_equal);
+  GHashTable *members = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                               NULL);
+  bool valid = true;
+  for (guint i = 0; i < note->regions->len && valid; i++) {
+    const FDocumentRegion *region = g_ptr_array_index(note->regions, i);
+    if (region == NULL || region->has_raw || region->id == NULL ||
+        *region->id == '\0' || g_hash_table_contains(region_ids, region->id)) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "La región %u está malformada o tiene un id duplicado", i);
+      valid = false;
+      break;
+    }
+    g_hash_table_add(region_ids, region->id);
+    const double values[] = {region->x,          region->y,
+                             region->width,      region->height,
+                             region->margin_top, region->margin_right,
+                             region->margin_bottom, region->margin_left,
+                             region->padding_top, region->padding_right,
+                             region->padding_bottom, region->padding_left};
+    for (guint j = 0; j < G_N_ELEMENTS(values); j++) {
+      if (!isfinite(values[j])) {
+        valid = false;
+        break;
+      }
+    }
+    double horizontal_padding =
+        region->padding_left + region->padding_right;
+    double vertical_padding = region->padding_top + region->padding_bottom;
+    if (!valid || region->width <= 0.0 || region->height < 0.0 ||
+        !isfinite(region->x + region->width) ||
+        !isfinite(region->y + region->height) ||
+        !isfinite(horizontal_padding) || !isfinite(vertical_padding) ||
+        horizontal_padding >= region->width ||
+        (!region->auto_height && vertical_padding >= region->height) ||
+        (!region->auto_height && region->height <= 0.0) ||
+        region->margin_top < 0.0 || region->margin_right < 0.0 ||
+        region->margin_bottom < 0.0 || region->margin_left < 0.0 ||
+        region->padding_top < 0.0 || region->padding_right < 0.0 ||
+        region->padding_bottom < 0.0 || region->padding_left < 0.0 ||
+        region->background == NULL ||
+        region->block_ids == NULL) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "Geometría o contenido inválido en la región %s",
+                  region->id);
+      valid = false;
+      break;
+    }
+    for (guint j = 0; j < region->block_ids->len; j++) {
+      const char *block_id = g_ptr_array_index(region->block_ids, j);
+      if (block_id == NULL || *block_id == '\0' ||
+          !g_hash_table_contains(blocks, block_id) ||
+          g_hash_table_contains(members, block_id)) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                    "La región %s contiene una referencia ausente o duplicada",
+                    region->id);
+        valid = false;
+        break;
+      }
+      g_hash_table_add(members, g_strdup(block_id));
+    }
+  }
+  g_hash_table_destroy(region_ids);
+  g_hash_table_destroy(members);
+  return valid;
+}
+
+static bool validate_text_anchor(const FBlock *owner,
+                                 const FComposition *composition,
+                                 GHashTable *blocks, GError **error) {
+  if (!f_composition_validate(composition, error)) {
+    return false;
+  }
+  if (!composition->has_anchor) {
+    return true;
+  }
+  const FBlock *target = g_hash_table_lookup(blocks, composition->anchor.block_id);
+  if (target == NULL || target == owner || target->kind != F_BLOCK_TEXT ||
+      composition->anchor.paragraph >= target->content.text.paragraphs->len) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Anclaje de composición sin párrafo de texto válido");
+    return false;
+  }
+  FParagraph *paragraph =
+      g_ptr_array_index(target->content.text.paragraphs,
+                        composition->anchor.paragraph);
+  char *text = f_paragraph_plain_text(paragraph);
+  gsize length = strlen(text);
+  guint64 offset = composition->anchor.byte_offset;
+  bool boundary = offset <= length &&
+                  (offset == length ||
+                   (((guint8)text[offset] & 0xC0u) != 0x80u));
+  bool valid = g_utf8_validate(text, -1, NULL) && boundary;
+  g_free(text);
+  if (!valid) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "El anclaje no coincide con un límite UTF-8 del párrafo");
+    return false;
+  }
+  return true;
+}
+
+static bool validate_anchor_chain(const FBlock *block, GHashTable *blocks,
+                                  GHashTable *states, GError **error) {
+  guint state = GPOINTER_TO_UINT(g_hash_table_lookup(states, block->id));
+  if (state == 1) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Ciclo en los anclajes de composición cerca de %s", block->id);
+    return false;
+  }
+  if (state == 2) {
+    return true;
+  }
+  g_hash_table_insert(states, block->id, GUINT_TO_POINTER(1));
+  if (block->has_composition && block->composition.has_anchor) {
+    const FBlock *target =
+        g_hash_table_lookup(blocks, block->composition.anchor.block_id);
+    if (target != NULL && target->has_composition &&
+        target->composition.has_anchor &&
+        !validate_anchor_chain(target, blocks, states, error)) {
+      return false;
+    }
+  }
+  g_hash_table_insert(states, block->id, GUINT_TO_POINTER(2));
+  return true;
+}
+
 bool f_note_validate(const FNote *note, GError **error) {
   if (note == NULL) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Nota nula");
@@ -1691,13 +2665,42 @@ bool f_note_validate(const FNote *note, GError **error) {
                 F_MAX_BLOCKS);
     return false;
   }
+  GHashTable *blocks =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   for (guint i = 0; i < note->blocks->len; i++) {
     FBlock *block = g_ptr_array_index(note->blocks, i);
-    if (block->id == NULL || *block->id == '\0') {
+    if (block == NULL || block->id == NULL || *block->id == '\0' ||
+        g_hash_table_contains(blocks, block->id)) {
       g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
-                  "Bloque %u sin id", i);
+                  "Bloque %u sin id o con id duplicado", i);
+      g_hash_table_destroy(blocks);
       return false;
     }
+    g_hash_table_insert(blocks, g_strdup(block->id), block);
+  }
+  for (guint i = 0; i < note->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(note->blocks, i);
+    if (block->has_composition &&
+        !validate_text_anchor(block, &block->composition, blocks,
+                              error)) {
+      g_hash_table_destroy(blocks);
+      return false;
+    }
+  }
+  GHashTable *anchor_states = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; i < note->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(note->blocks, i);
+    if (!validate_anchor_chain(block, blocks, anchor_states, error)) {
+      g_hash_table_destroy(anchor_states);
+      g_hash_table_destroy(blocks);
+      return false;
+    }
+  }
+  g_hash_table_destroy(anchor_states);
+  bool valid_regions = validate_regions(note, blocks, error);
+  g_hash_table_destroy(blocks);
+  if (!valid_regions) {
+    return false;
   }
   return true;
 }
@@ -1715,6 +2718,8 @@ void f_note_free(FNote *note) {
   json_object_put(note->layout.extra);
   g_ptr_array_unref(note->blocks);
   g_ptr_array_unref(note->groups);
+  g_ptr_array_unref(note->regions);
+  json_object_put(note->regions_raw);
   g_ptr_array_unref(note->meta.tags);
   json_object_put(note->meta.properties);
   json_object_put(note->meta.extra);
@@ -1733,6 +2738,24 @@ FGroup *f_note_group_for_block(FNote *note, const char *block_id) {
     for (guint i = 0; i < group->block_ids->len; i++) {
       if (strcmp(g_ptr_array_index(group->block_ids, i), block_id) == 0) {
         return group;
+      }
+    }
+  }
+  return NULL;
+}
+
+FDocumentRegion *f_note_region_for_block(FNote *note, const char *block_id) {
+  if (note == NULL || block_id == NULL || note->regions == NULL) {
+    return NULL;
+  }
+  for (guint r = 0; r < note->regions->len; r++) {
+    FDocumentRegion *region = g_ptr_array_index(note->regions, r);
+    if (region == NULL || region->block_ids == NULL) {
+      continue;
+    }
+    for (guint i = 0; i < region->block_ids->len; i++) {
+      if (g_strcmp0(g_ptr_array_index(region->block_ids, i), block_id) == 0) {
+        return region;
       }
     }
   }

@@ -1,6 +1,6 @@
 # Estado del proyecto (continuidad)
 
-> Última actualización: 2026-12-11 (1.0.1: texto enriquecido completo,
+> Estado base documentado: 2026-12-11 (1.0.1: texto enriquecido completo,
 > renombrado de diarios verificado, duplicación de grupos, instalación
 > real con pacman).
 > barra de formato, tema de plugins ABI 2, diarios DST/backfill, WebKit
@@ -8,11 +8,45 @@
 
 ## En una línea
 
-Folio C está completo en `/root/Develop/C/Notas`: app nativa de notas sobre
-lienzo en C11 + GTK4/X11, bóveda JSON compatible bidireccionalmente con el
-original Rust (verificado hoy con el oráculo recompilado), plugins nativos
-aislados por proceso y 19/19 suites en verde en build normal y con
-ASan/UBSan. El proyecto Rust en `/root/Develop/Rust/Notas` queda intacto.
+Folio C 1.0.2 es la base estable protegida. En `develop/document-canvas` sigue
+el trabajo experimental Folio 2.0; los cambios descritos abajo no demuestran
+todavía compatibilidad funcional de estos campos nuevos con la versión Rust
+antigua ni una experiencia de edición visual conectada. El proyecto Rust en
+`/root/Develop/Rust/Notas` permanece intacto.
+
+## Continuación Folio 2.0 (desde `d6722973f2b88c4f5eef0f65e062f61330e0418b`)
+
+Estado de este hito: modelo y primitivas de composición en desarrollo, sin
+publicar una versión estable. Implementado y probado en el modelo C:
+
+- `FComposition` opcional y común a tipos de bloque: modos de flujo, inline,
+  ancho completo, floats, libre y overlay; posición, capa, dimensiones,
+  límites, margen de exclusión y anclaje por bloque/párrafo/byte UTF-8.
+- `FDocumentRegion` persistente con ID, coordenadas mundiales, anchura/altura,
+  auto-altura, márgenes, padding, miembros, fondo, bloqueo y orden.
+- Validación de IDs/referencias únicas, dimensiones finitas, pertenencia única,
+  anclajes a texto y límites UTF-8; estructuras regionales malformadas quedan
+  preservadas sin poder guardarse como modelo válido.
+- Geometría de línea contra múltiples exclusiones y un compositor Pango que
+  genera fragmentos/rangos de bytes, atributos, caret y selección con orden RTL.
+- Rechazo seguro de notas con schema/arrays fuera de límite y preservación raw
+  de tablas, regiones y schemas anidados no interpretables; 20/20 suites
+  normales y 20/20 ASan/UBSan.
+- El guardado valida y aplica el límite serializado antes de versionar; crea el
+  snapshot previo antes de reemplazar la nota, no elimina revisiones
+  automáticamente y restaura timestamps si falla el guardado. Un fallo al
+  preparar la copia previa impide sobrescribir el documento.
+
+Límite explícito: `layout.c`, `render/text.c`, `canvas.c` y el overlay
+`GtkTextView` todavía no usan este compositor. No se ha demostrado reflujo de
+imagen en la aplicación, edición continua sobre el mismo layout, cambio de
+anchura de regiones visible, round-trip funcional desde la versión Rust
+anterior, ni navegación/ergonomía por interacción gráfica. No editar bóvedas
+personales con el esquema experimental; usar únicamente fixtures sintéticos.
+El bidi mixto que cruza fragmentos y la verificación dinámica de fugas con
+LeakSanitizer siguen pendientes.
+La cola completa y sus criterios de salida viven en
+`docs/FOLIO_2_0_ROADMAP.md`.
 
 ## Hecho y verificado (resumen)
 
@@ -56,6 +90,8 @@ span al editar texto; duplicar sin grupo espejo; flatpak no incluido.
 ## Cómo reanudar
 
 1. Lee este archivo e `IMPLEMENTATION_STATUS.md`.
-2. `FEATURE_PARITY.md` dice qué existe y en qué estado.
-3. `meson setup build && ninja -C build && meson test -C build`.
-4. No modifiques `/root/Develop/Rust/Notas`: es la referencia histórica.
+2. Lee `FOLIO_2_0_ROADMAP.md`, `DOCUMENT_CANVAS_AUDIT.md` y `FEATURE_PARITY.md`.
+3. La base acordada es `develop/document-canvas` en `d672297`; no sobrescribas
+   `v1.0.2` ni `build-asan`/`build-perf`.
+4. Usa fixtures de prueba/copias; no pruebes migraciones con bóvedas personales.
+5. No modifiques `/root/Develop/Rust/Notas`: es la referencia histórica.

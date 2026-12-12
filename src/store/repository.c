@@ -252,44 +252,94 @@ static char *last_order_key(FBook *book) {
   return last;
 }
 
-static void snapshot_version(FRepository *repository, const char *path,
-                             const char *note_id) {
+typedef struct {
+  char *staging_path;
+  char *version_path;
+} FVersionSnapshot;
+
+static bool snapshot_version_stage(FRepository *repository, const char *path,
+                                   const char *note_id,
+                                   FVersionSnapshot *snapshot,
+                                   GError **error) {
+  memset(snapshot, 0, sizeof(*snapshot));
   if (!g_file_test(path, G_FILE_TEST_EXISTS)) {
-    return;
+    return true;
   }
   char *folio = f_vault_folio_dir(repository->vault);
   char *versions = g_build_filename(folio, "versions", note_id, NULL);
   g_free(folio);
-  if (g_mkdir_with_parents(versions, 0755) == 0) {
-    char *stamp = stamp_now();
-    char *suffix = f_id_new();
-    char *target = g_strdup_printf("%s/%s-%s", versions, stamp, suffix);
-    g_free(suffix);
-    g_free(stamp);
-    GError *local = NULL;
-    if (!f_link_or_copy(path, target, &local)) {
-      g_clear_error(&local);
-    }
-    g_free(target);
-    /* Keep the 20 most recent versions. */
-    GDir *dir = g_dir_open(versions, 0, NULL);
-    if (dir != NULL) {
-      GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
-      const char *name = NULL;
-      while ((name = g_dir_read_name(dir)) != NULL) {
-        g_ptr_array_add(names, g_strdup(name));
-      }
-      g_dir_close(dir);
-      g_ptr_array_sort(names, (GCompareFunc)g_strcmp0);
-      for (guint i = 0; i + 20 < names->len; i++) {
-        char *old = g_build_filename(versions, g_ptr_array_index(names, i), NULL);
-        g_unlink(old);
-        g_free(old);
-      }
-      g_ptr_array_unref(names);
-    }
+  if (!f_ensure_dir(versions, error)) {
+    g_free(versions);
+    return false;
+  }
+  char *stamp = stamp_now();
+  char *suffix = f_id_new();
+  snapshot->staging_path = g_strdup_printf("%s/.pending-%s", versions, suffix);
+  snapshot->version_path = g_strdup_printf("%s/%s-%s", versions, stamp, suffix);
+  g_free(suffix);
+  g_free(stamp);
+  if (!f_link_or_copy(path, snapshot->staging_path, error)) {
+    g_unlink(snapshot->staging_path);
+    g_clear_pointer(&snapshot->staging_path, g_free);
+    g_clear_pointer(&snapshot->version_path, g_free);
+    g_free(versions);
+    return false;
   }
   g_free(versions);
+  return true;
+}
+
+static bool snapshot_version_commit(FVersionSnapshot *snapshot,
+                                    GError **error) {
+  if (snapshot->staging_path == NULL || snapshot->version_path == NULL) {
+    return true;
+  }
+  if (g_rename(snapshot->staging_path, snapshot->version_path) != 0) {
+    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+                "No se pudo finalizar snapshot %s: %s",
+                snapshot->version_path, g_strerror(errno));
+    return false;
+  }
+  g_free(snapshot->staging_path);
+  snapshot->staging_path = NULL;
+  return true;
+}
+
+static void snapshot_version_discard(FVersionSnapshot *snapshot) {
+  if (snapshot->staging_path != NULL) {
+    g_unlink(snapshot->staging_path);
+  }
+}
+
+static void snapshot_version_rollback(FVersionSnapshot *snapshot) {
+  snapshot_version_discard(snapshot);
+  if (snapshot->staging_path == NULL && snapshot->version_path != NULL &&
+      g_unlink(snapshot->version_path) != 0 && errno != ENOENT) {
+    g_warning("No se pudo retirar snapshot no confirmado %s: %s",
+              snapshot->version_path, g_strerror(errno));
+  }
+}
+
+static void snapshot_version_clear(FVersionSnapshot *snapshot) {
+  g_free(snapshot->staging_path);
+  g_free(snapshot->version_path);
+  memset(snapshot, 0, sizeof(*snapshot));
+}
+
+static bool vault_file_equals_string(FVault *vault, const char *path,
+                                     const char *expected) {
+  GError *local = NULL;
+  gsize length = 0;
+  char *bytes = f_vault_read_bytes(vault, path, &length, &local);
+  g_clear_error(&local);
+  if (bytes == NULL) {
+    return false;
+  }
+  gsize expected_length = strlen(expected);
+  bool equal = length == expected_length &&
+               memcmp(bytes, expected, expected_length) == 0;
+  g_free(bytes);
+  return equal;
 }
 
 static void update_index(FRepository *repository, FBook *book, const char *path,
@@ -308,28 +358,60 @@ static void update_index(FRepository *repository, FBook *book, const char *path,
 static bool save_note_with_key(FRepository *repository, FBook *book,
                                FNote *note, const char *order_key,
                                GError **error) {
+  if (!f_note_validate(note, error)) {
+    return false;
+  }
+  char *previous_updated_at = g_strdup(note->updated_at);
+  f_note_touch(note);
+  char *json = f_note_to_pretty_json(note);
+  if (strlen(json) > F_MAX_NOTE_BYTES) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "La nota serializada excede el límite de %u bytes",
+                F_MAX_NOTE_BYTES);
+    g_free(note->updated_at);
+    note->updated_at = previous_updated_at;
+    g_free(json);
+    return false;
+  }
   char *notes_dir = f_book_notes_dir(book);
   if (!f_ensure_dir(notes_dir, error)) {
+    g_free(note->updated_at);
+    note->updated_at = previous_updated_at;
+    g_free(json);
     g_free(notes_dir);
     return false;
   }
   char *path = g_strdup_printf("%s/%s_%s.json", notes_dir, order_key, note->id);
   char *previous = find_note_path(book, note->id, NULL);
+  FVersionSnapshot snapshot = {0};
   if (previous != NULL) {
-    snapshot_version(repository, previous, note->id);
-    g_free(previous);
+    bool staged = snapshot_version_stage(repository, previous, note->id,
+                                         &snapshot, error);
+    if (!staged || !snapshot_version_commit(&snapshot, error)) {
+      snapshot_version_discard(&snapshot);
+      snapshot_version_clear(&snapshot);
+      g_free(note->updated_at);
+      note->updated_at = previous_updated_at;
+      g_free(previous);
+      g_free(json);
+      g_free(path);
+      g_free(notes_dir);
+      return false;
+    }
   }
-  if (!f_note_validate(note, error)) {
-    g_free(path);
-    g_free(notes_dir);
-    return false;
-  }
-  char *json = f_note_to_pretty_json(note);
+  g_free(previous);
   bool ok = f_vault_write_string(repository->vault, path, json, error);
-  g_free(json);
-  if (ok) {
+  bool committed = ok || vault_file_equals_string(repository->vault, path, json);
+  if (committed) {
     update_index(repository, book, path, order_key, note);
+    g_free(previous_updated_at);
+  } else {
+    snapshot_version_rollback(&snapshot);
+    g_free(note->updated_at);
+    note->updated_at = previous_updated_at;
   }
+  g_free(json);
+  snapshot_version_clear(&snapshot);
   g_free(path);
   g_free(notes_dir);
   return ok;
@@ -385,6 +467,9 @@ bool f_repository_save_note(FRepository *repository, const char *book_id,
                 book_id);
     return false;
   }
+  if (!f_note_validate(note, error)) {
+    return false;
+  }
   char *order_key = NULL;
   char *path = find_note_path(book, note->id, &order_key);
   if (path == NULL) {
@@ -396,7 +481,6 @@ bool f_repository_save_note(FRepository *repository, const char *book_id,
     }
   }
   g_free(path);
-  f_note_touch(note);
   bool ok = save_note_with_key(repository, book, note, order_key, error);
   g_free(order_key);
   return ok;
@@ -419,7 +503,6 @@ FNote *f_repository_create_note(FRepository *repository, const char *book_id,
   if (order_key == NULL) {
     order_key = g_strdup(F_ORDER_FIRST_KEY);
   }
-  f_note_touch(note);
   bool ok = save_note_with_key(repository, book, note, order_key, error);
   g_free(order_key);
   if (!ok) {

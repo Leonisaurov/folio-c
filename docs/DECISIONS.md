@@ -182,3 +182,25 @@ en modo oscuro. Se añade `FolioPluginTheme` como último campo de
 como `block.theme` en Lua y como imports `folio_theme_*` en WASM. La clave
 de caché de renders incluye `dark`; `notify::dark` repinta en vivo.
 
+## D-024 · Contrato experimental de composición y regiones (Folio 2.0)
+2026-12-11. Se añade en C un `FComposition` opcional y común a todos los
+bloques, separado del `FPlacement` legado, y una lista top-level de
+`FDocumentRegion` con coordenadas de mundo y membresía explícita por ID. Los
+anclajes de texto identifican bloque, párrafo y offset de bytes UTF-8; la
+composición Pango devuelve rangos de texto que también alimentan caret y
+selección. Motivo: construir el fundamento del motor sin añadir excepciones
+por tipo de objeto ni reconstruir Folio completo. Consecuencia: el esquema
+permanece experimental en versión 1 y el motor aún no está conectado al
+canvas/editor. El round-trip C se prueba con fixtures sintéticos; no se afirma
+compatibilidad funcional con el Rust antiguo hasta probar lectura, edición y
+reescritura allí, sin abrir bóvedas personales. Véase `FOLIO_2_0_ROADMAP.md`.
+
+## D-025 · Retención no destructiva del historial de notas
+2026-12-12. Los snapshots previos a cada guardado se conservan sin poda
+automática; un límite fijo de veinte revisiones eliminaba historial válido sin
+consentimiento. La copia se finaliza antes de reemplazar la nota; si no puede
+prepararse o finalizarse, el guardado se aborta, y si la escritura falla se
+retira el snapshot de esa transacción. Consecuencia: el historial puede crecer
+con el tiempo; cualquier futura política de espacio debe ser explícita y
+recuperable, no borrar revisiones silenciosamente.
+

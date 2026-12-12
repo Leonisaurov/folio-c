@@ -48,30 +48,30 @@ flujo. Bloques libres conservan clic=seleccionar, doble=c editar.
 
 ### H2 · Composición binaria FLOW/FREE; sin ajuste de texto real (crítica)
 
-`FPlacementKind` solo vale `FLOW|FREE` (`src/core/model.h:181`); el layout
-apila una única columna midiendo cada bloque de forma independiente
-(`src/layout/layout.c:255-303`). No existen flotante izquierda/derecha,
-en línea, ancho completo como modo de participación ni incrustado con ajuste
-alrededor, y el motor actual **no puede** producir reflujo de líneas
-alrededor de un objeto: medir por bloque no fragmenta líneas. Simularlo con
-cajas alrededor queda descartado por el encargo.
+`FPlacementKind` legado sigue valiendo `FLOW|FREE`; `layout.c` aún apila una
+columna midiendo cada bloque independientemente. En esta continuación se
+añadió el contrato opcional `FComposition` común a los bloques y una primitiva
+Pango (`src/layout/text_composition.c`) que crea fragmentos con rangos UTF-8,
+atributos, cursor y rectángulos de selección, además de calcular intervalos
+contra varias exclusiones. Esto **todavía no produce ajuste en la aplicación**:
+el canvas, `render/text.c` y `GtkTextView` no consumen el nuevo compositor y
+no existe paridad visual mientras se edita.
 
-**Pendiente (Etapa 3)**: motor de texto con fragmentación de líneas por
-intervalos libres (obstáculos rectangulares), anclajes y modalidades de
-participación persistidas sin romper el esquema 1 (miembros en campos
-top-level, precedente `groups`, `src/core/model.h:259-269`; nunca en
-`placement` de un FLOW, que Rust puede reescribir perdiéndolo). Es el cambio
-profundo del proyecto; esta entrega no lo toca y no lo afirma hecho.
+**Parcial (Etapa 1/3)**: contrato/serialización/validación y el compositor
+Pango tienen pruebas unitarias sintéticas. Pendiente conectar el árbol y el
+reflujo incremental al render/editor existentes, validar selección/IME y
+escritura continua con interacciones gráficas, e integrar imágenes como
+primer objeto real. No se simula el ajuste con cuadros de texto separados.
 
 ### H3 · No hay regiones de documento (alta)
 
-La nota tiene una sola columna (`layout.flow_width`); no hay marcos con
-posición/tamaño/fondo propios, ni mover una región con su contenido, ni
-múltiples documentos por canvas. La columna en flujo es el embrión (región
-implícita 0). **Pendiente (Etapa 3–4)** con el mismo constraint de
-persistencia de H2; prueba de compatibilidad añadida en `test_model`
-(las claves top-level desconocidas `regions`/`groups` sobreviven al
-round-trip, como ya ocurría con `groups`).
+La nota todavía se dibuja como una sola columna. Ahora el modelo C puede
+persistir `FDocumentRegion` (posición/tamaño, auto-altura, márgenes, padding,
+miembros por ID, fondo, bloqueo y orden) y valida IDs/referencias únicas. No
+hay aún render, movimiento conjunto, reflujo por ancho, duplicación ni
+navegación de múltiples regiones en la app. El round-trip sintético C está
+probado; compatibilidad funcional de edición con Rust antiguo no está
+demostrada. **Parcial (Etapa 1); interacción y navegación pendientes (Etapa 4).**
 
 ### H4 · No hay layouts contenedores (alta)
 
@@ -126,27 +126,59 @@ del modelo (libre puede superponerse, z ordena); el encuadre inicial es
 defecto de navegación. **Pendiente (Etapa 4)**: encuadrar/centrar región y
 navegación entre regiones; no se toca en esta entrega.
 
-### H10 · Compatibilidad de bóvedas (sin cambios en esta entrega)
+### H10 · Compatibilidad de bóvedas
 
-Ningún campo nuevo en esta entrega: el JSON resultante conserva
-`placement.kind="flow"` para el texto del documento y ningún campo extra.
-Las bóvedas anteriores abren igual; las notas nuevas de 1.0.2 ya traían el
-bloque sembrado. Para las fases futuras rige la regla de H2/H3 (top-level
-versionado tipo `groups`, degradación documentada en Rust 1.0.2: preserva
-lo desconocido, lo ignora).
+`composition` (dentro de cada bloque) y `regions` (top-level) son campos
+aditivos experimentales en notas schema 1. Las pruebas actuales demuestran
+round-trip y rechazo de referencias inválidas **en C**, no que Rust 1.0.2
+pueda abrir, editar y reescribirlos preservándolos coherentemente. No se
+declara compatibilidad funcional bidireccional ni se modifica el Rust original.
+Hasta ejecutar ese oráculo con notas sintéticas, no usar las nuevas
+estructuras en bóvedas personales ni guardar esas notas desde un lector
+antiguo; la recuperación segura de los campos desconocidos sigue siendo una
+puerta obligatoria de entrega.
 
 ## Estado por etapas del encargo
 
 | Etapa | Contenido | Estado |
 |---|---|---|
 | 0 | Auditoría crítica + línea base visual + Junie | **Hecha** (este documento) |
-| 1 | Fundamentos: regiones/modelo de composición | Diseño y compatibilidad probada; motor pendiente (H2/H3) |
-| 2 | Escritura natural sin crear bloques a mano | **Esta entrega** (verificar §Evidencia) |
-| 3 | Composición enriquecida y ajuste de texto real | Pendiente |
+| 1 | Fundamentos: regiones/modelo de composición | **Parcial**: modelo, validación y round-trip C; compatibilidad antigua pendiente |
+| 2 | Escritura natural sin crear bloques a mano | Base `d672297`; avance de escritura inmediata ya verificado, no equivale a documento continuo |
+| 3 | Composición enriquecida y ajuste de texto real | **Parcial**: geometría + Pango fragmentado probado; integración UI/editor pendiente |
 | 4 | Libertad espacial: multi-región, encuadre, guías | Pendiente (H9) |
 | 5 | Layouts y plugins como ciudadanos | Pendiente (H4) |
 | 6 | Interfaz contextual y fondos | Pendiente (H5) |
-| 7 | Optimización y validación completa | Pendiente; tests del módulo tocado en esta entrega |
+| 7 | Optimización y validación completa | **Parcial**: suites 20/20 normal y ASan/UBSan; línea base de rendimiento, auditoría visual y validación de entrega pendientes |
+
+## Evidencia del hito de fundamentos (2026-12-11)
+
+`tests/unit/test_model` (26/26) y `tests/unit/test_composition` (9/9) pasan
+con ASan/UBSan activos y `ASAN_OPTIONS=detect_leaks=0`, según D-014. Las suites
+completas Meson pasan 20/20 tanto en `build-perf` (release) como en
+`build-asan`. Incluyen serialización regional, referencias inválidas, anclajes
+en límites UTF-8/grafema, tablas/celdas y schemas sobredimensionados,
+intervalos múltiples, texto enriquecido, Pango RTL, caret/selección y avance
+cuando una exclusión bloquea una línea completa. `test_store` comprueba además
+que el rechazo por referencias inválidas, tamaño excedido o fallo de I/O no
+altera bytes, timestamp ni el número de snapshots, y que 22 revisiones
+sintéticas sobreviven al guardado sin poda automática. Si no puede prepararse
+el snapshot previo, el guardado se aborta antes de reemplazar la nota; un fallo
+de escritura retira el snapshot no confirmado.
+
+La revisión adversarial de Junie está archivada en
+`artifacts/reviews/junie-folio-2-composition-2026-12-11.json`,
+`artifacts/reviews/junie-folio-2-followup-2026-12-11.json`,
+`artifacts/reviews/junie-folio-2-followup-postfix-2026-12-11.json` y
+`artifacts/reviews/junie-folio-2-postfix-2026-12-11.json`. Los tests
+sintéticos reprodujeron y se usaron para corregir truncamiento de bloques y
+schema, límites de regiones/tablas/celdas, fuga de ownership de región, schema
+de plugin, graphemes, glifos anchos y byte limit. Sigue sin resolverse el
+contexto bidi cuando una secuencia mixta cruza fragmentos. LeakSanitizer no
+pudo evaluar fugas por incompatibilidad con `ptrace`; ASan/UBSan sí pasaron.
+Son pruebas de motor/modelo, no de la aplicación: no hay nuevas capturas,
+vídeos ni auditoría visual porque el compositor aún no está conectado al
+canvas/editor.
 
 ## Evidencia (Etapa 2 verificada)
 
