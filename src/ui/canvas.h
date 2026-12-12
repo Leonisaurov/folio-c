@@ -90,6 +90,8 @@ bool f_canvas_group_selection(FCanvas *canvas);
 bool f_canvas_ungroup_selection(FCanvas *canvas);
 bool f_canvas_selection_is_group(FCanvas *canvas);
 void f_canvas_recompose(FCanvas *canvas);
+/* Adjusts the single supported document region and reflows its flow blocks. */
+bool f_canvas_adjust_document_width(FCanvas *canvas, double delta);
 void f_canvas_align_selection(FCanvas *canvas, int alignment);
 void f_canvas_begin_edit(FCanvas *canvas, const char *block_id);
 void f_canvas_begin_edit_direct(FCanvas *canvas, const char *block_id);

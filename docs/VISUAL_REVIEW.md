@@ -225,12 +225,28 @@ del bloque mientras se edita (cubre temporalmente contenido vecino, que
 reaparece al confirmar) y los popovers tapan parte del texto mientras
 están abiertos (patrón estándar, se cierran al aplicar).
 
-## Hito de fundamentos Folio 2.0 (2026-12-11)
+## Hitos de fundamentos e integración de región Folio 2.0 (2026-12-11/12)
 
-No se generaron capturas nuevas ni se ejecutó una auditoría visual de
-interacción para este hito: el nuevo compositor Pango todavía no está conectado
-al canvas/editor, por lo que las capturas históricas no serían evidencia de
-reflujo ni de edición continua. Las pruebas actuales son unitarias y usan
-modelos sintéticos. La revisión visual/ergonómica queda como puerta obligatoria
-tras la integración del primer objeto en `FOLIO_2_0_ROADMAP.md`; no se fabrican
-imágenes ni se atribuye al Junie visual una validación inexistente.
+Capturas gráficas reales, generadas por `tests/e2e/run.sh` con Xvfb, en
+`artifacts/visual/region-integration/`: nota creada desde la interfaz, editor
+activo con cursor, región tras cambiar ancho, estado sin overlay y reapertura.
+`region-width-reflow.gif` se compuso con esos frames reales antes/después.
+La secuencia crea y escribe texto mediante eventos GTK, amplía la región de 768
+a 848 px, continúa escribiendo, guarda, cierra y vuelve a abrir; el E2E comprueba
+los datos guardados.
+No se modificó manualmente el JSON de esa nota.
+
+Observaciones propias contrastadas:
+
+- El cambio de ancho invalida y recalcula el flujo; las capturas muestran los
+  párrafos y el caret antes/después, pero no se ejecutó una comparación
+  pixel-perfect ni se probó composición con exclusiones. El editor permanece
+  GTK nativo para IME/portapapeles y el overlay crece durante edición sin
+  cambiar la altura persistida de la región.
+- La región se ve limpia sin el editor contextual; los controles de anchura
+  están en la barra general y no se dibujan sobre cada bloque.
+- La integración no valida todavía ajuste alrededor de imágenes: no existen
+  objetos/exclusiones conectados a la edición, por lo que no se atribuyen
+  capturas de flotación, movimiento de imagen ni selección alrededor de objeto.
+- Junie no tuvo un auditor gráfico externo disponible en esta ejecución; esta
+  evidencia no se presenta como certificación adversarial independiente.

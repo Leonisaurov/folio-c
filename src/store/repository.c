@@ -497,6 +497,10 @@ FNote *f_repository_create_note(FRepository *repository, const char *book_id,
   FNote *note = f_note_new(title == NULL ? "" : title);
   FBlock *block = f_block_text("");
   g_ptr_array_add(note->blocks, block);
+  FDocumentRegion *region = f_document_region_new(
+      0.0, 0.0, note->layout.flow_width + 48.0);
+  g_ptr_array_add(region->block_ids, g_strdup(block->id));
+  g_ptr_array_add(note->regions, region);
   char *last = last_order_key(book);
   char *order_key = f_order_key_after(last);
   g_free(last);

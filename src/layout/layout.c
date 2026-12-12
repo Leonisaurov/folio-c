@@ -243,7 +243,7 @@ void f_block_box_free(FBlockBox *box) {
 }
 
 FFlowOptions f_flow_options_default(void) {
-  FFlowOptions options = {F_LAYOUT_DEFAULT_GAP, 0, 0};
+  FFlowOptions options = {F_LAYOUT_DEFAULT_GAP, 0, 0, 0};
   return options;
 }
 
@@ -259,6 +259,9 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
   layout->by_id = g_hash_table_new(g_str_hash, g_str_equal);
   layout->grid = f_spatial_grid_new(512.0);
   layout->flow_width = note == NULL ? 720.0 : MAX(note->layout.flow_width, 80.0);
+  if (isfinite(options.flow_width) && options.flow_width >= 80.0) {
+    layout->flow_width = options.flow_width;
+  }
   double y = options.top;
   bool any = false;
   FRect bbox = f_rect(0, 0, layout->flow_width, 0);
@@ -299,6 +302,8 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
   }
   layout->bbox = any ? bbox : f_rect(0, 0, layout->flow_width, 0);
   layout->flow_height = MAX(y - options.gap - options.top, 0.0);
+  layout->flow_bbox =
+      f_rect(options.left, options.top, layout->flow_width, layout->flow_height);
   return layout;
 }
 
@@ -324,7 +329,7 @@ FRect f_layout_flow_bbox(const FLayout *layout) {
   if (layout == NULL) {
     return f_rect(0, 0, 0, 0);
   }
-  return f_rect(0, 0, layout->flow_width, layout->flow_height);
+  return layout->flow_bbox;
 }
 
 FBlockBox *f_layout_hit_test(const FLayout *layout, FPoint world) {

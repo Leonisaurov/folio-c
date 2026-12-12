@@ -14,6 +14,8 @@ typedef void (*FEditorDoneFunc)(FEditor *editor, gpointer user_data,
 
 FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data);
 GtkWidget *f_editor_widget(FEditor *editor);
+int f_editor_toolbar_height(FEditor *editor);
+void f_editor_set_extent(FEditor *editor, int width, double content_height);
 
 /* When enabled, Escape commits instead of cancelling. */
 void f_editor_set_escape_commits(FEditor *editor, bool commits);

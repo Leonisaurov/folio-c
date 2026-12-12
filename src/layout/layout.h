@@ -76,6 +76,7 @@ typedef struct {
   GPtrArray *boxes;    /* FBlockBox*, insertion order */
   GHashTable *by_id;   /* id -> FBlockBox* (borrowed) */
   FRect bbox;
+  FRect flow_bbox;
   double flow_width;
   double flow_height;
   FSpatialGrid *grid;
@@ -85,6 +86,7 @@ typedef struct {
   double gap;
   double top;
   double left;
+  double flow_width; /* 0 uses the note's legacy width */
 } FFlowOptions;
 
 FFlowOptions f_flow_options_default(void);

@@ -263,7 +263,7 @@ static void test_rejected_note_save_has_no_side_effects(void) {
   g_assert_cmpstr(note->updated_at, ==, updated_at_before);
   g_assert_cmpuint(directory_entry_count(versions), ==, versions_before);
 
-  g_ptr_array_remove_index(note->regions, 0);
+  g_ptr_array_remove_index(note->regions, note->regions->len - 1);
   FBlock *text_block = g_ptr_array_index(note->blocks, 0);
   FParagraph *paragraph = g_ptr_array_index(text_block->content.text.paragraphs, 0);
   FSpan *span = g_ptr_array_index(paragraph->spans, 0);

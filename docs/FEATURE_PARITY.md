@@ -245,15 +245,15 @@ implica que las capacidades pendientes existan en la aplicación.
 
 | Capacidad Folio 2.0 | Estado | Evidencia y límite |
 |---|---|---|
-| Contrato común de composición por bloque | Parcial | `FComposition`: modos, posición, capa, dimensiones, restricciones, margen y anclaje; no se consume aún en el canvas |
-| Documento multi-región persistente | Parcial | `FDocumentRegion` y validación/round-trip sintético C; no hay render, interacción, duplicación ni encuadre |
-| Geometría de línea frente a objetos | Parcial | Resta y fusiona exclusiones, mide bandas y produce intervalos disponibles; solo núcleo de layout |
-| Texto Unicode/Pango en fragmentos | Parcial | Layouts Pango, atributos byte-ranged, rangos de composición y RTL inicial; no cubre aún continuidad bidi entre fragmentos ni input de edición GTK |
-| Mapeo caret/selección | Parcial | API de cursor y rangos visuales por fragmento con pruebas; sin integración con el `GtkTextView` activo |
+| Contrato común de composición por bloque | Parcial | `FComposition` está validado y persiste modos/anclajes, pero aún no gobierna imágenes ni exclusiones en el canvas |
+| Región inicial interactiva | Parcial | Nota nueva con región persistente; se renderiza/encuadra y `Ancho −/+` provoca reflujo y sobrevive a reabrir; falta multi-región |
+| Geometría de línea frente a objetos | Parcial | El compositor mide sin exclusiones y Cairo dibuja con Pango equivalente; API de fragmentación resta regiones, aún sin objetos de UI conectados |
+| Texto Unicode/Pango en fragmentos | Parcial | El renderer usa shaping Pango; el editor conserva `GtkTextView` nativo y escala alineada; bidi mixto entre fragmentos pendiente |
+| Mapeo caret/selección | Parcial | El cursor/selección de edición sigue siendo GTK; API de composición tiene pruebas, pero aún no gobierna edición con exclusiones |
 | Ajuste real de imagen en el documento | Pendiente | Falta anclar/renderizar la imagen y compartir exactamente el mismo layout en edición |
 | Continuidad teclado/portapapeles/deshacer | Pendiente | La UI actual conserva el editor anterior por bloques; falta un flujo lógico único |
 | Compatibilidad Rust 1.0.2 con campos nuevos | Pendiente | Aún no se ejecutó lector-escritor Rust sobre copias de fixtures sintéticos |
-| Capturas/interacciones Junie de Folio 2.0 | Pendiente | El nuevo compositor no está conectado a la UI; no se inventan capturas |
+| Capturas/interacciones de Folio 2.0 | Parcial | `artifacts/visual/region-integration/`: escritura real, ancho anterior/posterior, estados y reapertura, más `region-width-reflow.gif`; falta demo de objetos flotantes y auditoría visual externa |
 
 La cola completa y sus puertas de aceptación se conserva en
 `docs/FOLIO_2_0_ROADMAP.md`.

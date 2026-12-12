@@ -2762,6 +2762,24 @@ FDocumentRegion *f_note_region_for_block(FNote *note, const char *block_id) {
   return NULL;
 }
 
+void f_note_prune_regions(FNote *note) {
+  if (note == NULL || note->regions == NULL) {
+    return;
+  }
+  for (guint r = 0; r < note->regions->len; r++) {
+    FDocumentRegion *region = g_ptr_array_index(note->regions, r);
+    if (region == NULL || region->has_raw || region->block_ids == NULL) {
+      continue;
+    }
+    for (gint i = (gint)region->block_ids->len - 1; i >= 0; i--) {
+      const char *block_id = g_ptr_array_index(region->block_ids, (guint)i);
+      if (f_note_block_by_id(note, block_id) == NULL) {
+        g_ptr_array_remove_index(region->block_ids, (guint)i);
+      }
+    }
+  }
+}
+
 void f_note_prune_groups(FNote *note) {
   if (note == NULL || note->groups == NULL) {
     return;

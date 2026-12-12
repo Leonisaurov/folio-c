@@ -400,6 +400,7 @@ GPtrArray *f_note_referenced_assets(const FNote *note); /* char* */
  * block is gone, duplicates, and groups shrunk below two members. */
 FGroup *f_note_group_for_block(FNote *note, const char *block_id);
 FDocumentRegion *f_note_region_for_block(FNote *note, const char *block_id);
+void f_note_prune_regions(FNote *note);
 char *f_note_create_group(FNote *note, GPtrArray *block_ids /* char* */);
 bool f_note_remove_group(FNote *note, const char *group_id);
 void f_note_prune_groups(FNote *note);

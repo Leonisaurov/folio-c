@@ -90,11 +90,29 @@ int main(int argc, char **argv) {
   FNote *note = f_repository_load_note(repository, book_id, note_id, &error);
   g_assert_no_error(error);
   g_assert_nonnull(note);
+  g_assert_cmpuint(note->regions->len, ==, 1);
+  FDocumentRegion *document = g_ptr_array_index(note->regions, 0);
+  g_assert_cmpuint(document->block_ids->len, ==, 1);
+  double original_region_width = document->width;
 
   FCanvas *canvas = f_canvas_new();
   f_canvas_set_note(canvas, note);
+  g_assert_true(f_canvas_adjust_document_width(canvas, 80.0));
+  document = g_ptr_array_index(note->regions, 0);
+  g_assert_cmpfloat(document->width, ==, original_region_width + 80.0);
+  g_assert_cmpfloat(note->layout.flow_width, ==,
+                    original_region_width + 80.0 - 48.0);
+  f_canvas_undo(canvas);
+  document = g_ptr_array_index(note->regions, 0);
+  g_assert_cmpfloat(document->width, ==, original_region_width);
+  f_canvas_redo(canvas);
+  document = g_ptr_array_index(note->regions, 0);
+  g_assert_cmpfloat(document->width, ==, original_region_width + 80.0);
+  f_canvas_undo(canvas);
+  document = g_ptr_array_index(note->regions, 0);
   /* The note starts with an empty block; this test wants a known set. */
   g_ptr_array_set_size(note->blocks, 0);
+  g_ptr_array_set_size(document->block_ids, 0);
 
   FBlock *text = f_block_text("texto uno");
   f_placement_clear(&text->placement);

@@ -48,6 +48,31 @@ static void test_flow_stacks_and_free_keeps_position(void) {
   f_note_free(note);
 }
 
+static void test_flow_options_reflow_at_region_origin_and_width(void) {
+  FNote *note = note_with_blocks(4);
+  FFlowOptions options = f_flow_options_default();
+  options.left = -120.0;
+  options.top = 35.0;
+  options.flow_width = 400.0;
+  FLayout *layout = f_layout_note_with(note, options, measure, NULL);
+  FBlock *first_flow = g_ptr_array_index(note->blocks, 1);
+  FBlock *second_flow = g_ptr_array_index(note->blocks, 2);
+  FRect first_rect = f_layout_rect(layout, first_flow->id);
+  FRect second_rect = f_layout_rect(layout, second_flow->id);
+  FRect flow_bbox = f_layout_flow_bbox(layout);
+  g_assert_cmpfloat(layout->flow_width, ==, 400.0);
+  g_assert_cmpfloat(first_rect.x, ==, -120.0);
+  g_assert_cmpfloat(first_rect.y, ==, 35.0);
+  g_assert_cmpfloat(first_rect.w, ==, 400.0);
+  g_assert_cmpfloat(second_rect.y, >, f_rect_bottom(first_rect));
+  g_assert_cmpfloat(flow_bbox.x, ==, -120.0);
+  g_assert_cmpfloat(flow_bbox.y, ==, 35.0);
+  g_assert_cmpfloat(flow_bbox.w, ==, 400.0);
+  g_assert_cmpfloat(f_rect_right(layout->bbox), >=, 280.0);
+  f_layout_free(layout);
+  f_note_free(note);
+}
+
 static void test_bbox_contains_everything(void) {
   FNote *note = note_with_blocks(50);
   FLayout *layout = f_layout_note(note, measure, NULL);
@@ -223,6 +248,8 @@ static void test_free_text_grows_to_fit_content(void) {
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/layout/flow-free", test_flow_stacks_and_free_keeps_position);
+  g_test_add_func("/layout/region-origin-width",
+                  test_flow_options_reflow_at_region_origin_and_width);
   g_test_add_func("/layout/bbox", test_bbox_contains_everything);
   g_test_add_func("/layout/hit-zoom", test_hit_testing_at_all_zooms);
   g_test_add_func("/layout/zoom-anchor", test_zoom_keeps_point_under_cursor);

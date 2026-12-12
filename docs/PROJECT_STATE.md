@@ -11,13 +11,15 @@
 Folio C 1.0.2 es la base estable protegida. En `develop/document-canvas` sigue
 el trabajo experimental Folio 2.0; los cambios descritos abajo no demuestran
 todavía compatibilidad funcional de estos campos nuevos con la versión Rust
-antigua ni una experiencia de edición visual conectada. El proyecto Rust en
+antigua ni una experiencia completa de edición continua con objetos. La primera
+región ya está conectada al canvas. El proyecto Rust en
 `/root/Develop/Rust/Notas` permanece intacto.
 
 ## Continuación Folio 2.0 (desde `d6722973f2b88c4f5eef0f65e062f61330e0418b`)
 
-Estado de este hito: modelo y primitivas de composición en desarrollo, sin
-publicar una versión estable. Implementado y probado en el modelo C:
+Estado de este hito: modelo/primitivas y una primera región de documento
+interactiva en desarrollo, sin publicar una versión estable. Implementado y
+probado en el modelo C:
 
 - `FComposition` opcional y común a tipos de bloque: modos de flujo, inline,
   ancho completo, floats, libre y overlay; posición, capa, dimensiones,
@@ -37,14 +39,22 @@ publicar una versión estable. Implementado y probado en el modelo C:
   automáticamente y restaura timestamps si falla el guardado. Un fallo al
   preparar la copia previa impide sobrescribir el documento.
 
-Límite explícito: `layout.c`, `render/text.c`, `canvas.c` y el overlay
-`GtkTextView` todavía no usan este compositor. No se ha demostrado reflujo de
-imagen en la aplicación, edición continua sobre el mismo layout, cambio de
-anchura de regiones visible, round-trip funcional desde la versión Rust
-anterior, ni navegación/ergonomía por interacción gráfica. No editar bóvedas
-personales con el esquema experimental; usar únicamente fixtures sintéticos.
-El bidi mixto que cruza fragmentos y la verificación dinámica de fugas con
-LeakSanitizer siguen pendientes.
+- Integración visible: las notas nuevas tienen una región persistente; canvas y
+  layout la dibujan, encuadran y refluye texto al ajustar su anchura. El editor
+  GTK mantiene la entrada nativa y usa la misma escala tipográfica; la ruta de
+  medida Pango consume el compositor sin exclusiones y el dibujo usa la misma
+  configuración Pango/Cairo sin reconstruir fragmentos en cada frame.
+- Prueba Xvfb por interacción real: crear nota, escribir tres párrafos, ampliar
+  región de 768 a 848 px, seguir editando, guardar/cerrar/reabrir y verificar
+  texto/ancho. Las capturas están en
+  `artifacts/visual/region-integration/`.
+
+Límites explícitos: las exclusiones no llegan aún desde objetos al compositor;
+no hay inserción/anclaje de imagen en el cursor ni ajuste de texto alrededor,
+ni soporte interactivo de múltiples regiones. La continuidad a través de
+bloques/objetos, bidi mixto entre fragmentos, round-trip funcional Rust 1.0.2 y
+LeakSanitizer siguen pendientes. No editar bóvedas personales con el esquema
+experimental; usar únicamente fixtures sintéticos.
 La cola completa y sus criterios de salida viven en
 `docs/FOLIO_2_0_ROADMAP.md`.
 

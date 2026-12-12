@@ -1399,6 +1399,14 @@ static void on_fit(GtkButton *button, FWindow *self) {
   f_canvas_fit_flow(self->canvas);
 }
 
+static void on_document_width_narrow(GtkButton *button, FWindow *self) {
+  f_canvas_adjust_document_width(self->canvas, -80.0);
+}
+
+static void on_document_width_wide(GtkButton *button, FWindow *self) {
+  f_canvas_adjust_document_width(self->canvas, 80.0);
+}
+
 static void on_add_text(GtkButton *button, FWindow *self) {
   if (self->note == NULL) {
     return;
@@ -2514,6 +2522,14 @@ static GtkWidget *build_workspace(FWindow *self) {
                                         "Ajustar a la vista",
                                         G_CALLBACK(on_fit), self);
   gtk_box_append(GTK_BOX(toolbar), fit);
+  GtkWidget *region_narrow = build_toolbar_button(
+      "list-remove-symbolic", "Reducir ancho de la región",
+      G_CALLBACK(on_document_width_narrow), self);
+  gtk_box_append(GTK_BOX(toolbar), region_narrow);
+  GtkWidget *region_wide = build_toolbar_button(
+      "list-add-symbolic", "Aumentar ancho de la región",
+      G_CALLBACK(on_document_width_wide), self);
+  gtk_box_append(GTK_BOX(toolbar), region_wide);
   GtkWidget *recompose = build_toolbar_button(
       "view-sort-ascending-symbolic", "Recomponer", G_CALLBACK(on_recompose),
       self);
@@ -2717,9 +2733,6 @@ static bool open_vault_with_credentials(FWindow *window, const char *path,
       target = ((FBook *)g_ptr_array_index(books, 0))->id;
     }
     select_book(window, target);
-    if (note_id != NULL) {
-      open_note(window, target, note_id);
-    }
   }
   if (f_index_is_empty(f_repository_index(repository))) {
     GError *local = NULL;

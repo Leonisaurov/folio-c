@@ -7,6 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${FOLIO_BIN:-$ROOT/build/src/folio}"
 WORK="$(mktemp -d "$(dirname "$(dirname "$BIN")")/e2e-XXXXXX")"
+EVIDENCE_DIR="${FOLIO_E2E_EVIDENCE_DIR:-}"
 DISPLAY_NUM=$((40 + RANDOM % 100))
 RUNTIME="$WORK/runtime"
 mkdir -p "$RUNTIME"
@@ -27,6 +28,16 @@ EOF
 FAILED=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1" >&2; FAILED=1; }
+
+capture_screen() {
+  local name="$1"
+  [[ -n "$EVIDENCE_DIR" ]] || return 0
+  mkdir -p "$EVIDENCE_DIR"
+  local raw="$WORK/$name.xwd"
+  xwd -display "$DISPLAY" -root -silent -out "$raw"
+  magick "$raw" "$EVIDENCE_DIR/$name.png"
+  rm -f "$raw"
+}
 
 cleanup() {
   if [[ -n "${APP_PID:-}" ]] && kill -0 "$APP_PID" 2>/dev/null; then
@@ -168,6 +179,60 @@ else
   pass "Escape cierra Preferencias"
 fi
 
+# Create a note through the actual UI, type into its initial document region,
+# and resize that region with the toolbar controls.
+xdotool mousemove 355 792 click 1
+sleep 0.8
+capture_screen "region-new-note-empty"
+xdotool type --delay 8 "A continuous document should wrap naturally when the region changes width."
+xdotool key Return
+xdotool type --delay 8 "This paragraph is edited directly in the new note, without generating its content in JSON."
+xdotool key Return
+xdotool type --delay 8 "The same document keeps its paragraphs while the visible region is resized from the toolbar."
+sleep 0.5
+capture_screen "region-new-note-content"
+xdotool mousemove 1010 113 click 1
+sleep 0.8
+capture_screen "region-new-note-after-width-change"
+xdotool mousemove 800 416 click 1
+sleep 0.3
+xdotool key ctrl+End
+xdotool type --delay 8 " Edited after the region resize."
+sleep 0.5
+capture_screen "region-new-note-after-resize-editing"
+xdotool mousemove 800 720 click 1
+sleep 0.5
+capture_screen "region-new-note-unselected"
+xdotool key Escape
+sleep 0.5
+capture_screen "region-new-note-restored"
+sleep 4
+python3 - "$VAULT" <<'PY'
+import glob, json, os, sys
+notes = [json.load(open(path, encoding="utf-8"))
+         for path in glob.glob(os.path.join(sys.argv[1], "books", "*", "notes", "*.json"))]
+candidates = [note for note in notes if note.get("title") == "Nueva nota"]
+if not candidates:
+    raise AssertionError(f"la nota creada por interfaz no aparece; títulos: {[note.get('title') for note in notes]}")
+note = max(candidates, key=lambda item: item.get("updated_at", ""))
+if not note.get("regions"):
+    raise AssertionError(f"la nota se guardó sin regiones: {note.keys()}")
+region = note["regions"][0]
+flow_blocks = [block for block in note["blocks"] if block.get("type") == "text"]
+assert len(flow_blocks) == 1, len(flow_blocks)
+assert region["block_ids"] == [flow_blocks[0]["id"]], region["block_ids"]
+assert note["layout"]["flow_width"] == region["width"] - 48
+text = "".join(span.get("text", "")
+               for block in note["blocks"] if block.get("type") == "text"
+               for paragraph in block["content"].get("paragraphs", [])
+               for span in paragraph.get("spans", []))
+assert region["width"] >= 848, region["width"]
+assert "continuous document" in text and "edited directly" in text
+assert "Edited after the region resize." in text
+assert len(note["blocks"][0]["content"]["paragraphs"]) >= 3
+print("PASS: la nota creada desde la interfaz conserva texto y región ensanchada")
+PY
+
 # Graceful quit: close-request flushes and saves state.
 xdotool key ctrl+q
 EXITED=0
@@ -194,6 +259,33 @@ if [[ -f "$XDG_STATE_HOME/folio/state.json" ]] &&
 else
   fail "no se guardó state.json"
 fi
+
+# Reopen the same vault and verify the persisted document is restored by GTK.
+"$BIN" --vault "$VAULT" >"$WORK/app-reopen.log" 2>&1 &
+APP_PID=$!
+if timeout 60 xdotool search --sync --onlyvisible --name '^Folio$' >/dev/null 2>&1; then
+  sleep 1
+  capture_screen "region-note-after-reopen"
+  pass "Folio reabre la bóveda y muestra el documento persistido"
+else
+  fail "Folio no reabrió la bóveda"
+  cat "$WORK/app-reopen.log" >&2
+fi
+xdotool key ctrl+q
+REOPEN_EXITED=0
+for _ in $(seq 1 200); do
+  if ! kill -0 "$APP_PID" 2>/dev/null; then
+    REOPEN_EXITED=1
+    break
+  fi
+  sleep 0.05
+done
+if [[ "$REOPEN_EXITED" != 1 ]]; then
+  fail "la segunda instancia no terminó con Ctrl+Q"
+  kill -TERM "$APP_PID" 2>/dev/null || true
+fi
+wait "$APP_PID" 2>/dev/null || true
+APP_PID=""
 
 if [[ -n "${FOLIO_CANVAS_OPS_BIN:-}" ]]; then
   if "$FOLIO_CANVAS_OPS_BIN" >"$WORK/canvas-ops.log" 2>&1; then

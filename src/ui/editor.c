@@ -1,8 +1,10 @@
 #include "editor.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "core/str.h"
+#include "render/text.h"
 
 typedef struct FEditorPendingCursor FEditorPendingCursor;
 
@@ -29,6 +31,9 @@ struct FEditor {
   bool active;
   bool escape_commits;
   char *zoom_class;
+  int extent_width;
+  int extent_content_height;
+  guint resize_source;
   guint pending_cursor_source;
   FEditorPendingCursor *pending_cursor;
 };
@@ -341,7 +346,8 @@ static void set_zoom(FEditor *editor, double zoom) {
   if (!g_hash_table_contains(zoom_classes, klass)) {
     g_string_append_printf(zoom_css,
                            "textview.%s { font-size: %.2fpx; }\n", klass,
-                           15.0 * (double)percent / 100.0);
+                           f_paragraph_font_size(NULL) * (96.0 / 72.0) *
+                               (double)percent / 100.0);
     gtk_css_provider_load_from_string(zoom_provider, zoom_css->str);
     g_hash_table_add(zoom_classes, g_strdup(klass));
   }
@@ -477,6 +483,37 @@ static void on_focus_leave(GtkEventControllerFocus *controller,
 
 static guint mark_mask_at(GtkTextIter *iter);
 static void refresh_bar(FEditor *editor);
+
+static gboolean resize_to_content_idle(gpointer user_data) {
+  FEditor *editor = user_data;
+  editor->resize_source = 0;
+  if (!editor->active || !gtk_widget_get_visible(editor->container)) {
+    return G_SOURCE_REMOVE;
+  }
+  GtkTextIter end;
+  GdkRectangle location;
+  gtk_text_buffer_get_end_iter(editor->buffer, &end);
+  gtk_text_view_get_iter_location(GTK_TEXT_VIEW(editor->view), &end,
+                                  &location);
+  int content_height = MAX(
+      editor->extent_content_height,
+      location.y + location.height +
+          location.height +
+          gtk_text_view_get_top_margin(GTK_TEXT_VIEW(editor->view)) +
+          gtk_text_view_get_bottom_margin(GTK_TEXT_VIEW(editor->view)));
+  gtk_widget_set_size_request(
+      editor->container, editor->extent_width,
+      content_height + f_editor_toolbar_height(editor));
+  return G_SOURCE_REMOVE;
+}
+
+static void on_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
+  (void)buffer;
+  FEditor *editor = user_data;
+  if (editor->active && editor->resize_source == 0) {
+    editor->resize_source = g_idle_add(resize_to_content_idle, editor);
+  }
+}
 
 /* ---------------------------------------------------------- format bar */
 
@@ -886,10 +923,9 @@ FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
 
   editor->scroll = gtk_scrolled_window_new();
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(editor->scroll),
-                                 GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+                                 GTK_POLICY_NEVER, GTK_POLICY_NEVER);
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(editor->scroll), editor->view);
   gtk_widget_add_css_class(editor->scroll, "view");
-  gtk_widget_add_css_class(editor->scroll, "frame");
   gtk_widget_set_vexpand(editor->scroll, TRUE);
 
   editor->bar = build_format_bar(editor);
@@ -899,6 +935,8 @@ FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
 
   g_signal_connect(editor->buffer, "insert-text",
                    G_CALLBACK(on_bar_insert_text), editor);
+  g_signal_connect(editor->buffer, "changed", G_CALLBACK(on_buffer_changed),
+                   editor);
   g_signal_connect(editor->buffer, "delete-range",
                    G_CALLBACK(on_bar_delete_range), editor);
   g_signal_connect(editor->buffer, "mark-set", G_CALLBACK(on_bar_mark_set),
@@ -918,6 +956,25 @@ FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
 
 GtkWidget *f_editor_widget(FEditor *editor) {
   return editor->container;
+}
+
+int f_editor_toolbar_height(FEditor *editor) {
+  int minimum = 0;
+  int natural = 0;
+  gtk_widget_measure(editor->bar, GTK_ORIENTATION_VERTICAL, -1, &minimum,
+                     &natural, NULL, NULL);
+  return natural;
+}
+
+void f_editor_set_extent(FEditor *editor, int width, double content_height) {
+  editor->extent_width = MAX(width, 1);
+  editor->extent_content_height = MAX((int)ceil(content_height), 0);
+  gtk_widget_set_size_request(
+      editor->container, editor->extent_width,
+      editor->extent_content_height + f_editor_toolbar_height(editor));
+  if (editor->active && editor->resize_source == 0) {
+    editor->resize_source = g_idle_add(resize_to_content_idle, editor);
+  }
 }
 
 void f_editor_set_escape_commits(FEditor *editor, bool commits) {

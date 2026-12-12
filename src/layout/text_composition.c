@@ -146,9 +146,24 @@ static FComposedTextFragment *make_fragment(
   fragment->start_byte = start;
   fragment->end_byte = end;
   fragment->rect = f_rect(interval.x, y, interval.width, line_height);
+  fragment->layout_text_start = start;
   fragment->layout = layout_new(context, text, start, end - start,
                                 interval.width, font_description, attributes,
                                 rtl);
+  fragment->cursor_boundaries = g_byte_array_ref(cursor_boundaries);
+  return fragment;
+}
+
+static FComposedTextFragment *make_shared_line_fragment(
+    PangoLayout *layout, PangoLayoutLine *line, guint start, guint end,
+    FTextLineFragment interval, double y, double line_height,
+    GByteArray *cursor_boundaries) {
+  FComposedTextFragment *fragment = g_new0(FComposedTextFragment, 1);
+  fragment->start_byte = start;
+  fragment->end_byte = end;
+  fragment->rect = f_rect(interval.x, y, interval.width, line_height);
+  fragment->layout = g_object_ref(layout);
+  fragment->line = line;
   fragment->cursor_boundaries = g_byte_array_ref(cursor_boundaries);
   return fragment;
 }
@@ -201,6 +216,18 @@ static double paragraph_line_height(PangoContext *context, const char *text,
   return height;
 }
 
+static double layout_line_height(PangoLayout *layout) {
+  double height = 0.0;
+  gint line_count = pango_layout_get_line_count(layout);
+  for (gint i = 0; i < line_count; i++) {
+    PangoLayoutLine *line = pango_layout_get_line_readonly(layout, i);
+    PangoRectangle logical;
+    pango_layout_line_get_extents(line, NULL, &logical);
+    height = MAX(height, (double)logical.height / PANGO_SCALE);
+  }
+  return height;
+}
+
 static FComposedTextLine *line_new(double y, double height, guint start) {
   FComposedTextLine *line = g_new0(FComposedTextLine, 1);
   line->start_byte = start;
@@ -230,6 +257,9 @@ bool f_composition_compose_paragraph(
       content.h <= 0.0 || !isfinite(content.x + content.w) ||
       !isfinite(content.y + content.h) ||
       !isfinite(start_y) || !isfinite(line_height) || line_height <= 0.0 ||
+      !isfinite(min_fragment_width) || min_fragment_width < 0.0 ||
+      min_fragment_width > content.w || !isfinite(exclusion_margin) ||
+      exclusion_margin < 0.0 ||
       content.w > (double)G_MAXINT / PANGO_SCALE) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
                 "Párrafo UTF-8 o métricas de composición inválidos");
@@ -256,22 +286,80 @@ bool f_composition_compose_paragraph(
                 "No se pudo crear el contexto Pango para el párrafo");
     return false;
   }
-  line_height = MAX(line_height,
-                    paragraph_line_height(compose_context, text,
-                                          (guint)text_size, content.w,
-                                          font_description, attributes, rtl));
+  PangoLayout *full_layout = NULL;
+  if (exclusion_count == 0) {
+    full_layout = layout_new(compose_context, text, 0, (guint)text_size,
+                             content.w, font_description, attributes, rtl);
+    line_height = MAX(line_height, layout_line_height(full_layout));
+  } else {
+    line_height = MAX(line_height,
+                      paragraph_line_height(compose_context, text,
+                                            (guint)text_size, content.w,
+                                            font_description, attributes, rtl));
+  }
   if (!isfinite(line_height) || line_height <= 0.0) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
                 "Las métricas tipográficas produjeron una altura inválida");
+    g_clear_object(&full_layout);
     g_object_unref(compose_context);
     return false;
   }
-  PangoLayout *boundary_layout =
-      layout_new(compose_context, text, 0, (guint)text_size, content.w,
-                 font_description, attributes, rtl);
+  PangoLayout *boundary_layout = full_layout == NULL
+                                     ? layout_new(compose_context, text, 0,
+                                                  (guint)text_size, content.w,
+                                                  font_description, attributes,
+                                                  rtl)
+                                     : g_object_ref(full_layout);
   GByteArray *cursor_boundaries =
       cursor_boundaries_new(boundary_layout, text, (guint)text_size);
   g_object_unref(boundary_layout);
+
+  if (exclusion_count == 0) {
+    guint expected_start = 0;
+    double y = start_y;
+    bool fast_path = true;
+    gint line_count = pango_layout_get_line_count(full_layout);
+    double required_height = (double)line_count * line_height;
+    if (!isfinite(required_height) || start_y < content.y ||
+        start_y + required_height > content.y + content.h) {
+      fast_path = false;
+    }
+    for (gint i = 0; fast_path && i < line_count; i++) {
+      PangoLayoutLine *pango_line =
+          pango_layout_get_line_readonly(full_layout, i);
+      if (pango_line == NULL || pango_line->start_index < 0 ||
+          pango_line->length < 0 ||
+          (guint)pango_line->start_index != expected_start ||
+          (guint)pango_line->start_index + (guint)pango_line->length >
+              text_size) {
+        fast_path = false;
+        break;
+      }
+      guint start = (guint)pango_line->start_index;
+      guint end = start + (guint)pango_line->length;
+      FComposedTextLine *line = line_new(y, line_height, start);
+      line->end_byte = end;
+      FTextLineFragment interval = {content.x, content.w};
+      FComposedTextFragment *fragment = make_shared_line_fragment(
+          full_layout, pango_line, start, end, interval, y, line_height,
+          cursor_boundaries);
+      g_ptr_array_add(line->fragments, fragment);
+      g_ptr_array_add(out->lines, line);
+      expected_start = end;
+      y += line_height;
+    }
+    if (expected_start != text_size) {
+      fast_path = false;
+    }
+    g_object_unref(full_layout);
+    full_layout = NULL;
+    if (fast_path) {
+      g_byte_array_unref(cursor_boundaries);
+      g_object_unref(compose_context);
+      return true;
+    }
+    g_ptr_array_set_size(out->lines, 0);
+  }
 
   guint position = 0;
   double y = start_y;
@@ -397,7 +485,7 @@ static bool fragment_local_index(const FComposedTextFragment *fragment,
   }
   const char *text = pango_layout_get_text(fragment->layout);
   gsize length = strlen(text);
-  guint offset = byte_offset - fragment->start_byte;
+  guint offset = byte_offset - fragment->layout_text_start;
   if (!g_utf8_validate(text, -1, NULL) || !utf8_boundary(text, length, offset)) {
     return false;
   }
@@ -446,7 +534,10 @@ GArray *f_composed_fragment_selection_rects(
                 "La selección corta un cluster UTF-8");
     return rects;
   }
-  PangoLayoutLine *line = pango_layout_get_line_readonly(fragment->layout, 0);
+  PangoLayoutLine *line = fragment->line != NULL
+                              ? fragment->line
+                              : pango_layout_get_line_readonly(fragment->layout,
+                                                               0);
   if (line == NULL) {
     return rects;
   }

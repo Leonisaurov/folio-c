@@ -11,6 +11,8 @@ typedef struct {
   guint end_byte;
   FRect rect;
   PangoLayout *layout;
+  PangoLayoutLine *line; /* borrowed from layout for the shared-layout path */
+  guint layout_text_start;
   GByteArray *cursor_boundaries; /* packed paragraph-byte cursor positions */
 } FComposedTextFragment;
 

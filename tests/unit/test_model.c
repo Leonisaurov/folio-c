@@ -499,6 +499,27 @@ static void test_composition_contract_and_region_validation(void) {
   f_note_free(note);
 }
 
+static void test_region_pruning_removes_deleted_blocks(void) {
+  FNote *note = f_note_new("Región");
+  FBlock *block = f_block_text("contenido");
+  char *block_id = g_strdup(block->id);
+  g_ptr_array_add(note->blocks, block);
+  FDocumentRegion *region = f_document_region_new(0.0, 0.0, 768.0);
+  g_ptr_array_add(region->block_ids, g_strdup(block_id));
+  g_ptr_array_add(region->block_ids, g_strdup("missing-block"));
+  g_ptr_array_add(note->regions, region);
+
+  g_ptr_array_remove_index(note->blocks, 0);
+  f_note_prune_regions(note);
+  g_assert_cmpuint(region->block_ids->len, ==, 0);
+  GError *error = NULL;
+  g_assert_true(f_note_validate(note, &error));
+  g_assert_no_error(error);
+
+  g_free(block_id);
+  f_note_free(note);
+}
+
 static void test_malformed_region_is_preserved_and_rejected(void) {
   const char *json =
       "{\"schema\":1,\"id\":\"01J9Z6Q3K8V5N2M1P0R7T4W6X9\","
@@ -843,6 +864,8 @@ int main(int argc, char **argv) {
   g_test_add_func("/model/groups", test_groups_roundtrip_and_prune);
   g_test_add_func("/model/groups-hostile", test_groups_hostile_json);
   g_test_add_func("/model/regions-groups", test_regions_and_groups_survive);
+  g_test_add_func("/model/region-prune",
+                  test_region_pruning_removes_deleted_blocks);
   g_test_add_func("/model/composition-region-validation",
                   test_composition_contract_and_region_validation);
   g_test_add_func("/model/malformed-region",

@@ -112,9 +112,13 @@ static void test_pango_paragraph_preserves_byte_ranges_and_carets(void) {
     FComposedTextFragment *fragment = g_ptr_array_index(line->fragments, 0);
     g_assert_cmpuint(fragment->start_byte, ==, line->start_byte);
     g_assert_cmpuint(fragment->end_byte, ==, line->end_byte);
+    guint local_start = fragment->start_byte - fragment->layout_text_start;
     char *expected = g_strndup(text + fragment->start_byte,
                                fragment->end_byte - fragment->start_byte);
-    g_assert_cmpstr(pango_layout_get_text(fragment->layout), ==, expected);
+    char *actual = g_strndup(pango_layout_get_text(fragment->layout) + local_start,
+                             fragment->end_byte - fragment->start_byte);
+    g_assert_cmpstr(actual, ==, expected);
+    g_free(actual);
     g_free(expected);
     expected_start = line->end_byte;
   }
@@ -235,6 +239,39 @@ static void test_wide_glyph_defers_until_it_fits(void) {
   g_object_unref(context);
 }
 
+static void test_large_unexcluded_paragraph_composes_as_one_shaping_pass(void) {
+  PangoContext *context = test_pango_context();
+  PangoFontDescription *font = pango_font_description_from_string("Sans 12");
+  GString *text = g_string_sized_new(36000);
+  for (guint i = 0; i < 6000; i++) {
+    g_string_append(text, "folio ");
+  }
+  FComposedParagraph paragraph = {0};
+  GError *error = NULL;
+  g_test_timer_start();
+  g_assert_true(f_composition_compose_paragraph(
+      context, text->str, (FRect){0.0, 0.0, 140.0, 100000.0}, 0.0, 1.0, 1.0,
+      NULL, 0, 0.0, font, NULL, &paragraph, &error));
+  double elapsed = g_test_timer_elapsed();
+  g_assert_no_error(error);
+  g_assert_cmpuint(paragraph.lines->len, >, 100);
+  g_assert_cmpuint(paragraph.text_length, ==, text->len);
+  guint expected_start = 0;
+  for (guint i = 0; i < paragraph.lines->len; i++) {
+    FComposedTextLine *line = g_ptr_array_index(paragraph.lines, i);
+    g_assert_cmpuint(line->start_byte, ==, expected_start);
+    g_assert_cmpuint(line->end_byte, >=, line->start_byte);
+    expected_start = line->end_byte;
+  }
+  g_assert_cmpuint(expected_start, ==, text->len);
+  g_test_message("compuso %" G_GSIZE_FORMAT " bytes en %.3f s", text->len,
+                 elapsed);
+  f_composed_paragraph_clear(&paragraph);
+  g_string_free(text, TRUE);
+  pango_font_description_free(font);
+  g_object_unref(context);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/composition/multiple-exclusions",
@@ -255,5 +292,7 @@ int main(int argc, char **argv) {
                   test_cursor_and_selection_reject_interior_grapheme_offsets);
   g_test_add_func("/composition/wide-glyph",
                   test_wide_glyph_defers_until_it_fits);
+  g_test_add_func("/composition/large-unexcluded",
+                  test_large_unexcluded_paragraph_composes_as_one_shaping_pass);
   return g_test_run();
 }

@@ -306,6 +306,54 @@ static void rebuild_draw_order(FCanvas *self) {
   g_array_sort(self->draw_order, compare_draw_item);
 }
 
+static FDocumentRegion *document_region(FCanvas *self) {
+  if (self->note == NULL || self->note->regions == NULL ||
+      self->note->regions->len != 1) {
+    return NULL;
+  }
+  FDocumentRegion *region = g_ptr_array_index(self->note->regions, 0);
+  return region == NULL || region->has_raw ? NULL : region;
+}
+
+static FDocumentRegion *ensure_document_region(FCanvas *self) {
+  if (self->note == NULL || self->note->regions == NULL ||
+      self->note->regions->len > 1) {
+    return NULL;
+  }
+  FDocumentRegion *region = NULL;
+  if (self->note->regions->len == 0) {
+    region = f_document_region_new(
+        0.0, 0.0, MAX(self->note->layout.flow_width, 80.0) + 48.0);
+    g_ptr_array_add(self->note->regions, region);
+  } else {
+    region = document_region(self);
+    if (region == NULL) {
+      return NULL;
+    }
+  }
+  for (guint i = 0; i < self->note->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(self->note->blocks, i);
+    if (block->placement.kind == F_PLACEMENT_FLOW &&
+        f_note_region_for_block(self->note, block->id) == NULL) {
+      g_ptr_array_add(region->block_ids, g_strdup(block->id));
+    }
+  }
+  return region;
+}
+
+static FRect document_region_rect(FCanvas *self,
+                                  const FDocumentRegion *region) {
+  double insets = region->margin_top + region->margin_bottom +
+                  region->padding_top + region->padding_bottom;
+  double height = region->auto_height
+                      ? insets + (self->layout != NULL
+                                      ? self->layout->flow_height
+                                      : 0.0)
+                      : region->height;
+  height = MAX(height, 96.0);
+  return f_rect(region->x, region->y, region->width, height);
+}
+
 static void ensure_layout(FCanvas *self) {
   if (!self->layout_dirty && self->layout != NULL) {
     return;
@@ -313,7 +361,23 @@ static void ensure_layout(FCanvas *self) {
   if (self->layout != NULL) {
     f_layout_free(self->layout);
   }
-  self->layout = f_layout_note(self->note, measure_block, self);
+  FFlowOptions options = f_flow_options_default();
+  FDocumentRegion *region = document_region(self);
+  if (region != NULL) {
+    options.left = region->x + region->margin_left + region->padding_left;
+    options.top = region->y + region->margin_top + region->padding_top;
+    options.flow_width = MAX(
+        region->width - region->margin_left - region->margin_right -
+            region->padding_left - region->padding_right,
+        80.0);
+  }
+  self->layout = f_layout_note_with(self->note, options, measure_block, self);
+  if (region != NULL) {
+    FRect region_rect = document_region_rect(self, region);
+    self->layout->bbox = self->layout->boxes->len == 0
+                             ? region_rect
+                             : f_rect_union(self->layout->bbox, region_rect);
+  }
   self->layout_dirty = false;
   rebuild_draw_order(self);
 }
@@ -371,6 +435,19 @@ static void draw_card(FCanvas *self, cairo_t *cr, FRect rect, bool filled) {
   }
   rgb(cr, self->theme.border);
   cairo_set_line_width(cr, 1.0);
+  cairo_stroke(cr);
+}
+
+static void draw_document_region(FCanvas *self, cairo_t *cr, FRect rect,
+                                 const FDocumentRegion *region) {
+  rounded_rect(cr, rect, 8.0);
+  if (g_strcmp0(region->background, "transparent") != 0) {
+    cairo_set_source_rgba(cr, self->theme.paper_bg[0], self->theme.paper_bg[1],
+                          self->theme.paper_bg[2], 0.96);
+    cairo_fill_preserve(cr);
+  }
+  rgb(cr, self->theme.border);
+  cairo_set_line_width(cr, 1.0 / self->viewport.scale);
   cairo_stroke(cr);
 }
 
@@ -827,6 +904,13 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
     g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
   }
   FRect visible = f_viewport_visible_world(&self->viewport);
+  FDocumentRegion *region = document_region(self);
+  if (region != NULL) {
+    FRect region_rect = document_region_rect(self, region);
+    if (f_rect_intersects(region_rect, visible)) {
+      draw_document_region(self, cr, region_rect, region);
+    }
+  }
   if (!self->startup_reported) {
     self->startup_reported = true;
     f_diag_startup_report("first-frame");
@@ -957,10 +1041,12 @@ static void begin_edit_internal(FCanvas *canvas, const char *block_id,
       &canvas->viewport, f_point(rect.x, rect.y));
   GtkWidget *widget = f_editor_widget(canvas->editor);
   gtk_widget_set_margin_start(widget, (int)MAX(screen.x, 0));
-  gtk_widget_set_margin_top(widget, (int)MAX(screen.y, 0));
-  gtk_widget_set_size_request(widget,
-                              (int)MAX(rect.w * canvas->viewport.scale, 220.0),
-                              (int)MAX(rect.h * canvas->viewport.scale, 80.0));
+  int toolbar_height = f_editor_toolbar_height(canvas->editor);
+  gtk_widget_set_margin_top(widget,
+                            MAX((int)screen.y - toolbar_height, 0));
+  int editor_width = (int)MAX(rect.w * canvas->viewport.scale, 220.0);
+  f_editor_set_extent(canvas->editor, editor_width,
+                      rect.h * canvas->viewport.scale);
   g_free(canvas->editing_id);
   canvas->editing_id = g_strdup(block_id);
   canvas->editor_active = true;
@@ -1222,6 +1308,11 @@ void f_canvas_add_block(FCanvas *canvas, FBlock *block) {
   }
   push_undo(canvas);
   g_ptr_array_add(canvas->note->blocks, block);
+  FDocumentRegion *region = document_region(canvas);
+  if (region != NULL && block->placement.kind == F_PLACEMENT_FLOW &&
+      f_note_region_for_block(canvas->note, block->id) == NULL) {
+    g_ptr_array_add(region->block_ids, g_strdup(block->id));
+  }
   f_canvas_select(canvas, block->id);
   mark_changed(canvas);
 }
@@ -1239,6 +1330,7 @@ void f_canvas_delete_selection(FCanvas *canvas) {
   }
   g_hash_table_remove_all(canvas->selected);
   f_note_prune_groups(canvas->note); /* drop members that were deleted */
+  f_note_prune_regions(canvas->note);
   mark_changed(canvas);
   emit_selection(canvas);
 }
@@ -1300,6 +1392,47 @@ void f_canvas_recompose(FCanvas *canvas) {
   push_undo(canvas);
   f_note_recompose(canvas->note);
   mark_changed(canvas);
+}
+
+bool f_canvas_adjust_document_width(FCanvas *canvas, double delta) {
+  if (canvas == NULL || canvas->note == NULL || !isfinite(delta) ||
+      delta == 0.0 || canvas->note->regions == NULL ||
+      canvas->note->regions->len > 1) {
+    return false;
+  }
+  FDocumentRegion *region = document_region(canvas);
+  if (region != NULL && region->locked) {
+    return false;
+  }
+  if (region == NULL && canvas->note->regions->len != 0) {
+    return false;
+  }
+  double insets = region == NULL
+                      ? 48.0
+                      : region->margin_left + region->margin_right +
+                            region->padding_left + region->padding_right;
+  double old_width = region == NULL
+                         ? MAX(canvas->note->layout.flow_width, 80.0) + insets
+                         : region->width;
+  double min_width = MAX(320.0 + insets, 368.0);
+  double max_width = MAX(1600.0 + insets, min_width);
+  double width = CLAMP(old_width + delta, min_width, max_width);
+  if (fabs(width - old_width) < 0.001) {
+    return false;
+  }
+  commit_editor(canvas, true);
+  push_undo(canvas);
+  region = ensure_document_region(canvas);
+  if (region == NULL || region->locked) {
+    return false;
+  }
+  region->width = width;
+  insets = region->margin_left + region->margin_right + region->padding_left +
+           region->padding_right;
+  canvas->note->layout.flow_width = MAX(width - insets, 80.0);
+  mark_changed(canvas);
+  f_canvas_fit_flow(canvas);
+  return true;
 }
 
 void f_canvas_align_selection(FCanvas *canvas, int alignment) {
@@ -1480,14 +1613,12 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
       }
     } else if (self->layout != NULL && self->note != NULL) {
       FRect flow_bbox = f_layout_flow_bbox(self->layout);
-      /* ensure_layout uses the default flow options, whose left is 0.
-       * Y bound (critic round 2): with flow blocks present, only a click
-       * near (in Y) the closest flow text block edits it; creating a text
-       * block from a stray click is reserved for a completely empty flow
-       * column. Fit centres a short column, so the baseline click (world
-       * y=-46 vs block 0..42, scale 0.94) is within the threshold below. */
-      if (flow_bbox.x == 0 && world.x >= 0 &&
-          world.x <= self->layout->flow_width) {
+      FDocumentRegion *region = document_region(self);
+      FRect document_rect = region == NULL
+                                ? flow_bbox
+                                : document_region_rect(self, region);
+      bool inside_document = f_rect_contains(document_rect, world);
+      if (inside_document) {
         bool has_flow_block = false;
         FBlock *nearest_text = NULL;
         double nearest_dist = 0.0;
@@ -1513,13 +1644,14 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
           }
         }
         double threshold = MAX(48.0 / self->viewport.scale, 32.0);
-        if (!has_flow_block) {
+        if (!has_flow_block || (region != NULL && nearest_text == NULL)) {
           FBlock *block = f_block_text("");
           f_canvas_add_block(self, block);
           /* block is owned by the note now; its id stays valid. */
           f_canvas_begin_edit_direct(self, block->id);
-        } else if (nearest_text != NULL && nearest_dist <= threshold) {
-          begin_edit_internal(self, nearest_text->id, true, false, 0, 0);
+        } else if (nearest_text != NULL &&
+                   (region != NULL || nearest_dist <= threshold)) {
+          begin_edit_internal(self, nearest_text->id, true, true, x, y);
         }
       }
     }
@@ -2276,7 +2408,11 @@ static void sync_viewport_size(FCanvas *canvas) {
 void f_canvas_fit_flow(FCanvas *canvas) {
   sync_viewport_size(canvas);
   ensure_layout(canvas);
-  f_viewport_fit(&canvas->viewport, f_layout_flow_bbox(canvas->layout), 48.0);
+  FDocumentRegion *region = document_region(canvas);
+  FRect rect = region == NULL
+                   ? f_layout_flow_bbox(canvas->layout)
+                   : document_region_rect(canvas, region);
+  f_viewport_fit(&canvas->viewport, rect, 48.0);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
   f_canvas_queue_draw(canvas);
 }

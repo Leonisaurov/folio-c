@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "layout/text_composition.h"
+
 static void insert_attr(PangoAttrList *attrs, PangoAttribute *attr,
                         guint start, guint end) {
   attr->start_index = start;
@@ -224,18 +226,42 @@ double f_paragraph_measure(PangoContext *context, const FParagraph *paragraph,
   }
   guint marker_length = 0;
   char *text = paragraph_full_text(paragraph, index, &marker_length);
-  PangoLayout *layout = pango_layout_new(context);
-  configure_layout(layout, paragraph, text, width - paragraph_indent(paragraph),
-                   marker_length);
-  int layout_width = 0;
-  int layout_height = 0;
-  pango_layout_get_pixel_size(layout, &layout_width, &layout_height);
-  double total = (double)layout_height +
-                 paragraph_spacing_before(paragraph->style) +
-                 paragraph_spacing_after(paragraph->style);
-  g_object_unref(layout);
+  PangoAttrList *attributes = attributes_for(paragraph, marker_length);
+  PangoFontDescription *font = pango_font_description_new();
+  pango_font_description_set_family(font,
+                                    f_paragraph_font_family(paragraph->style));
+  pango_font_description_set_size(
+      font, (int)(f_paragraph_font_size(paragraph->style) * PANGO_SCALE));
+  pango_font_description_set_weight(font, f_paragraph_weight(paragraph->style));
+  pango_font_description_set_style(font,
+                                   f_paragraph_font_style(paragraph->style));
+  double available_width = MAX(width - paragraph_indent(paragraph), 1.0);
+  FComposedParagraph composed = {0};
+  f_composed_paragraph_init(&composed);
+  GError *error = NULL;
+  bool composed_ok = f_composition_compose_paragraph(
+      context, text, f_rect(0.0, 0.0, available_width, 1e9), 0.0, 1.0, 1.0,
+      NULL, 0, 0.0, font, attributes, &composed, &error);
+  double layout_height = 0.0;
+  if (composed_ok && composed.lines->len > 0) {
+    FComposedTextLine *last =
+        g_ptr_array_index(composed.lines, composed.lines->len - 1);
+    layout_height = last->y + last->height;
+  } else {
+    PangoLayout *layout = pango_layout_new(context);
+    configure_layout(layout, paragraph, text, available_width, marker_length);
+    int pixel_height = 0;
+    pango_layout_get_pixel_size(layout, NULL, &pixel_height);
+    layout_height = (double)pixel_height;
+    g_object_unref(layout);
+  }
+  g_clear_error(&error);
+  f_composed_paragraph_clear(&composed);
+  pango_font_description_free(font);
+  pango_attr_list_unref(attributes);
   g_free(text);
-  return total;
+  return layout_height + paragraph_spacing_before(paragraph->style) +
+         paragraph_spacing_after(paragraph->style);
 }
 
 double f_paragraph_draw(cairo_t *cr, const FParagraph *paragraph, guint index,
@@ -246,9 +272,9 @@ double f_paragraph_draw(cairo_t *cr, const FParagraph *paragraph, guint index,
   double cursor = y + paragraph_spacing_before(paragraph->style);
   guint marker_length = 0;
   char *text = paragraph_full_text(paragraph, index, &marker_length);
+  double available_width = MAX(width - paragraph_indent(paragraph), 1.0);
   PangoLayout *layout = pango_cairo_create_layout(cr);
-  configure_layout(layout, paragraph, text, width - paragraph_indent(paragraph),
-                   marker_length);
+  configure_layout(layout, paragraph, text, available_width, marker_length);
   pango_layout_set_alignment(
       layout, paragraph->align != NULL && strcmp(paragraph->align, "center") == 0
                   ? PANGO_ALIGN_CENTER
@@ -256,9 +282,8 @@ double f_paragraph_draw(cairo_t *cr, const FParagraph *paragraph, guint index,
                              strcmp(paragraph->align, "right") == 0
                          ? PANGO_ALIGN_RIGHT
                          : PANGO_ALIGN_LEFT));
-  int layout_width = 0;
   int layout_height = 0;
-  pango_layout_get_pixel_size(layout, &layout_width, &layout_height);
+  pango_layout_get_pixel_size(layout, NULL, &layout_height);
   cairo_move_to(cr, x + paragraph_indent(paragraph), cursor);
   pango_cairo_show_layout(cr, layout);
   g_object_unref(layout);
