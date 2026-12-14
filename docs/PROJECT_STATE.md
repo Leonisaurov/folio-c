@@ -24,8 +24,8 @@ región única, layouts/objetos heterogéneos y compatibilidad funcional Rust. E
   `7e433fcdf3ba7f8313782774642d0f4ce5e0484c`. Al iniciar había 29 archivos
   trackeados modificados, sin stashes ni worktrees adicionales. Tag `v1.0.2`
   anotado `8bd5a382…` apunta al commit estable `1c4204b…`; no fue modificado.
-- `origin` no tenía rama remota de desarrollo; el push normal de
-  `develop/document-canvas` está pendiente. No integrar en `master`.
+- `origin/develop/document-canvas` se creó con push normal y trackea la rama
+  local; no integrar en `master` ni forzar pushes.
 - Las exclusiones de imagen se usan en medida, dibujo, caret, selección e
   hit-test. `GtkTextBuffer` sigue siendo el buffer único; el E2E copia una
   selección completa que atraviesa el float, la pega y compara el texto exacto

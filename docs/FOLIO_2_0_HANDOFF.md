@@ -24,10 +24,11 @@ usuario después de probar una versión aislada.
   del commit. No son cambios de código ni se borraron.
 - La etiqueta anotada `v1.0.2` (`8bd5a38296cec87571c7f94b4a3da5652ae3df78`)
   apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`; no se
-  modificó. `origin` solo tenía `master` en `1c4204b`, sin rama remota de
-  desarrollo al recuperar.
-- El push normal de `develop/document-canvas` está pendiente; nunca usar force
-  push ni integrar en `master`.
+  modificó. `origin` solo tenía `master` en `1c4204b` al recuperar.
+- `origin/develop/document-canvas` se creó con push normal y trackea la rama
+  local; el HEAD remoto comprobado antes de este follow-up documental era
+  `c1d96bb`. Este follow-up también se sube por fast-forward; nunca force-push
+  ni integrar en `master`.
 - `/root/Develop/Rust/Notas` no se inspeccionó ni modificó. Las pruebas usan
   bóvedas y contenido sintéticos, no bóvedas personales.
 
