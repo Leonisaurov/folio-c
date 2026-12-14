@@ -1435,6 +1435,64 @@ static void on_fit(GtkButton *button, FWindow *self) {
   f_canvas_fit_flow(self->canvas);
 }
 
+static void on_add_region(GtkButton *button, FWindow *self) {
+  (void)button;
+  FDocumentRegion *active = f_canvas_active_document_region(self->canvas);
+  double x = active != NULL ? active->x + active->width + 96.0 : 0.0;
+  double y = active != NULL ? active->y : 0.0;
+  f_canvas_create_document_region(self->canvas, x, y);
+}
+
+static void on_duplicate_region(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_duplicate_active_document_region(self->canvas);
+}
+
+static void on_delete_region(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_delete_active_document_region(self->canvas);
+}
+
+static void on_fit_active_region(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_fit_active_region(self->canvas);
+}
+
+static void on_fit_main_region(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_fit_main_region(self->canvas);
+}
+
+static void on_fit_all(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_fit_all(self->canvas);
+}
+
+static void on_fit_selection(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_fit_selection(self->canvas);
+}
+
+static void on_previous_region(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_navigate_region(self->canvas, -1);
+}
+
+static void on_next_region(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_navigate_region(self->canvas, 1);
+}
+
+static void on_align_region_x(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_align_active_region_x(self->canvas);
+}
+
+static void on_align_region_y(GtkButton *button, FWindow *self) {
+  (void)button;
+  f_canvas_align_active_region_y(self->canvas);
+}
+
 static void on_document_width_narrow(GtkButton *button, FWindow *self) {
   f_canvas_adjust_document_width(self->canvas, -80.0);
 }
@@ -1450,6 +1508,14 @@ static void on_add_text(GtkButton *button, FWindow *self) {
   FBlock *block = f_block_text("");
   f_canvas_add_block(self->canvas, block);
   f_canvas_begin_edit(self->canvas, block->id);
+}
+
+static void on_add_free_text(GtkButton *button, FWindow *self) {
+  (void)button;
+  double world_x = 0.0;
+  double world_y = 0.0;
+  f_canvas_pointer_world(self->canvas, &world_x, &world_y);
+  f_canvas_create_free_text(self->canvas, world_x, world_y);
 }
 
 static void on_add_table(GtkButton *button, FWindow *self) {
@@ -2587,8 +2653,73 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_widget_set_margin_bottom(toolbar, 4);
   GtkWidget *add_text = build_toolbar_button("insert-text-symbolic",
                                              "Añadir texto", G_CALLBACK(on_add_text), self);
+  GtkWidget *add_free_text = build_toolbar_button(
+      "insert-text-symbolic", "Texto libre en puntero (Ctrl+Alt+T)",
+      G_CALLBACK(on_add_free_text), self);
   GtkWidget *add_image = build_toolbar_button(
       "image-x-generic-symbolic", "Añadir imagen", G_CALLBACK(on_add_image), self);
+  GtkWidget *add_region = build_toolbar_button(
+      "tab-new-symbolic",
+      "Crear región: Ctrl+Alt+N al lado; Ctrl+Alt+Shift+N bajo el puntero",
+      G_CALLBACK(on_add_region), self);
+  GtkWidget *duplicate_region = build_toolbar_button(
+      "edit-copy-symbolic",
+      "Duplicar región con contenido independiente (Ctrl+Alt+D)",
+      G_CALLBACK(on_duplicate_region), self);
+  GtkWidget *delete_region = build_toolbar_button(
+      "user-trash-symbolic", "Eliminar región y miembros (se puede deshacer)",
+      G_CALLBACK(on_delete_region), self);
+  GtkWidget *fit_region = build_toolbar_button(
+      "zoom-fit-best-symbolic", "Encuadrar región activa",
+      G_CALLBACK(on_fit_active_region), self);
+  GtkWidget *fit_main_region = build_toolbar_button(
+      "go-home-symbolic", "Regresar al documento principal",
+      G_CALLBACK(on_fit_main_region), self);
+  GtkWidget *fit_all = build_toolbar_button(
+      "zoom-fit-best-symbolic", "Encuadrar todo el canvas (Ctrl+Alt+F)",
+      G_CALLBACK(on_fit_all), self);
+  GtkWidget *fit_selection = build_toolbar_button(
+      "zoom-fit-best-symbolic",
+      "Encuadrar selección (Ctrl+Alt+Mayús+F)",
+      G_CALLBACK(on_fit_selection), self);
+  GtkWidget *previous_region = build_toolbar_button(
+      "go-previous-symbolic", "Región anterior (Ctrl+PageUp)",
+      G_CALLBACK(on_previous_region), self);
+  GtkWidget *next_region = build_toolbar_button(
+      "go-next-symbolic", "Región siguiente (Ctrl+PageDown)",
+      G_CALLBACK(on_next_region), self);
+  GtkWidget *align_region_x = build_toolbar_button(
+      "object-flip-horizontal-symbolic",
+      "Alinear bordes izquierdos (Ctrl+Alt+L)",
+      G_CALLBACK(on_align_region_x), self);
+  GtkWidget *align_region_y = build_toolbar_button(
+      "object-flip-vertical-symbolic",
+      "Alinear bordes superiores (Ctrl+Alt+Mayús+L)",
+      G_CALLBACK(on_align_region_y), self);
+  GtkWidget *region_menu = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(region_menu),
+                                "view-grid-symbolic");
+  gtk_widget_set_tooltip_text(region_menu, "Acciones de regiones");
+  set_accessible_label(region_menu, "Acciones de regiones");
+  gtk_widget_add_css_class(region_menu, "flat");
+  GtkWidget *region_popover = gtk_popover_new();
+  GtkWidget *region_actions = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_margin_top(region_actions, 8);
+  gtk_widget_set_margin_bottom(region_actions, 8);
+  gtk_widget_set_margin_start(region_actions, 8);
+  gtk_widget_set_margin_end(region_actions, 8);
+  gtk_box_append(GTK_BOX(region_actions), duplicate_region);
+  gtk_box_append(GTK_BOX(region_actions), delete_region);
+  gtk_box_append(GTK_BOX(region_actions), fit_region);
+  gtk_box_append(GTK_BOX(region_actions), previous_region);
+  gtk_box_append(GTK_BOX(region_actions), next_region);
+  gtk_box_append(GTK_BOX(region_actions), align_region_x);
+  gtk_box_append(GTK_BOX(region_actions), align_region_y);
+  gtk_box_append(GTK_BOX(region_actions), fit_selection);
+  gtk_box_append(GTK_BOX(region_actions), fit_all);
+  gtk_box_append(GTK_BOX(region_actions), fit_main_region);
+  gtk_popover_set_child(GTK_POPOVER(region_popover), region_actions);
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(region_menu), region_popover);
   GtkWidget *region_narrow = build_toolbar_button(
       "list-remove-symbolic", "Reducir ancho de la región",
       G_CALLBACK(on_document_width_narrow), self);
@@ -2614,6 +2745,7 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_widget_add_css_class(self->plugin_button, "flat");
   self->creation_controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
   gtk_box_append(GTK_BOX(self->creation_controls), add_text);
+  gtk_box_append(GTK_BOX(self->creation_controls), add_free_text);
   gtk_box_append(GTK_BOX(self->creation_controls), add_image);
   gtk_box_append(GTK_BOX(self->creation_controls), add_table);
   gtk_box_append(GTK_BOX(self->creation_controls), add_drawing);
@@ -2621,6 +2753,8 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_box_append(GTK_BOX(self->creation_controls), self->plugin_button);
   gtk_box_append(GTK_BOX(toolbar), region_narrow);
   gtk_box_append(GTK_BOX(toolbar), region_wide);
+  gtk_box_append(GTK_BOX(toolbar), add_region);
+  gtk_box_append(GTK_BOX(toolbar), region_menu);
   gtk_box_append(GTK_BOX(toolbar), fit);
   gtk_box_append(GTK_BOX(toolbar), self->creation_controls);
   GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);

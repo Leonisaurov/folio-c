@@ -39,6 +39,17 @@ FCanvas *f_canvas_new(void);
 /* The note is borrowed: the owner keeps it alive while it is displayed. */
 void f_canvas_set_note(FCanvas *canvas, FNote *note);
 FNote *f_canvas_get_note(FCanvas *canvas);
+FDocumentRegion *f_canvas_active_document_region(FCanvas *canvas);
+bool f_canvas_create_document_region(FCanvas *canvas, double world_x,
+                                    double world_y);
+bool f_canvas_create_free_text(FCanvas *canvas, double world_x,
+                               double world_y);
+void f_canvas_pointer_world(FCanvas *canvas, double *world_x,
+                            double *world_y);
+bool f_canvas_duplicate_active_document_region(FCanvas *canvas);
+bool f_canvas_delete_active_document_region(FCanvas *canvas);
+bool f_canvas_align_active_region_x(FCanvas *canvas);
+bool f_canvas_align_active_region_y(FCanvas *canvas);
 size_t f_canvas_word_count(FCanvas *canvas);
 void f_canvas_rebase_editor_word_count(FCanvas *canvas);
 
@@ -71,6 +82,11 @@ void f_canvas_view(FCanvas *canvas, double *zoom, double *offset_x,
 void f_canvas_restore_view(FCanvas *canvas, double zoom, double offset_x,
                           double offset_y);
 void f_canvas_fit_flow(FCanvas *canvas);
+bool f_canvas_fit_region(FCanvas *canvas, const char *region_id);
+bool f_canvas_fit_active_region(FCanvas *canvas);
+bool f_canvas_fit_main_region(FCanvas *canvas);
+bool f_canvas_navigate_region(FCanvas *canvas, int direction);
+bool f_canvas_fit_selection(FCanvas *canvas);
 void f_canvas_fit_all(FCanvas *canvas);
 /* Defers the fit until the drawing area has its real allocation. */
 void f_canvas_schedule_fit_all(FCanvas *canvas);
@@ -99,7 +115,7 @@ bool f_canvas_group_selection(FCanvas *canvas);
 bool f_canvas_ungroup_selection(FCanvas *canvas);
 bool f_canvas_selection_is_group(FCanvas *canvas);
 void f_canvas_recompose(FCanvas *canvas);
-/* Adjusts the single supported document region and reflows its flow blocks. */
+/* Adjusts the active document region and reflows only its members. */
 bool f_canvas_adjust_document_width(FCanvas *canvas, double delta);
 void f_canvas_align_selection(FCanvas *canvas, int alignment);
 void f_canvas_begin_edit(FCanvas *canvas, const char *block_id);

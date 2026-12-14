@@ -37,7 +37,16 @@ struct _FCanvas {
   FTheme theme;
   FViewport viewport;
   FLayout *layout;
+  GHashTable *region_layouts; /* region id -> FLayout* */
+  GHashTable *dirty_region_layouts; /* region ids needing recomposition */
+  char *active_region_id;
   bool layout_dirty;
+  gint64 frame_event_start_us;
+  gint64 frame_compose_us;
+  guint frame_recomposed_regions;
+  guint frame_cached_regions;
+  const char *frame_activity;
+  const char *frame_layout_kind;
   bool show_grid;
   bool snap;
 
@@ -85,6 +94,12 @@ struct _FCanvas {
   bool marquee;
   bool panning;
   bool resizing;
+  bool region_gesture;
+  bool region_resizing;
+  bool region_guide_x_valid;
+  bool region_guide_y_valid;
+  double region_guide_x;
+  double region_guide_y;
   bool space_down;
   bool drag_moved;
   bool drag_snapshot_taken;
@@ -99,8 +114,10 @@ struct _FCanvas {
   GHashTable *drag_origins; /* id -> FPlacement* */
   GHashTable *drag_rects;   /* id -> FRect* (group resize origins) */
   FRect resize_bbox0;
+  FRect region_origin_rect;
   bool resize_group;
   char *press_block;
+  char *press_region_id;
   bool debug_printed;
   bool startup_reported;
   bool pending_fit;
@@ -136,12 +153,21 @@ G_DEFINE_FINAL_TYPE(FCanvas, f_canvas, GTK_TYPE_BOX)
 static void ensure_layout(FCanvas *self);
 static void emit_selection(FCanvas *self);
 static void mark_changed(FCanvas *self);
+static void mark_region_changed(FCanvas *self, const char *region_id);
+static void mark_block_changed(FCanvas *self, const char *block_id);
+static void mark_layout_changed(FCanvas *self);
 static void rebuild_block_map(FCanvas *self);
+static FBlock *lookup_block(FCanvas *self, const char *id);
+static FPoint pointer_world(FCanvas *self, double x, double y);
 static void push_undo(FCanvas *self);
 static void a11y_schedule(FCanvas *self);
 static FGroup *selected_single_group(FCanvas *self);
 static bool selection_bbox(FCanvas *self, FRect *out);
 static size_t text_content_word_count(const FTextContent *content);
+static void invalidate_region_layouts(FCanvas *self);
+static void mark_region_layout_dirty_for_block(FCanvas *self,
+                                              const char *block_id);
+static void frame_mark_activity(FCanvas *self, const char *activity);
 
 /* --------------------------------------------------------------- helpers */
 
@@ -533,18 +559,44 @@ static void rebuild_draw_order(FCanvas *self) {
   g_array_sort(self->draw_order, compare_draw_item);
 }
 
-static FDocumentRegion *document_region(FCanvas *self) {
-  if (self->note == NULL || self->note->regions == NULL ||
-      self->note->regions->len != 1) {
+static FDocumentRegion *document_region_by_id(FCanvas *self,
+                                              const char *region_id) {
+  if (self->note == NULL || self->note->regions == NULL || region_id == NULL) {
     return NULL;
   }
-  FDocumentRegion *region = g_ptr_array_index(self->note->regions, 0);
-  return region == NULL || region->has_raw ? NULL : region;
+  for (guint i = 0; i < self->note->regions->len; i++) {
+    FDocumentRegion *region = g_ptr_array_index(self->note->regions, i);
+    if (region != NULL && !region->has_raw &&
+        g_strcmp0(region->id, region_id) == 0) {
+      return region;
+    }
+  }
+  return NULL;
+}
+
+static FDocumentRegion *document_region(FCanvas *self) {
+  if (self->note == NULL || self->note->regions == NULL ||
+      self->note->regions->len == 0) {
+    return NULL;
+  }
+  FDocumentRegion *region =
+      document_region_by_id(self, self->active_region_id);
+  if (region != NULL) {
+    return region;
+  }
+  for (guint i = 0; i < self->note->regions->len; i++) {
+    region = g_ptr_array_index(self->note->regions, i);
+    if (region != NULL && !region->has_raw) {
+      g_free(self->active_region_id);
+      self->active_region_id = g_strdup(region->id);
+      return region;
+    }
+  }
+  return NULL;
 }
 
 static FDocumentRegion *ensure_document_region(FCanvas *self) {
-  if (self->note == NULL || self->note->regions == NULL ||
-      self->note->regions->len > 1) {
+  if (self->note == NULL || self->note->regions == NULL) {
     return NULL;
   }
   FDocumentRegion *region = NULL;
@@ -552,6 +604,8 @@ static FDocumentRegion *ensure_document_region(FCanvas *self) {
     region = f_document_region_new(
         0.0, 0.0, MAX(self->note->layout.flow_width, 80.0) + 48.0);
     g_ptr_array_add(self->note->regions, region);
+    g_free(self->active_region_id);
+    self->active_region_id = g_strdup(region->id);
   } else {
     region = document_region(self);
     if (region == NULL) {
@@ -568,22 +622,142 @@ static FDocumentRegion *ensure_document_region(FCanvas *self) {
   return region;
 }
 
+static FLayout *region_layout(FCanvas *self,
+                              const FDocumentRegion *region) {
+  return self->region_layouts == NULL || region == NULL
+             ? NULL
+             : g_hash_table_lookup(self->region_layouts, region->id);
+}
+
 static FRect document_region_rect(FCanvas *self,
                                   const FDocumentRegion *region) {
   double insets = region->margin_top + region->margin_bottom +
                   region->padding_top + region->padding_bottom;
+  FLayout *region_content = region_layout(self, region);
   double height = region->auto_height
-                      ? insets + (self->layout != NULL
-                                      ? self->layout->flow_height
+                      ? insets + (region_content != NULL
+                                      ? region_content->flow_height
                                       : 0.0)
                       : region->height;
+  if (region->auto_height && region_content != NULL) {
+    for (guint i = 0; i < region_content->boxes->len; i++) {
+      FBlockBox *box = g_ptr_array_index(region_content->boxes, i);
+      height = MAX(height, f_rect_bottom(box->rect) - region->y +
+                               region->margin_bottom +
+                               region->padding_bottom);
+    }
+  }
   height = MAX(height, 96.0);
   return f_rect(region->x, region->y, region->width, height);
 }
 
-static bool fixed_document_flow_bounds(FCanvas *self, double *top,
-                                       double *bottom) {
-  FDocumentRegion *region = document_region(self);
+static bool document_region_overlaps(FCanvas *self,
+                                     const FDocumentRegion *region,
+                                     FRect rect) {
+  if (self->note == NULL || self->note->regions == NULL) {
+    return false;
+  }
+  for (guint i = 0; i < self->note->regions->len; i++) {
+    FDocumentRegion *other = g_ptr_array_index(self->note->regions, i);
+    if (other != NULL && other != region && !other->has_raw &&
+        f_rect_intersects(rect, document_region_rect(self, other))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void update_region_snap_guides(FCanvas *self,
+                                      const FDocumentRegion *region,
+                                      FRect rect) {
+  self->region_guide_x_valid = false;
+  self->region_guide_y_valid = false;
+  if (self->note == NULL || self->note->regions == NULL) {
+    return;
+  }
+  double tolerance = 0.5 / self->viewport.scale;
+  for (guint i = 0; i < self->note->regions->len; i++) {
+    FDocumentRegion *other = g_ptr_array_index(self->note->regions, i);
+    if (other == NULL || other == region || other->has_raw) {
+      continue;
+    }
+    FRect other_rect = document_region_rect(self, other);
+    double dx[] = {fabs(rect.x - other_rect.x),
+                   fabs(f_rect_right(rect) - f_rect_right(other_rect)),
+                   fabs(rect.x + rect.w / 2.0 -
+                        (other_rect.x + other_rect.w / 2.0))};
+    double dy[] = {fabs(rect.y - other_rect.y),
+                   fabs(f_rect_bottom(rect) - f_rect_bottom(other_rect)),
+                   fabs(rect.y + rect.h / 2.0 -
+                        (other_rect.y + other_rect.h / 2.0))};
+    if (!self->region_guide_x_valid) {
+      for (guint j = 0; j < G_N_ELEMENTS(dx); j++) {
+        if (dx[j] <= tolerance) {
+          self->region_guide_x = j == 0 ? other_rect.x
+                                  : j == 1 ? f_rect_right(other_rect)
+                                           : other_rect.x + other_rect.w / 2.0;
+          self->region_guide_x_valid = true;
+          break;
+        }
+      }
+    }
+    if (!self->region_guide_y_valid) {
+      for (guint j = 0; j < G_N_ELEMENTS(dy); j++) {
+        if (dy[j] <= tolerance) {
+          self->region_guide_y = j == 0 ? other_rect.y
+                                  : j == 1 ? f_rect_bottom(other_rect)
+                                           : other_rect.y + other_rect.h / 2.0;
+          self->region_guide_y_valid = true;
+          break;
+        }
+      }
+    }
+    if (self->region_guide_x_valid && self->region_guide_y_valid) {
+      break;
+    }
+  }
+}
+
+static void translate_region_members(FCanvas *self,
+                                     const FDocumentRegion *region,
+                                     double dx, double dy) {
+  if (fabs(dx) < 0.0001 && fabs(dy) < 0.0001) {
+    return;
+  }
+  for (guint i = 0; i < region->block_ids->len; i++) {
+    FBlock *member =
+        lookup_block(self, g_ptr_array_index(region->block_ids, i));
+    if (member == NULL) {
+      continue;
+    }
+    if (member->has_composition &&
+        member->composition.position == F_COMPOSITION_ABSOLUTE) {
+      member->composition.x += dx;
+      member->composition.y += dy;
+    } else if (member->placement.kind == F_PLACEMENT_FREE) {
+      member->placement.x += dx;
+      member->placement.y += dy;
+    }
+  }
+}
+
+static FDocumentRegion *document_region_at(FCanvas *self, FPoint world) {
+  if (self->note == NULL || self->note->regions == NULL) {
+    return NULL;
+  }
+  for (guint i = self->note->regions->len; i > 0; i--) {
+    FDocumentRegion *region = g_ptr_array_index(self->note->regions, i - 1);
+    if (region != NULL && !region->has_raw &&
+        f_rect_contains(document_region_rect(self, region), world)) {
+      return region;
+    }
+  }
+  return NULL;
+}
+
+static bool fixed_document_flow_bounds(FCanvas *self,
+                                       const FDocumentRegion *region,
+                                       double *top, double *bottom) {
   if (region == NULL || region->auto_height || top == NULL || bottom == NULL) {
     return false;
   }
@@ -593,34 +767,267 @@ static bool fixed_document_flow_bounds(FCanvas *self, double *top,
   return isfinite(*top) && isfinite(*bottom) && *bottom >= *top;
 }
 
+static FLayout *build_region_layout(FCanvas *self,
+                                    const FDocumentRegion *region) {
+  GPtrArray *blocks = g_ptr_array_new();
+  for (guint i = 0; i < region->block_ids->len; i++) {
+    const char *block_id = g_ptr_array_index(region->block_ids, i);
+    FBlock *block = lookup_block(self, block_id);
+    if (block != NULL) {
+      g_ptr_array_add(blocks, block);
+    }
+  }
+
+  FNote region_note = *self->note;
+  region_note.blocks = blocks;
+  FFlowOptions options = f_flow_options_default();
+  options.left = region->x + region->margin_left + region->padding_left;
+  options.top = region->y + region->margin_top + region->padding_top;
+  options.flow_width = MAX(
+      region->width - region->margin_left - region->margin_right -
+          region->padding_left - region->padding_right,
+      80.0);
+  options.anchor_offset = composition_anchor_offset;
+  options.anchor_user_data = self;
+  FLayout *layout = f_layout_note_with(&region_note, options, measure_block,
+                                       self);
+  g_ptr_array_unref(blocks);
+  return layout;
+}
+
+static FLayout *new_combined_layout(void) {
+  FLayout *layout = g_new0(FLayout, 1);
+  layout->boxes = g_ptr_array_new_with_free_func((GDestroyNotify)f_block_box_free);
+  layout->by_id = g_hash_table_new(g_str_hash, g_str_equal);
+  layout->grid = f_spatial_grid_new(512.0);
+  return layout;
+}
+
+static void append_layout(FLayout *combined, FLayout *part,
+                          bool *has_bbox, bool *has_flow_bbox) {
+  if (part->boxes->len > 0) {
+    combined->bbox = *has_bbox ? f_rect_union(combined->bbox, part->bbox)
+                               : part->bbox;
+    *has_bbox = true;
+  }
+  if (part->flow_height > 0.0) {
+    combined->flow_bbox = *has_flow_bbox
+                              ? f_rect_union(combined->flow_bbox,
+                                             part->flow_bbox)
+                              : part->flow_bbox;
+    *has_flow_bbox = true;
+  }
+  combined->flow_width = MAX(combined->flow_width, part->flow_width);
+  combined->flow_height = MAX(combined->flow_height, part->flow_height);
+  for (guint i = 0; i < part->boxes->len; i++) {
+    FBlockBox *source = g_ptr_array_index(part->boxes, i);
+    FBlockBox *box = g_new(FBlockBox, 1);
+    *box = *source;
+    box->id = g_strdup(source->id);
+    guint index = combined->boxes->len;
+    g_ptr_array_add(combined->boxes, box);
+    g_hash_table_insert(combined->by_id, box->id, box);
+    f_spatial_grid_insert(combined->grid, index, box->rect);
+  }
+}
+
+static void invalidate_region_layouts(FCanvas *self) {
+  if (self->region_layouts != NULL) {
+    g_hash_table_remove_all(self->region_layouts);
+  }
+  if (self->dirty_region_layouts != NULL) {
+    g_hash_table_remove_all(self->dirty_region_layouts);
+  }
+}
+
+static void mark_region_layout_dirty(FCanvas *self, const char *region_id) {
+  if (self->dirty_region_layouts != NULL && region_id != NULL) {
+    g_hash_table_add(self->dirty_region_layouts, g_strdup(region_id));
+  }
+  self->layout_dirty = true;
+}
+
+static void mark_region_layout_dirty_for_block(FCanvas *self,
+                                               const char *block_id) {
+  FDocumentRegion *region = self->note == NULL || block_id == NULL
+                                ? NULL
+                                : f_note_region_for_block(self->note, block_id);
+  if (region == NULL) {
+    FBlock *block = lookup_block(self, block_id);
+    if (block != NULL && block->has_composition &&
+        block->composition.has_anchor &&
+        block->composition.anchor.block_id != NULL) {
+      region = f_note_region_for_block(
+          self->note, block->composition.anchor.block_id);
+    }
+  }
+  if (region != NULL) {
+    mark_region_layout_dirty(self, region->id);
+  } else {
+    self->layout_dirty = true;
+  }
+}
+
+static void clear_region_measure_cache(FCanvas *self,
+                                       const FDocumentRegion *region) {
+  if (region == NULL) {
+    return;
+  }
+  for (guint i = 0; i < region->block_ids->len; i++) {
+    FBlock *block = lookup_block(self, g_ptr_array_index(region->block_ids, i));
+    if (block != NULL && block->kind == F_BLOCK_TEXT) {
+      measure_cache_clear_block(self, block->id);
+    }
+  }
+}
+
+static void frame_mark_activity(FCanvas *self, const char *activity) {
+  self->frame_activity = activity;
+  self->frame_event_start_us = g_get_monotonic_time();
+}
+
 static void ensure_layout(FCanvas *self) {
   if (!self->layout_dirty && self->layout != NULL) {
     return;
   }
+  gint64 compose_start = g_get_monotonic_time();
+  bool initial_layout = self->region_layouts == NULL ||
+                        g_hash_table_size(self->region_layouts) == 0;
+  guint recomposed_regions = 0;
+  guint cached_regions = 0;
+  self->frame_compose_us = 0;
+  self->frame_layout_kind = initial_layout ? "initial" : "incremental";
   if (self->layout != NULL) {
     f_layout_free(self->layout);
   }
-  FFlowOptions options = f_flow_options_default();
-  FDocumentRegion *region = document_region(self);
-  if (region != NULL) {
-    options.left = region->x + region->margin_left + region->padding_left;
-    options.top = region->y + region->margin_top + region->padding_top;
-    options.flow_width = MAX(
-        region->width - region->margin_left - region->margin_right -
-            region->padding_left - region->padding_right,
-        80.0);
+  FLayout *combined = new_combined_layout();
+  bool has_bbox = false;
+  bool has_flow_bbox = false;
+  if (self->region_layouts != NULL && self->note != NULL &&
+      self->note->regions != NULL && self->note->regions->len > 0) {
+    GHashTable *member_ids = g_hash_table_new(g_str_hash, g_str_equal);
+    GHashTable *valid_regions = g_hash_table_new(g_str_hash, g_str_equal);
+    FDocumentRegion *only_region = NULL;
+    guint valid_region_count = 0;
+    for (guint i = 0; i < self->note->regions->len; i++) {
+      FDocumentRegion *region = g_ptr_array_index(self->note->regions, i);
+      if (region != NULL && !region->has_raw && region->id != NULL) {
+        only_region = region;
+        valid_region_count++;
+      }
+    }
+    if (valid_region_count == 1) {
+      for (guint i = 0; i < self->note->blocks->len; i++) {
+        FBlock *block = g_ptr_array_index(self->note->blocks, i);
+        if (block->placement.kind == F_PLACEMENT_FLOW &&
+            f_note_region_for_block(self->note, block->id) == NULL) {
+          g_ptr_array_add(only_region->block_ids, g_strdup(block->id));
+          mark_region_layout_dirty(self, only_region->id);
+        }
+      }
+    }
+    for (guint i = 0; self->note != NULL && self->note->regions != NULL &&
+                       i < self->note->regions->len;
+         i++) {
+      FDocumentRegion *region = g_ptr_array_index(self->note->regions, i);
+      if (region == NULL || region->has_raw || region->id == NULL) {
+        continue;
+      }
+      g_hash_table_add(valid_regions, region->id);
+      g_hash_table_add(member_ids, region->id);
+      for (guint j = 0; j < region->block_ids->len; j++) {
+        g_hash_table_add(member_ids, g_ptr_array_index(region->block_ids, j));
+      }
+      FLayout *part = g_hash_table_lookup(self->region_layouts, region->id);
+      bool dirty = g_hash_table_contains(self->dirty_region_layouts,
+                                         region->id);
+      if (part == NULL || dirty) {
+        part = build_region_layout(self, region);
+        g_hash_table_replace(self->region_layouts, g_strdup(region->id), part);
+        g_hash_table_remove(self->dirty_region_layouts, region->id);
+        recomposed_regions++;
+      } else {
+        cached_regions++;
+      }
+      append_layout(combined, part, &has_bbox, &has_flow_bbox);
+      FRect region_rect = document_region_rect(self, region);
+      combined->bbox = has_bbox ? f_rect_union(combined->bbox, region_rect)
+                                : region_rect;
+      has_bbox = true;
+      if (part->flow_height > 0.0) {
+        combined->flow_bbox = has_flow_bbox
+                                  ? f_rect_union(combined->flow_bbox,
+                                                 part->flow_bbox)
+                                  : part->flow_bbox;
+        has_flow_bbox = true;
+      }
+      combined->flow_width = MAX(combined->flow_width, part->flow_width);
+      combined->flow_height = MAX(combined->flow_height, part->flow_height);
+    }
+
+    GHashTableIter cached_iter;
+    gpointer cached_id = NULL;
+    g_hash_table_iter_init(&cached_iter, self->region_layouts);
+    while (g_hash_table_iter_next(&cached_iter, &cached_id, NULL)) {
+      if (!g_hash_table_contains(valid_regions, cached_id)) {
+        g_hash_table_iter_remove(&cached_iter);
+      }
+    }
+    g_hash_table_iter_init(&cached_iter, self->dirty_region_layouts);
+    while (g_hash_table_iter_next(&cached_iter, &cached_id, NULL)) {
+      if (!g_hash_table_contains(valid_regions, cached_id)) {
+        g_hash_table_iter_remove(&cached_iter);
+      }
+    }
+
+    if (self->note != NULL && self->note->blocks != NULL) {
+      GPtrArray *unassigned = g_ptr_array_new();
+      for (guint i = 0; i < self->note->blocks->len; i++) {
+        FBlock *block = g_ptr_array_index(self->note->blocks, i);
+        if (!g_hash_table_contains(member_ids, block->id)) {
+          g_ptr_array_add(unassigned, block);
+        }
+      }
+      if (unassigned->len > 0) {
+        FNote unassigned_note = *self->note;
+        unassigned_note.blocks = unassigned;
+        FLayout *part = f_layout_note(&unassigned_note, measure_block, self);
+        append_layout(combined, part, &has_bbox, &has_flow_bbox);
+        f_layout_free(part);
+      }
+      g_ptr_array_unref(unassigned);
+    }
+    g_hash_table_unref(member_ids);
+    g_hash_table_unref(valid_regions);
+  } else if (self->note != NULL) {
+    FLayout *part = f_layout_note(self->note, measure_block, self);
+    append_layout(combined, part, &has_bbox, &has_flow_bbox);
+    f_layout_free(part);
+    recomposed_regions = 1;
   }
-  options.anchor_offset = composition_anchor_offset;
-  options.anchor_user_data = self;
-  self->layout = f_layout_note_with(self->note, options, measure_block, self);
-  if (region != NULL) {
-    FRect region_rect = document_region_rect(self, region);
-    self->layout->bbox = self->layout->boxes->len == 0
-                             ? region_rect
-                             : f_rect_union(self->layout->bbox, region_rect);
+  FDocumentRegion *active_region = document_region(self);
+  FLayout *active_layout = region_layout(self, active_region);
+  if (active_layout != NULL) {
+    combined->flow_width = active_layout->flow_width;
+    combined->flow_height = active_layout->flow_height;
   }
+  if (!has_bbox) {
+    combined->bbox = f_rect(0.0, 0.0, MAX(combined->flow_width, 80.0), 0.0);
+  }
+  if (!has_flow_bbox) {
+    combined->flow_bbox = f_rect(0.0, 0.0, MAX(combined->flow_width, 80.0),
+                                 combined->flow_height);
+  }
+  self->layout = combined;
   self->layout_dirty = false;
   rebuild_draw_order(self);
+  self->frame_recomposed_regions = recomposed_regions;
+  self->frame_cached_regions = cached_regions;
+  self->frame_layout_kind = recomposed_regions == 0
+                                ? "merge"
+                                : (initial_layout ? "initial"
+                                                  : "incremental");
+  self->frame_compose_us = g_get_monotonic_time() - compose_start;
 }
 
 static void rebuild_block_map(FCanvas *self) {
@@ -687,9 +1094,56 @@ static void draw_document_region(FCanvas *self, cairo_t *cr, FRect rect,
                           self->theme.paper_bg[2], 0.96);
     cairo_fill_preserve(cr);
   }
-  rgb(cr, self->theme.border);
+  bool active = g_strcmp0(self->active_region_id, region->id) == 0;
+  bool overlaps = document_region_overlaps(self, region, rect);
+  if (active) {
+    cairo_set_source_rgba(cr, self->theme.accent[0], self->theme.accent[1],
+                          self->theme.accent[2], 0.10);
+    cairo_rectangle(cr, rect.x + 1.0, rect.y + 1.0, rect.w - 2.0,
+                    MIN(22.0, rect.h - 2.0));
+    cairo_fill(cr);
+  }
+  if (active || overlaps) {
+    if (overlaps) {
+      cairo_set_source_rgb(cr, 0.82, 0.18, 0.20);
+    } else {
+      rgb(cr, self->theme.border);
+    }
+  } else {
+    rgb(cr, self->theme.border);
+  }
   cairo_set_line_width(cr, 1.0 / self->viewport.scale);
   cairo_stroke(cr);
+  if (active) {
+    double grip_x = rect.x + 12.0;
+    double grip_y = rect.y + 11.0;
+    cairo_set_source_rgba(cr, self->theme.text_secondary[0],
+                          self->theme.text_secondary[1],
+                          self->theme.text_secondary[2], 0.75);
+    cairo_set_line_width(cr, 1.5 / self->viewport.scale);
+    for (int i = 0; i < 3; i++) {
+      cairo_move_to(cr, grip_x, grip_y + i * 3.0);
+      cairo_line_to(cr, grip_x + 12.0, grip_y + i * 3.0);
+    }
+    cairo_stroke(cr);
+    double handle_size = 10.0 / self->viewport.scale;
+    cairo_rectangle(cr, f_rect_right(rect) - handle_size,
+                    f_rect_bottom(rect) - handle_size, handle_size,
+                    handle_size);
+    if (overlaps) {
+      cairo_set_source_rgb(cr, 0.82, 0.18, 0.20);
+    } else {
+      rgb(cr, self->theme.border);
+    }
+    cairo_fill(cr);
+  }
+  if (overlaps) {
+    cairo_set_source_rgb(cr, 0.82, 0.18, 0.20);
+    cairo_arc(cr, f_rect_right(rect) - 8.0 / self->viewport.scale,
+              rect.y + 8.0 / self->viewport.scale,
+              3.5 / self->viewport.scale, 0.0, 2.0 * M_PI);
+    cairo_fill(cr);
+  }
 }
 
 static void draw_pango(FCanvas *self, cairo_t *cr, const char *text,
@@ -1148,10 +1602,7 @@ static void draw_selection(FCanvas *self, cairo_t *cr) {
   }
 }
 
-/* Optional per-frame timing log (FOLIO_FRAME_LOG=path): one line per drawn
- * frame with start time, total draw time, layout time and visible/total
- * block counts. Draw time is CPU time to layout+paint into the cairo
- * context; presentation/compositing time is not measurable from here. */
+/* Optional per-frame timing log; presentation/compositor time is not included. */
 static FILE *frame_log_file(void) {
   static FILE *file = NULL;
   static bool tried = false;
@@ -1194,11 +1645,16 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
     g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
   }
   FRect visible = f_viewport_visible_world(&self->viewport);
-  FDocumentRegion *region = document_region(self);
-  if (region != NULL) {
-    FRect region_rect = document_region_rect(self, region);
-    if (f_rect_intersects(region_rect, visible)) {
-      draw_document_region(self, cr, region_rect, region);
+  if (self->note != NULL && self->note->regions != NULL) {
+    for (guint i = 0; i < self->note->regions->len; i++) {
+      FDocumentRegion *region = g_ptr_array_index(self->note->regions, i);
+      if (region == NULL || region->has_raw) {
+        continue;
+      }
+      FRect region_rect = document_region_rect(self, region);
+      if (f_rect_intersects(region_rect, visible)) {
+        draw_document_region(self, cr, region_rect, region);
+      }
     }
   }
   if (!self->startup_reported) {
@@ -1236,16 +1692,50 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
     }
   }
   draw_selection(self, cr);
+  if (self->region_gesture && self->drag_moved &&
+      (self->region_guide_x_valid || self->region_guide_y_valid)) {
+    double dash[] = {4.0 / self->viewport.scale,
+                     4.0 / self->viewport.scale};
+    rgb(cr, self->theme.accent);
+    cairo_set_line_width(cr, 1.0 / self->viewport.scale);
+    cairo_set_dash(cr, dash, G_N_ELEMENTS(dash), 0.0);
+    if (self->region_guide_x_valid) {
+      cairo_move_to(cr, self->region_guide_x, visible.y);
+      cairo_line_to(cr, self->region_guide_x, f_rect_bottom(visible));
+    }
+    if (self->region_guide_y_valid) {
+      cairo_move_to(cr, visible.x, self->region_guide_y);
+      cairo_line_to(cr, f_rect_right(visible), self->region_guide_y);
+    }
+    cairo_stroke(cr);
+    cairo_set_dash(cr, NULL, 0, 0.0);
+  }
   cairo_restore(cr);
   a11y_schedule(self);
   if (frame_log_file() != NULL) {
     gint64 now = g_get_monotonic_time();
-    fprintf(frame_log_file(), "frame %lld %lld %lld %d %u\n",
+    gint64 event_latency = self->frame_event_start_us > 0
+                               ? now - self->frame_event_start_us
+                               : -1;
+    fprintf(frame_log_file(),
+            "frame %lld %lld %lld %lld %lld %lld %s %s %u %u %d %u\n",
             (long long)frame_start, (long long)(now - frame_start),
-            (long long)(layout_done - frame_start), visible_count,
-            self->layout->boxes->len);
+            (long long)(layout_done - frame_start),
+            (long long)(now - layout_done), (long long)self->frame_compose_us,
+            (long long)event_latency,
+            self->frame_layout_kind == NULL ? "unknown"
+                                            : self->frame_layout_kind,
+            self->frame_activity == NULL ? "idle" : self->frame_activity,
+            self->frame_recomposed_regions, self->frame_cached_regions,
+            visible_count, self->layout->boxes->len);
     fflush(frame_log_file());
   }
+  self->frame_compose_us = 0;
+  self->frame_recomposed_regions = 0;
+  self->frame_cached_regions = 0;
+  self->frame_layout_kind = "cached";
+  self->frame_activity = NULL;
+  self->frame_event_start_us = 0;
 }
 
 /* -------------------------------------------------------------- editing */
@@ -1330,7 +1820,7 @@ static void commit_editor(FCanvas *self, bool commit) {
       f_text_content_free(&block->content.text);
       block->content.text = *content;
       g_free(content);
-      mark_changed(self);
+      mark_block_changed(self, edited_id);
     }
   }
   if (commit || was_direct) {
@@ -1378,7 +1868,8 @@ static void editor_buffer_changed(FEditor *editor, gpointer user_data) {
   if (!self->editor_active) {
     return;
   }
-  self->layout_dirty = true;
+  frame_mark_activity(self, "write");
+  mark_region_layout_dirty_for_block(self, self->editing_id);
   measure_cache_clear_block(self, self->editing_id);
   f_canvas_queue_draw(self);
   g_signal_emit(self, signals[SIGNAL_CONTENT_PREVIEW_CHANGED], 0);
@@ -1462,6 +1953,31 @@ static void begin_edit_internal(FCanvas *canvas, const char *block_id,
   g_array_unref(exclusions);
 }
 
+static void reposition_active_editor(FCanvas *canvas) {
+  if (canvas == NULL || !canvas->editor_active || canvas->editing_id == NULL) {
+    return;
+  }
+  ensure_layout(canvas);
+  FBlockBox *box = g_hash_table_lookup(canvas->layout->by_id,
+                                       canvas->editing_id);
+  if (box == NULL) {
+    return;
+  }
+  FPoint screen = f_viewport_screen_from_world(
+      &canvas->viewport, f_point(box->rect.x, box->rect.y));
+  GtkWidget *widget = f_editor_widget(canvas->editor);
+  GtkWidget *toolbar = f_editor_toolbar_widget(canvas->editor);
+  gtk_widget_set_margin_start(widget, (int)MAX(screen.x, 0));
+  gtk_widget_set_margin_top(widget, MAX((int)screen.y, 0));
+  gtk_widget_set_margin_start(toolbar, (int)MAX(screen.x, 0));
+  gtk_widget_set_margin_top(
+      toolbar, MAX((int)screen.y - f_editor_toolbar_height(canvas->editor) - 20,
+                   0));
+  f_editor_set_extent(canvas->editor,
+                      (int)MAX(box->rect.w * canvas->viewport.scale, 220.0),
+                      box->rect.h * canvas->viewport.scale);
+}
+
 void f_canvas_begin_edit(FCanvas *canvas, const char *block_id) {
   begin_edit_internal(canvas, block_id, false, false, 0, 0);
 }
@@ -1499,16 +2015,54 @@ static void mark_changed(FCanvas *self) {
   self->a11y_serial++;
   a11y_schedule(self);
   self->layout_dirty = true;
+  invalidate_region_layouts(self);
   measure_cache_clear(self);
   rebuild_block_map(self);
   f_canvas_queue_draw(self);
   g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
 }
 
+static void mark_region_changed(FCanvas *self, const char *region_id) {
+  self->a11y_serial++;
+  a11y_schedule(self);
+  mark_region_layout_dirty(self, region_id);
+  f_canvas_queue_draw(self);
+  g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+}
+
+static void mark_layout_changed(FCanvas *self) {
+  self->a11y_serial++;
+  a11y_schedule(self);
+  self->layout_dirty = true;
+  f_canvas_queue_draw(self);
+  g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+}
+
+static void mark_block_changed(FCanvas *self, const char *block_id) {
+  FDocumentRegion *region = self->note == NULL || block_id == NULL
+                                ? NULL
+                                : f_note_region_for_block(self->note, block_id);
+  if (region == NULL) {
+    FBlock *block = lookup_block(self, block_id);
+    if (block != NULL && block->has_composition &&
+        block->composition.has_anchor &&
+        block->composition.anchor.block_id != NULL) {
+      region = f_note_region_for_block(
+          self->note, block->composition.anchor.block_id);
+    }
+  }
+  if (region != NULL) {
+    mark_region_changed(self, region->id);
+  } else {
+    mark_layout_changed(self);
+  }
+}
+
 void f_canvas_note_modified(FCanvas *canvas) {
   canvas->a11y_serial++;
   a11y_schedule(canvas);
   canvas->layout_dirty = true;
+  invalidate_region_layouts(canvas);
   measure_cache_clear(canvas);
   rebuild_block_map(canvas);
   f_canvas_queue_draw(canvas);
@@ -1527,6 +2081,7 @@ void f_canvas_undo(FCanvas *canvas) {
   g_hash_table_remove_all(canvas->selected);
   canvas->a11y_serial++;
   canvas->layout_dirty = true;
+  invalidate_region_layouts(canvas);
   measure_cache_clear(canvas);
   rebuild_block_map(canvas);
   f_canvas_queue_draw(canvas);
@@ -1546,6 +2101,7 @@ void f_canvas_redo(FCanvas *canvas) {
   g_hash_table_remove_all(canvas->selected);
   canvas->a11y_serial++;
   canvas->layout_dirty = true;
+  invalidate_region_layouts(canvas);
   measure_cache_clear(canvas);
   rebuild_block_map(canvas);
   f_canvas_queue_draw(canvas);
@@ -1705,13 +2261,425 @@ void f_canvas_add_block(FCanvas *canvas, FBlock *block) {
   }
   push_undo(canvas);
   g_ptr_array_add(canvas->note->blocks, block);
-  FDocumentRegion *region = document_region(canvas);
+  FDocumentRegion *region =
+      block->has_composition && block->composition.has_anchor
+          ? f_note_region_for_block(canvas->note,
+                                    block->composition.anchor.block_id)
+          : document_region(canvas);
   if (region != NULL && block->placement.kind == F_PLACEMENT_FLOW &&
       f_note_region_for_block(canvas->note, block->id) == NULL) {
     g_ptr_array_add(region->block_ids, g_strdup(block->id));
   }
+  rebuild_block_map(canvas);
   f_canvas_select(canvas, block->id);
+  if (region != NULL &&
+      (block->placement.kind == F_PLACEMENT_FLOW ||
+       (block->has_composition && block->composition.has_anchor))) {
+    mark_region_changed(canvas, region->id);
+  } else {
+    mark_layout_changed(canvas);
+  }
+}
+
+FDocumentRegion *f_canvas_active_document_region(FCanvas *canvas) {
+  return canvas == NULL ? NULL : document_region(canvas);
+}
+
+static bool align_active_region(FCanvas *canvas, bool align_x) {
+  if (canvas == NULL || canvas->note == NULL ||
+      canvas->note->regions == NULL) {
+    return false;
+  }
+  commit_editor(canvas, true);
+  FDocumentRegion *region = document_region(canvas);
+  if (region == NULL || region->locked) {
+    return false;
+  }
+  frame_mark_activity(canvas, "region-align");
+  FDocumentRegion *nearest = NULL;
+  double nearest_distance = G_MAXDOUBLE;
+  for (guint i = 0; i < canvas->note->regions->len; i++) {
+    FDocumentRegion *candidate =
+        g_ptr_array_index(canvas->note->regions, i);
+    if (candidate == NULL || candidate == region || candidate->has_raw) {
+      continue;
+    }
+    double distance = align_x ? fabs(region->x - candidate->x)
+                              : fabs(region->y - candidate->y);
+    if (distance < nearest_distance) {
+      nearest = candidate;
+      nearest_distance = distance;
+    }
+  }
+  if (nearest == NULL) {
+    return false;
+  }
+  double dx = align_x ? nearest->x - region->x : 0.0;
+  double dy = align_x ? 0.0 : nearest->y - region->y;
+  if (fabs(dx) < 0.01 && fabs(dy) < 0.01) {
+    return true;
+  }
+  push_undo(canvas);
+  region->x += dx;
+  region->y += dy;
+  translate_region_members(canvas, region, dx, dy);
+  mark_region_changed(canvas, region->id);
+  return true;
+}
+
+bool f_canvas_align_active_region_x(FCanvas *canvas) {
+  return align_active_region(canvas, true);
+}
+
+bool f_canvas_align_active_region_y(FCanvas *canvas) {
+  return align_active_region(canvas, false);
+}
+
+bool f_canvas_create_document_region(FCanvas *canvas, double world_x,
+                                    double world_y) {
+  if (canvas == NULL || canvas->note == NULL || !isfinite(world_x) ||
+      !isfinite(world_y) || canvas->note->regions == NULL ||
+      canvas->note->regions->len >= F_MAX_REGIONS ||
+      canvas->note->blocks->len >= F_MAX_BLOCKS) {
+    return false;
+  }
+  frame_mark_activity(canvas, "region-create");
+  commit_editor(canvas, true);
+  FDocumentRegion *active = document_region(canvas);
+  double width = active != NULL
+                     ? active->width
+                     : MAX(canvas->note->layout.flow_width, 80.0) + 48.0;
+  FDocumentRegion *region = f_document_region_new(
+      world_x, world_y, CLAMP(width, 368.0, 1648.0));
+  region->order = (int64_t)canvas->note->regions->len;
+  FBlock *text = f_block_text("");
+  g_ptr_array_add(region->block_ids, g_strdup(text->id));
+  push_undo(canvas);
+  g_ptr_array_add(canvas->note->regions, region);
+  g_ptr_array_add(canvas->note->blocks, text);
+  g_free(canvas->active_region_id);
+  canvas->active_region_id = g_strdup(region->id);
+  rebuild_block_map(canvas);
+  mark_layout_changed(canvas);
+  f_canvas_fit_region(canvas, region->id);
+  f_canvas_begin_edit_direct(canvas, text->id);
+  return true;
+}
+
+bool f_canvas_create_free_text(FCanvas *canvas, double world_x,
+                               double world_y) {
+  if (canvas == NULL || canvas->note == NULL || !isfinite(world_x) ||
+      !isfinite(world_y) || canvas->note->blocks->len >= F_MAX_BLOCKS) {
+    return false;
+  }
+  frame_mark_activity(canvas, "free-create");
+  commit_editor(canvas, true);
+  FBlock *text = f_block_text("");
+  f_placement_clear(&text->placement);
+  text->placement = f_placement_free(world_x, world_y, 320.0, 144.0);
+  f_canvas_add_block(canvas, text);
+  f_canvas_begin_edit_direct(canvas, text->id);
+  return true;
+}
+
+void f_canvas_pointer_world(FCanvas *canvas, double *world_x,
+                            double *world_y) {
+  if (canvas == NULL) {
+    return;
+  }
+  FPoint point = pointer_world(canvas, canvas->pointer_x, canvas->pointer_y);
+  if (world_x != NULL) {
+    *world_x = point.x;
+  }
+  if (world_y != NULL) {
+    *world_y = point.y;
+  }
+}
+
+bool f_canvas_duplicate_active_document_region(FCanvas *canvas) {
+  if (canvas == NULL || canvas->note == NULL ||
+      canvas->note->regions == NULL ||
+      canvas->note->regions->len >= F_MAX_REGIONS) {
+    return false;
+  }
+  frame_mark_activity(canvas, "region-duplicate");
+  commit_editor(canvas, true);
+  FDocumentRegion *source = document_region(canvas);
+  if (source == NULL || canvas->note->blocks->len > F_MAX_BLOCKS ||
+      source->block_ids->len > F_MAX_BLOCKS - canvas->note->blocks->len) {
+    return false;
+  }
+  ensure_layout(canvas);
+  GPtrArray *copies = g_ptr_array_new_with_free_func(
+      (GDestroyNotify)f_block_free);
+  GHashTable *id_map =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  for (guint i = 0; i < source->block_ids->len; i++) {
+    const char *block_id = g_ptr_array_index(source->block_ids, i);
+    FBlock *block = lookup_block(canvas, block_id);
+    if (block == NULL) {
+      continue;
+    }
+    FBlock *copy = f_block_copy(block);
+    char *old_id = g_strdup(copy->id);
+    g_free(copy->id);
+    copy->id = f_id_new();
+    g_hash_table_insert(id_map, old_id, g_strdup(copy->id));
+    g_ptr_array_add(copies, copy);
+  }
+  if (copies->len == 0) {
+    g_hash_table_unref(id_map);
+    g_ptr_array_unref(copies);
+    return false;
+  }
+  GPtrArray *group_copies =
+      g_ptr_array_new_with_free_func((GDestroyNotify)f_group_free);
+  for (guint i = 0; canvas->note->groups != NULL &&
+                     i < canvas->note->groups->len;
+       i++) {
+    FGroup *source_group = g_ptr_array_index(canvas->note->groups, i);
+    FGroup *group = g_new0(FGroup, 1);
+    group->id = f_id_new();
+    group->block_ids = g_ptr_array_new_with_free_func(g_free);
+    group->extra = source_group->extra == NULL
+                       ? json_object_new_object()
+                       : json_object_get(source_group->extra);
+    for (guint j = 0; j < source_group->block_ids->len; j++) {
+      const char *old_id = g_ptr_array_index(source_group->block_ids, j);
+      const char *new_id =
+          old_id == NULL ? NULL : g_hash_table_lookup(id_map, old_id);
+      if (new_id != NULL) {
+        g_ptr_array_add(group->block_ids, g_strdup(new_id));
+      }
+    }
+    if (group->block_ids->len >= 2) {
+      g_ptr_array_add(group_copies, group);
+    } else {
+      f_group_free(group);
+    }
+  }
+  FRect source_rect = document_region_rect(canvas, source);
+  double offset_x = source->width + 96.0;
+  double copy_x = source->x + offset_x;
+  double copy_y = source->y;
+  bool copy_placed = false;
+  for (guint attempt = 0; attempt <= canvas->note->regions->len; attempt++) {
+    FRect candidate = f_rect(copy_x, copy_y, source->width,
+                             source_rect.h);
+    bool overlaps = false;
+    for (guint i = 0; i < canvas->note->regions->len; i++) {
+      FDocumentRegion *other =
+          g_ptr_array_index(canvas->note->regions, i);
+      if (other != NULL && other != source && !other->has_raw &&
+          f_rect_intersects(candidate, document_region_rect(canvas, other))) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (!overlaps) {
+      copy_placed = true;
+      break;
+    }
+    copy_x += offset_x;
+  }
+  if (!copy_placed) {
+    copy_x = source->x;
+    copy_y = source->y + source_rect.h + 96.0;
+    for (guint attempt = 0; attempt <= canvas->note->regions->len;
+         attempt++) {
+      FRect candidate = f_rect(copy_x, copy_y, source->width,
+                               source_rect.h);
+      bool overlaps = false;
+      for (guint i = 0; i < canvas->note->regions->len; i++) {
+        FDocumentRegion *other =
+            g_ptr_array_index(canvas->note->regions, i);
+        if (other != NULL && other != source && !other->has_raw &&
+            f_rect_intersects(candidate,
+                              document_region_rect(canvas, other))) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) {
+        copy_placed = true;
+        break;
+      }
+      copy_y += source_rect.h + 96.0;
+    }
+  }
+  if (!copy_placed) {
+    g_hash_table_unref(id_map);
+    g_ptr_array_unref(copies);
+    g_ptr_array_unref(group_copies);
+    return false;
+  }
+  offset_x = copy_x - source->x;
+  double offset_y = copy_y - source->y;
+  FDocumentRegion *region =
+      f_document_region_new(copy_x, copy_y,
+                            source->width);
+  region->height = source->height;
+  region->auto_height = source->auto_height;
+  region->margin_top = source->margin_top;
+  region->margin_right = source->margin_right;
+  region->margin_bottom = source->margin_bottom;
+  region->margin_left = source->margin_left;
+  region->padding_top = source->padding_top;
+  region->padding_right = source->padding_right;
+  region->padding_bottom = source->padding_bottom;
+  region->padding_left = source->padding_left;
+  region->locked = source->locked;
+  region->order = (int64_t)canvas->note->regions->len;
+  g_free(region->background);
+  region->background = g_strdup(source->background);
+  json_object_put(region->extra);
+  region->extra = source->extra == NULL ? json_object_new_object()
+                                        : json_object_get(source->extra);
+
+  for (guint i = 0; i < copies->len; i++) {
+    FBlock *copy = g_ptr_array_index(copies, i);
+    if (copy->has_composition && copy->composition.has_anchor) {
+      const char *old_anchor = copy->composition.anchor.block_id;
+      const char *new_anchor = old_anchor == NULL
+                                   ? NULL
+                                   : g_hash_table_lookup(id_map, old_anchor);
+      if (new_anchor != NULL) {
+        g_free(copy->composition.anchor.block_id);
+        copy->composition.anchor.block_id = g_strdup(new_anchor);
+      }
+    }
+    if (copy->placement.kind == F_PLACEMENT_FREE) {
+      copy->placement.x += offset_x;
+      copy->placement.y += offset_y;
+    }
+    if (copy->has_composition &&
+        copy->composition.position == F_COMPOSITION_ABSOLUTE) {
+      copy->composition.x += offset_x;
+      copy->composition.y += offset_y;
+    }
+    g_ptr_array_add(region->block_ids, g_strdup(copy->id));
+  }
+
+  push_undo(canvas);
+  while (copies->len > 0) {
+    FBlock *copy = g_ptr_array_steal_index(copies, 0);
+    g_ptr_array_add(canvas->note->blocks, copy);
+  }
+  if (group_copies->len > 0 && canvas->note->groups == NULL) {
+    canvas->note->groups =
+        g_ptr_array_new_with_free_func((GDestroyNotify)f_group_free);
+  }
+  while (group_copies->len > 0) {
+    FGroup *group = g_ptr_array_steal_index(group_copies, 0);
+    g_ptr_array_add(canvas->note->groups, group);
+  }
+  g_ptr_array_add(canvas->note->regions, region);
+  g_free(canvas->active_region_id);
+  canvas->active_region_id = g_strdup(region->id);
+  rebuild_block_map(canvas);
+  mark_layout_changed(canvas);
+  f_canvas_fit_region(canvas, region->id);
+  g_hash_table_unref(id_map);
+  g_ptr_array_unref(copies);
+  g_ptr_array_unref(group_copies);
+  return true;
+}
+
+bool f_canvas_delete_active_document_region(FCanvas *canvas) {
+  if (canvas == NULL || canvas->note == NULL ||
+      canvas->note->regions == NULL) {
+    return false;
+  }
+  frame_mark_activity(canvas, "region-delete");
+  commit_editor(canvas, true);
+  FDocumentRegion *region = document_region(canvas);
+  if (region == NULL || region->locked) {
+    return false;
+  }
+  ensure_layout(canvas);
+  double x = region->x;
+  double y = region->y;
+  double width = region->width;
+  GHashTable *remove_ids =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  for (guint i = 0; i < region->block_ids->len; i++) {
+    g_hash_table_add(remove_ids,
+                     g_strdup(g_ptr_array_index(region->block_ids, i)));
+  }
+  bool added = true;
+  while (added) {
+    added = false;
+    for (guint i = 0; i < canvas->note->blocks->len; i++) {
+      FBlock *block = g_ptr_array_index(canvas->note->blocks, i);
+      if (block->has_composition && block->composition.has_anchor &&
+          block->composition.anchor.block_id != NULL &&
+          g_hash_table_contains(remove_ids,
+                                block->composition.anchor.block_id) &&
+          !g_hash_table_contains(remove_ids, block->id)) {
+        g_hash_table_add(remove_ids, g_strdup(block->id));
+        added = true;
+      }
+    }
+  }
+
+  push_undo(canvas);
+  for (guint i = canvas->note->blocks->len; i > 0; i--) {
+    FBlock *block = g_ptr_array_index(canvas->note->blocks, i - 1);
+    if (g_hash_table_contains(remove_ids, block->id)) {
+      g_ptr_array_remove_index(canvas->note->blocks, i - 1);
+    }
+  }
+  for (guint i = 0; i < canvas->note->regions->len; i++) {
+    FDocumentRegion *other = g_ptr_array_index(canvas->note->regions, i);
+    if (other == region || other->block_ids == NULL) {
+      continue;
+    }
+    for (guint j = other->block_ids->len; j > 0; j--) {
+      const char *block_id = g_ptr_array_index(other->block_ids, j - 1);
+      if (g_hash_table_contains(remove_ids, block_id)) {
+        g_ptr_array_remove_index(other->block_ids, j - 1);
+      }
+    }
+  }
+  g_ptr_array_remove(canvas->note->regions, region);
+  for (guint i = 0; i < canvas->note->regions->len; i++) {
+    FDocumentRegion *remaining =
+        g_ptr_array_index(canvas->note->regions, i);
+    if (remaining != NULL && !remaining->has_raw) {
+      remaining->order = (int64_t)i;
+    }
+  }
+  for (guint i = canvas->note->groups->len; i > 0; i--) {
+    FGroup *group = g_ptr_array_index(canvas->note->groups, i - 1);
+    for (guint j = group->block_ids->len; j > 0; j--) {
+      const char *block_id = g_ptr_array_index(group->block_ids, j - 1);
+      if (g_hash_table_contains(remove_ids, block_id)) {
+        g_ptr_array_remove_index(group->block_ids, j - 1);
+      }
+    }
+    if (group->block_ids->len == 0) {
+      g_ptr_array_remove_index(canvas->note->groups, i - 1);
+    }
+  }
+  f_note_prune_groups(canvas->note);
+  g_hash_table_remove_all(canvas->selected);
+  if (canvas->note->regions->len == 0) {
+    FDocumentRegion *replacement = f_document_region_new(x, y, width);
+    FBlock *empty_text = f_block_text("");
+    g_ptr_array_add(replacement->block_ids, g_strdup(empty_text->id));
+    g_ptr_array_add(canvas->note->regions, replacement);
+    g_ptr_array_add(canvas->note->blocks, empty_text);
+  }
+  g_free(canvas->active_region_id);
+  canvas->active_region_id = NULL;
+  (void)document_region(canvas);
   mark_changed(canvas);
+  FDocumentRegion *active = document_region(canvas);
+  g_hash_table_unref(remove_ids);
+  if (active != NULL) {
+    f_canvas_fit_region(canvas, active->id);
+  }
+  return true;
 }
 
 bool f_canvas_has_edit_position(FCanvas *canvas) {
@@ -2165,10 +3133,10 @@ void f_canvas_recompose(FCanvas *canvas) {
 
 bool f_canvas_adjust_document_width(FCanvas *canvas, double delta) {
   if (canvas == NULL || canvas->note == NULL || !isfinite(delta) ||
-      delta == 0.0 || canvas->note->regions == NULL ||
-      canvas->note->regions->len > 1) {
+      delta == 0.0 || canvas->note->regions == NULL) {
     return false;
   }
+  frame_mark_activity(canvas, "region-resize");
   FDocumentRegion *region = document_region(canvas);
   if (region != NULL && region->locked) {
     return false;
@@ -2195,11 +3163,14 @@ bool f_canvas_adjust_document_width(FCanvas *canvas, double delta) {
   if (region == NULL || region->locked) {
     return false;
   }
+  clear_region_measure_cache(canvas, region);
   region->width = width;
   insets = region->margin_left + region->margin_right + region->padding_left +
            region->padding_right;
-  canvas->note->layout.flow_width = MAX(width - insets, 80.0);
-  mark_changed(canvas);
+  if (canvas->note->regions->len == 1) {
+    canvas->note->layout.flow_width = MAX(width - insets, 80.0);
+  }
+  mark_region_changed(canvas, region->id);
   f_canvas_fit_flow(canvas);
   return true;
 }
@@ -2413,6 +3384,7 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
   (void)gesture;
   if (n_press == 1 && !self->press_moved && !self->dragging &&
       !self->panning && !self->editor_active && !self->press_committed_editor &&
+      !self->region_gesture &&
       (self->press_state &
        (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_ALT_MASK)) == 0 &&
       !self->resizing) {
@@ -2420,6 +3392,12 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
     FPoint world = pointer_world(self, x, y);
     FBlockBox *hit =
         self->layout != NULL ? f_layout_hit_test(self->layout, world) : NULL;
+    if (g_getenv("FOLIO_DEBUG_CANVAS") != NULL) {
+      g_printerr("canvas-click: world=(%.1f,%.1f) hit=%s active-region=%s\n",
+                 world.x, world.y, hit == NULL ? "none" : hit->id,
+                 self->active_region_id == NULL ? "none"
+                                                : self->active_region_id);
+    }
     if (hit != NULL) {
       FBlock *block = lookup_block(self, hit->id);
       if (block != NULL && block->kind == F_BLOCK_TEXT &&
@@ -2442,6 +3420,10 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
           if (candidate->placement.kind != F_PLACEMENT_FLOW) {
             continue;
           }
+          if (region != NULL &&
+              f_note_region_for_block(self->note, candidate->id) != region) {
+            continue;
+          }
           has_flow_block = true;
           if (candidate->kind != F_BLOCK_TEXT) {
             continue;
@@ -2459,6 +3441,13 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
           }
         }
         double threshold = MAX(48.0 / self->viewport.scale, 32.0);
+        if (g_getenv("FOLIO_DEBUG_CANVAS") != NULL) {
+          g_printerr("canvas-empty-click: inside=%d region=%s flow=%d nearest=%s distance=%.1f\n",
+                     inside_document,
+                     region == NULL ? "none" : region->id, has_flow_block,
+                     nearest_text == NULL ? "none" : nearest_text->id,
+                     nearest_dist);
+        }
         if (!has_flow_block || (region != NULL && nearest_text == NULL)) {
           FBlock *block = f_block_text("");
           f_canvas_add_block(self, block);
@@ -2475,6 +3464,9 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
    * drag-begin does not mistake it for a live press of this drag. */
   if (!self->dragging) {
     g_clear_pointer(&self->press_block, g_free);
+    g_clear_pointer(&self->press_region_id, g_free);
+    self->region_gesture = false;
+    self->region_resizing = false;
     self->resizing = false;
   }
 }
@@ -2503,6 +3495,62 @@ static void restore_selected_block(FCanvas *self, const char *block_id) {
   emit_selection(self);
 }
 
+static FDocumentRegion *document_region_pointer_action(FCanvas *self,
+                                                       double x, double y,
+                                                       bool *resize) {
+  ensure_layout(self);
+  FPoint world = pointer_world(self, x, y);
+  FDocumentRegion *region = document_region_at(self, world);
+  if (region == NULL || region->locked) {
+    return NULL;
+  }
+  FRect rect = document_region_rect(self, region);
+  double handle = 12.0 / self->viewport.scale;
+  bool resize_hit = world.x >= f_rect_right(rect) - handle &&
+                    world.y >= f_rect_bottom(rect) - handle;
+  bool header_hit = world.y >= rect.y && world.y <= rect.y + 22.0 &&
+                    world.x >= rect.x + 6.0 && world.x <= rect.x + 42.0;
+  if (!resize_hit && !header_hit) {
+    return NULL;
+  }
+  if (resize != NULL) {
+    *resize = resize_hit;
+  }
+  return region;
+}
+
+static bool begin_region_gesture(FCanvas *self, double x, double y) {
+  bool resize = false;
+  FDocumentRegion *region =
+      document_region_pointer_action(self, x, y, &resize);
+  if (region == NULL) {
+    return false;
+  }
+  if (self->editor_active) {
+    commit_editor(self, true);
+    ensure_layout(self);
+    region = document_region_by_id(self, region->id);
+    if (region == NULL) {
+      return false;
+    }
+  }
+  g_free(self->active_region_id);
+  self->active_region_id = g_strdup(region->id);
+  g_free(self->press_region_id);
+  self->press_region_id = g_strdup(region->id);
+  self->region_origin_rect = document_region_rect(self, region);
+  self->region_gesture = true;
+  self->region_resizing = resize;
+  self->region_guide_x_valid = false;
+  self->region_guide_y_valid = false;
+  self->press_x = x;
+  self->press_y = y;
+  self->press_moved = false;
+  self->drag_moved = false;
+  f_canvas_queue_draw(self);
+  return true;
+}
+
 static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
                           double y, FCanvas *self) {
   self->pointer_x = x;
@@ -2511,6 +3559,9 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
   self->press_committed_editor = self->editor_active;
   self->press_state =
       gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
+  if (begin_region_gesture(self, x, y)) {
+    return;
+  }
   char *resize_id = selected_resize_handle_block(self, x, y);
   if (resize_id != NULL) {
     bool was_editing = self->editor_active;
@@ -2545,6 +3596,14 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
   }
   ensure_layout(self);
   FPoint world = pointer_world(self, x, y);
+  FDocumentRegion *clicked_region = document_region_at(self, world);
+  if (clicked_region != NULL &&
+      g_strcmp0(self->active_region_id, clicked_region->id) != 0) {
+    g_free(self->active_region_id);
+    self->active_region_id = g_strdup(clicked_region->id);
+    self->layout_dirty = true;
+    ensure_layout(self);
+  }
   FBlockBox *hit = f_layout_hit_test(self->layout, world);
   GdkModifierType state =
       gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
@@ -2644,6 +3703,9 @@ static void placement_origin_free(FPlacement *placement) {
 
 static void pan_begin(GtkGestureDrag *gesture, double start_x, double start_y,
                       FCanvas *self) {
+  if (self->editor_active) {
+    commit_editor(self, true);
+  }
   self->panning = true;
   self->pan_origin_x = self->viewport.offset.x;
   self->pan_origin_y = self->viewport.offset.y;
@@ -2654,12 +3716,14 @@ static void pan_update(GtkGestureDrag *gesture, double offset_x,
   if (!self->panning) {
     return;
   }
+  frame_mark_activity(self, "pan");
   if (fabs(offset_x) > 2.0 || fabs(offset_y) > 2.0) {
     self->press_moved = true;
   }
   self->viewport.offset.x = self->pan_origin_x - offset_x / self->viewport.scale;
   self->viewport.offset.y = self->pan_origin_y - offset_y / self->viewport.scale;
   g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  reposition_active_editor(self);
   f_canvas_queue_draw(self);
 }
 
@@ -2670,6 +3734,15 @@ static void pan_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
 
 static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
                        FCanvas *self) {
+  if (self->region_gesture ||
+      begin_region_gesture(self, start_x, start_y)) {
+    self->dragging = true;
+    self->drag_moved = false;
+    self->drag_snapshot_taken = false;
+    gtk_gesture_set_state(GTK_GESTURE(gesture),
+                          GTK_EVENT_SEQUENCE_CLAIMED);
+    return;
+  }
   bool resize_press = self->resizing && self->press_block != NULL &&
                       fabs(self->press_x - start_x) < 0.5 &&
                       fabs(self->press_y - start_y) < 0.5;
@@ -2845,6 +3918,16 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
 
 static void drag_update(GtkGestureDrag *gesture, double offset_x,
                         double offset_y, FCanvas *self) {
+  if (self->region_gesture) {
+    frame_mark_activity(self, self->region_resizing ? "region-resize"
+                                                    : "region-move");
+  } else if (self->editor_selecting_text) {
+    frame_mark_activity(self, "selection");
+  } else if (self->resizing || self->resize_group) {
+    frame_mark_activity(self, "object-resize");
+  } else if (self->dragging) {
+    frame_mark_activity(self, "object-drag");
+  }
   if (self->editor_selecting_text) {
     double x = self->press_x + offset_x;
     double y = self->press_y + offset_y;
@@ -2856,6 +3939,75 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       self->drag_moved = true;
       f_canvas_queue_draw(self);
     }
+    return;
+  }
+  if (self->region_gesture) {
+    if (!self->drag_moved &&
+        (fabs(offset_x) > 2.0 || fabs(offset_y) > 2.0)) {
+      self->drag_moved = true;
+      self->press_moved = true;
+      if (!self->drag_snapshot_taken) {
+        push_undo(self);
+        self->drag_snapshot_taken = true;
+      }
+    }
+    if (!self->drag_moved) {
+      return;
+    }
+    FDocumentRegion *region =
+        document_region_by_id(self, self->press_region_id);
+    if (region == NULL) {
+      return;
+    }
+    self->auto_fit = false;
+    double dx = offset_x / self->viewport.scale;
+    double dy = offset_y / self->viewport.scale;
+    FRect next = self->region_origin_rect;
+    if (self->region_resizing) {
+      next.w = MAX(208.0, self->region_origin_rect.w + dx);
+      if (!region->auto_height) {
+        next.h = MAX(96.0, self->region_origin_rect.h + dy);
+      }
+    } else {
+      next.x += dx;
+      next.y += dy;
+      if (self->snap && self->note->regions->len > 1) {
+        FRect *others = g_new(FRect, self->note->regions->len - 1);
+        guint count = 0;
+        for (guint i = 0; i < self->note->regions->len; i++) {
+          FDocumentRegion *other =
+              g_ptr_array_index(self->note->regions, i);
+          if (other != NULL && other != region && !other->has_raw) {
+            others[count++] = document_region_rect(self, other);
+          }
+        }
+        next = f_snap_rect(next, others, count,
+                           8.0 / self->viewport.scale);
+        g_free(others);
+      }
+      if (self->snap) {
+        update_region_snap_guides(self, region, next);
+      } else {
+        self->region_guide_x_valid = false;
+        self->region_guide_y_valid = false;
+      }
+    }
+    if (!self->region_resizing) {
+      double move_x = next.x - region->x;
+      double move_y = next.y - region->y;
+      translate_region_members(self, region, move_x, move_y);
+    }
+    region->x = next.x;
+    region->y = next.y;
+    if (fabs(region->width - next.w) > 0.001) {
+      clear_region_measure_cache(self, region);
+    }
+    region->width = next.w;
+    if (!region->auto_height) {
+      region->height = next.h;
+    }
+    mark_region_layout_dirty(self, region->id);
+    f_canvas_queue_draw(self);
     return;
   }
   if (self->editor_active) {
@@ -2926,8 +4078,8 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       if (member->kind == F_BLOCK_TEXT) {
         measure_cache_clear_block(self, member->id);
       }
+      mark_region_layout_dirty_for_block(self, member->id);
     }
-    self->layout_dirty = true;
     f_canvas_queue_draw(self);
     return;
   }
@@ -2943,7 +4095,13 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       double height = MAX(48.0, origin->h + dy);
       double region_top = 0.0;
       double region_bottom = 0.0;
-      if (fixed_document_flow_bounds(self, &region_top, &region_bottom)) {
+      FDocumentRegion *owner_region =
+          block->has_composition && block->composition.has_anchor
+              ? f_note_region_for_block(
+                    self->note, block->composition.anchor.block_id)
+              : NULL;
+      if (fixed_document_flow_bounds(self, owner_region, &region_top,
+                                     &region_bottom)) {
         ensure_layout(self);
         FRect rect = f_layout_rect(self->layout, block->id);
         double minimum_height =
@@ -2962,6 +4120,7 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       if (is_float_composition(block)) {
         measure_cache_clear_block(self, block->composition.anchor.block_id);
       }
+      mark_region_layout_dirty_for_block(self, block->id);
       f_canvas_queue_draw(self);
     } else if (origin != NULL && block != NULL &&
                block->placement.kind == F_PLACEMENT_FREE) {
@@ -2971,6 +4130,7 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       if (block->kind == F_BLOCK_TEXT) {
         measure_cache_clear_block(self, block->id);
       }
+      mark_region_layout_dirty_for_block(self, block->id);
       f_canvas_queue_draw(self);
     }
     return;
@@ -3014,7 +4174,10 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
                                     self);
       double region_top = 0.0;
       double region_bottom = 0.0;
-      if (fixed_document_flow_bounds(self, &region_top, &region_bottom)) {
+      FDocumentRegion *owner_region =
+          f_note_region_for_block(self->note, anchor->id);
+      if (fixed_document_flow_bounds(self, owner_region, &region_top,
+                                     &region_bottom)) {
         double anchor_base_y =
             anchor_rect.y +
             composition_anchor_offset(block, anchor, self->layout->flow_width,
@@ -3061,6 +4224,7 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       block->composition.height = current.h;
       f_placement_clear(&block->placement);
       block->placement = f_placement_free(x, y, current.w, current.h);
+      mark_region_layout_dirty_for_block(self, block->id);
       continue;
     }
     if (block->placement.kind == F_PLACEMENT_FLOW) {
@@ -3077,14 +4241,29 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
     }
     block->placement.x = moved.x;
     block->placement.y = moved.y;
+    mark_region_layout_dirty_for_block(self, block->id);
   }
   g_free(others);
-  self->layout_dirty = true;
   f_canvas_queue_draw(self);
 }
 
 static void drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
                      FCanvas *self) {
+  if (self->region_gesture) {
+    if (self->dragging && self->drag_moved) {
+      g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+    }
+    self->dragging = false;
+    self->region_gesture = false;
+    self->region_resizing = false;
+    self->region_guide_x_valid = false;
+    self->region_guide_y_valid = false;
+    self->drag_moved = false;
+    self->drag_snapshot_taken = false;
+    g_clear_pointer(&self->press_region_id, g_free);
+    f_canvas_queue_draw(self);
+    return;
+  }
   if (self->editor_selecting_text) {
     double x = self->press_x + offset_x;
     double y = self->press_y + offset_y;
@@ -3139,6 +4318,12 @@ static void on_motion(GtkEventControllerMotion *controller, double x, double y,
   if (self->editor_active || self->layout == NULL) {
     return;
   }
+  bool region_resize = false;
+  if (document_region_pointer_action(self, x, y, &region_resize) != NULL) {
+    gtk_widget_set_cursor_from_name(self->drawing,
+                                    region_resize ? "nwse-resize" : "grab");
+    return;
+  }
   FPoint world = pointer_world(self, x, y);
   FBlockBox *hit = f_layout_hit_test(self->layout, world);
   if (hit != NULL) {
@@ -3162,14 +4347,17 @@ static gboolean on_scroll(GtkEventControllerScroll *controller, double dx,
   GdkModifierType state =
       gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
   if ((state & GDK_CONTROL_MASK) != 0) {
+    frame_mark_activity(self, "zoom");
     double factor = pow(1.12, -dy);
     f_viewport_zoom_at(&self->viewport,
                        f_point(self->pointer_x, self->pointer_y),
                        self->viewport.scale * factor);
   } else {
+    frame_mark_activity(self, "pan");
     f_viewport_pan(&self->viewport, dx * 60.0, dy * 60.0);
   }
   g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  reposition_active_editor(self);
   f_canvas_queue_draw(self);
   return TRUE;
 }
@@ -3257,6 +4445,57 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
     self->space_down = true;
     return FALSE;
   }
+  if (ctrl && (state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_n || keyval == GDK_KEY_N)) {
+    FDocumentRegion *active = document_region(self);
+    double x = active != NULL ? active->x + active->width + 96.0 : 0.0;
+    double y = active != NULL ? active->y : 0.0;
+    if (shift) {
+      FPoint world = pointer_world(self, self->pointer_x, self->pointer_y);
+      x = world.x;
+      y = world.y;
+    }
+    f_canvas_create_document_region(self, x, y);
+    return TRUE;
+  }
+  if (ctrl && (state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_t || keyval == GDK_KEY_T)) {
+    FPoint world = pointer_world(self, self->pointer_x, self->pointer_y);
+    f_canvas_create_free_text(self, world.x, world.y);
+    return TRUE;
+  }
+  if (ctrl && (state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_l || keyval == GDK_KEY_L)) {
+    if (shift) {
+      f_canvas_align_active_region_y(self);
+    } else {
+      f_canvas_align_active_region_x(self);
+    }
+    return TRUE;
+  }
+  if (ctrl && (state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_d || keyval == GDK_KEY_D)) {
+    f_canvas_duplicate_active_document_region(self);
+    return TRUE;
+  }
+  if (ctrl && (state & GDK_ALT_MASK) != 0 && keyval == GDK_KEY_Home) {
+    f_canvas_fit_main_region(self);
+    return TRUE;
+  }
+  if (ctrl && (state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
+    if (shift) {
+      f_canvas_fit_selection(self);
+    } else {
+      f_canvas_fit_all(self);
+    }
+    return TRUE;
+  }
+  if (ctrl && (keyval == GDK_KEY_Page_Up || keyval == GDK_KEY_Page_Down)) {
+    f_canvas_navigate_region(self,
+                             keyval == GDK_KEY_Page_Down ? 1 : -1);
+    return TRUE;
+  }
   if (ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
     if (shift) {
       f_canvas_redo(self);
@@ -3288,6 +4527,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
                                self->viewport.size.height / 2),
                        1.0);
     g_signal_emit(self, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+    reposition_active_editor(self);
     f_canvas_queue_draw(self);
     return TRUE;
   }
@@ -3297,6 +4537,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
   }
   if (ctrl && keyval == GDK_KEY_2) {
     f_canvas_fit_all(self);
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_3) {
+    f_canvas_fit_selection(self);
     return TRUE;
   }
   if (ctrl && (state & GDK_ALT_MASK) != 0 &&
@@ -3340,6 +4584,70 @@ static gboolean on_editor_navigation_key_pressed(
   if (!self->editor_active || (state & GDK_CONTROL_MASK) == 0) {
     return FALSE;
   }
+  bool shift = (state & GDK_SHIFT_MASK) != 0;
+  if (keyval == GDK_KEY_1) {
+    f_canvas_fit_flow(self);
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_2) {
+    f_canvas_fit_all(self);
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_3) {
+    f_canvas_fit_selection(self);
+    return TRUE;
+  }
+  if ((state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_n || keyval == GDK_KEY_N)) {
+    FDocumentRegion *active = document_region(self);
+    double x = active != NULL ? active->x + active->width + 96.0 : 0.0;
+    double y = active != NULL ? active->y : 0.0;
+    if (shift) {
+      FPoint world = pointer_world(self, self->pointer_x, self->pointer_y);
+      x = world.x;
+      y = world.y;
+    }
+    f_canvas_create_document_region(self, x, y);
+    return TRUE;
+  }
+  if ((state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_t || keyval == GDK_KEY_T)) {
+    FPoint world = pointer_world(self, self->pointer_x, self->pointer_y);
+    f_canvas_create_free_text(self, world.x, world.y);
+    return TRUE;
+  }
+  if ((state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_l || keyval == GDK_KEY_L)) {
+    if (shift) {
+      f_canvas_align_active_region_y(self);
+    } else {
+      f_canvas_align_active_region_x(self);
+    }
+    return TRUE;
+  }
+  if ((state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_d || keyval == GDK_KEY_D)) {
+    f_canvas_duplicate_active_document_region(self);
+    return TRUE;
+  }
+  if ((state & GDK_ALT_MASK) != 0 && keyval == GDK_KEY_Home) {
+    f_canvas_fit_main_region(self);
+    return TRUE;
+  }
+  if ((state & GDK_ALT_MASK) != 0 &&
+      (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
+    if (shift) {
+      f_canvas_fit_selection(self);
+    } else {
+      f_canvas_fit_all(self);
+    }
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_Page_Up || keyval == GDK_KEY_Page_Down) {
+    f_canvas_navigate_region(self,
+                             keyval == GDK_KEY_Page_Down ? 1 : -1);
+    return TRUE;
+  }
   if (keyval == GDK_KEY_c || keyval == GDK_KEY_C) {
     return f_editor_copy_selection(self->editor);
   }
@@ -3372,6 +4680,11 @@ void f_canvas_set_note(FCanvas *canvas, FNote *note) {
   canvas->debug_printed = false;
   canvas->startup_reported = false;
   canvas->note = note;
+  g_clear_pointer(&canvas->active_region_id, g_free);
+  invalidate_region_layouts(canvas);
+  if (note != NULL) {
+    (void)document_region(canvas);
+  }
   canvas->a11y_serial++;
   a11y_schedule(canvas);
   g_hash_table_remove_all(canvas->selected);
@@ -3509,12 +4822,15 @@ double f_canvas_zoom(FCanvas *canvas) {
 }
 
 void f_canvas_set_zoom(FCanvas *canvas, double zoom) {
+  frame_mark_activity(canvas, "zoom");
+  commit_editor(canvas, true);
   canvas->auto_fit = false;
   f_viewport_zoom_at(&canvas->viewport,
                      f_point(canvas->viewport.size.width / 2,
                              canvas->viewport.size.height / 2),
                      zoom);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  reposition_active_editor(canvas);
   f_canvas_queue_draw(canvas);
 }
 
@@ -3533,9 +4849,11 @@ void f_canvas_view(FCanvas *canvas, double *zoom, double *offset_x,
 
 void f_canvas_restore_view(FCanvas *canvas, double zoom, double offset_x,
                           double offset_y) {
+  commit_editor(canvas, true);
   canvas->auto_fit = false;
   canvas->viewport.scale = f_viewport_clamp_scale(zoom);
   canvas->viewport.offset = f_point(offset_x, offset_y);
+  reposition_active_editor(canvas);
   f_canvas_queue_draw(canvas);
 }
 
@@ -3550,6 +4868,8 @@ static void sync_viewport_size(FCanvas *canvas) {
 }
 
 void f_canvas_fit_flow(FCanvas *canvas) {
+  commit_editor(canvas, true);
+  canvas->auto_fit = false;
   sync_viewport_size(canvas);
   ensure_layout(canvas);
   FDocumentRegion *region = document_region(canvas);
@@ -3558,14 +4878,106 @@ void f_canvas_fit_flow(FCanvas *canvas) {
                    : document_region_rect(canvas, region);
   f_viewport_fit(&canvas->viewport, rect, 48.0);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  reposition_active_editor(canvas);
   f_canvas_queue_draw(canvas);
 }
 
+bool f_canvas_fit_region(FCanvas *canvas, const char *region_id) {
+  if (canvas == NULL || canvas->note == NULL) {
+    return false;
+  }
+  commit_editor(canvas, true);
+  FDocumentRegion *region = document_region_by_id(canvas, region_id);
+  if (region == NULL) {
+    return false;
+  }
+  canvas->auto_fit = false;
+  g_free(canvas->active_region_id);
+  canvas->active_region_id = g_strdup(region->id);
+  sync_viewport_size(canvas);
+  ensure_layout(canvas);
+  f_viewport_fit(&canvas->viewport, document_region_rect(canvas, region),
+                 48.0);
+  g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  reposition_active_editor(canvas);
+  f_canvas_queue_draw(canvas);
+  return true;
+}
+
+bool f_canvas_fit_active_region(FCanvas *canvas) {
+  FDocumentRegion *region =
+      canvas == NULL ? NULL : document_region(canvas);
+  return region != NULL && f_canvas_fit_region(canvas, region->id);
+}
+
+bool f_canvas_fit_main_region(FCanvas *canvas) {
+  if (canvas == NULL || canvas->note == NULL ||
+      canvas->note->regions == NULL) {
+    return false;
+  }
+  for (guint i = 0; i < canvas->note->regions->len; i++) {
+    FDocumentRegion *region = g_ptr_array_index(canvas->note->regions, i);
+    if (region != NULL && !region->has_raw) {
+      return f_canvas_fit_region(canvas, region->id);
+    }
+  }
+  return false;
+}
+
+bool f_canvas_navigate_region(FCanvas *canvas, int direction) {
+  if (canvas == NULL || canvas->note == NULL ||
+      canvas->note->regions == NULL || canvas->note->regions->len == 0 ||
+      direction == 0) {
+    return false;
+  }
+  int count = (int)canvas->note->regions->len;
+  int active = -1;
+  for (int i = 0; i < count; i++) {
+    FDocumentRegion *region = g_ptr_array_index(canvas->note->regions, i);
+    if (region != NULL && g_strcmp0(region->id, canvas->active_region_id) == 0) {
+      active = i;
+      break;
+    }
+  }
+  int step = direction > 0 ? 1 : -1;
+  for (int i = 1; i <= count; i++) {
+    int index = active < 0 ? (step > 0 ? i - 1 : count - i)
+                           : (active + step * i + count * i) % count;
+    FDocumentRegion *region = g_ptr_array_index(canvas->note->regions, index);
+    if (region != NULL && !region->has_raw) {
+      return f_canvas_fit_region(canvas, region->id);
+    }
+  }
+  return false;
+}
+
+bool f_canvas_fit_selection(FCanvas *canvas) {
+  if (canvas == NULL || canvas->note == NULL) {
+    return false;
+  }
+  commit_editor(canvas, true);
+  sync_viewport_size(canvas);
+  ensure_layout(canvas);
+  FRect bounds;
+  if (!selection_bbox(canvas, &bounds)) {
+    return false;
+  }
+  canvas->auto_fit = false;
+  f_viewport_fit(&canvas->viewport, bounds, 48.0);
+  g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  reposition_active_editor(canvas);
+  f_canvas_queue_draw(canvas);
+  return true;
+}
+
 void f_canvas_fit_all(FCanvas *canvas) {
+  commit_editor(canvas, true);
+  canvas->auto_fit = false;
   sync_viewport_size(canvas);
   ensure_layout(canvas);
   f_viewport_fit(&canvas->viewport, canvas->layout->bbox, 48.0);
   g_signal_emit(canvas, signals[SIGNAL_VIEWPORT_CHANGED], 0);
+  reposition_active_editor(canvas);
   f_canvas_queue_draw(canvas);
 }
 
@@ -3838,6 +5250,9 @@ static void f_canvas_dispose(GObject *object) {
   g_clear_pointer(&self->block_map, g_hash_table_unref);
   g_clear_pointer(&self->selected, g_hash_table_unref);
   g_clear_pointer(&self->measure_cache, g_hash_table_unref);
+  g_clear_pointer(&self->region_layouts, g_hash_table_unref);
+  g_clear_pointer(&self->dirty_region_layouts, g_hash_table_unref);
+  g_clear_pointer(&self->active_region_id, g_free);
   g_clear_pointer(&self->editor_anchor_marks, g_hash_table_unref);
   g_clear_pointer(&self->image_cache, g_hash_table_unref);
   if (self->image_order != NULL) {
@@ -4044,6 +5459,11 @@ static void f_canvas_init(FCanvas *self) {
   self->block_map = g_hash_table_new(g_str_hash, g_str_equal);
   self->measure_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                               g_free);
+  self->region_layouts =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                            (GDestroyNotify)f_layout_free);
+  self->dirty_region_layouts =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   self->editor_anchor_marks =
       g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   self->image_cache = g_hash_table_new_full(

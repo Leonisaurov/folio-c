@@ -447,18 +447,17 @@ capture_screen "image-floating-right-moved"
 capture_screen "image-floating-right-selected"
 xdotool mousemove 985 75 click 1
 sleep 0.7
-xdotool mousemove 610 114 click 1
-sleep 0.7
 capture_screen "image-full-width"
 xdotool mousemove 865 75 click 1
 sleep 0.7
-xdotool mousemove 610 114 click 1
-sleep 0.7
 capture_screen "image-floating-right-restored"
-# Paste at the document end while the image is floating; no later gesture relies
-# on coordinates that the new text could change. Re-enter the actual visible
-# paragraph because object manipulation may have changed the viewport offset.
-xdotool mousemove 590 460 click 1
+# Resize before returning to text so the click uses the current composition.
+xdotool mousemove 558 114 click 1
+sleep 0.8
+capture_screen "region-new-note-after-width-change"
+# Paste at the document end while the image is floating. This point is inside
+# the visible text block after the width change, not on the overlapping image.
+xdotool mousemove 600 500 click 1
 sleep 0.3
 xdotool key ctrl+End
 sleep 0.2
@@ -467,12 +466,7 @@ sleep 0.2
 xdotool key ctrl+v
 sleep 0.5
 capture_screen "image-text-paste-after-float"
-xdotool mousemove 558 114 click 1
-sleep 0.8
-capture_screen "region-new-note-after-width-change"
-xdotool mousemove 574 330 click 1
-sleep 0.2
-xdotool key Home
+xdotool key ctrl+Home
 xdotool type --delay 8 "CARET-START "
 sleep 0.5
 capture_screen "caret-resumed-after-float"
@@ -498,6 +492,13 @@ region = note["regions"][0]
 assert region.get("auto_height") is True, region
 text_blocks = [block for block in note["blocks"] if block.get("type") == "text"]
 image_blocks = [block for block in note["blocks"] if block.get("type") == "image"]
+if len(text_blocks) != 1:
+    print("--- text block diagnostic ---")
+    for block in text_blocks:
+        paragraphs = block.get("content", {}).get("paragraphs", [])
+        print(block["id"], block.get("placement"),
+              ["".join(span.get("text", "") for span in paragraph.get("spans", []))
+               for paragraph in paragraphs])
 assert len(text_blocks) == 1, len(text_blocks)
 if len(image_blocks) != 1:
     for path in sys.argv[2:]:
@@ -591,6 +592,148 @@ if sys.argv[5]:
 print("PASS: la nota conserva texto, anclaje flotante, imagen y región ensanchada")
 PY
 
+# Real UI interaction: add two independent document regions and free text.
+xdotool mousemove 600 500 click 1
+sleep 0.3
+xdotool key ctrl+alt+n
+sleep 0.6
+capture_screen "spatial-region-02-created"
+xdotool type --clearmodifiers --delay 12 \
+  "SEGUNDO DOCUMENTO ESPACIAL. Texto independiente con contenido propio."
+xdotool key Return
+xdotool type --clearmodifiers --delay 12 \
+  "La segunda región conserva su membresía y ancho propios."
+sleep 0.6
+capture_screen "spatial-region-02-written"
+xdotool mousemove 1222 519 mousedown 1
+sleep 0.2
+for i in $(seq 1 12); do
+  xdotool mousemove $((1222 - i * 24)) $((519 + i * 2))
+  sleep 0.02
+done
+xdotool mousemove 928 540
+sleep 0.2
+xdotool mouseup 1
+sleep 0.5
+capture_screen "spatial-region-02-resized-reflow"
+xdotool mousemove 600 460 click 1
+sleep 0.3
+
+xdotool mousemove 580 750
+sleep 0.2
+xdotool key ctrl+alt+shift+n
+sleep 0.6
+capture_screen "spatial-region-03-created-below"
+xdotool type --clearmodifiers --delay 12 \
+  "TERCER DOCUMENTO ESPACIAL. Este texto no repite los anteriores."
+xdotool key Return
+xdotool type --clearmodifiers --delay 12 \
+  "La tercera región se crea bajo el puntero después de desplazar la vista."
+sleep 0.4
+xdotool mousemove 660 428 mousedown 1
+sleep 0.2
+for i in $(seq 1 9); do
+  xdotool mousemove $((660 - i * 5)) $((428 + i * 3))
+  sleep 0.025
+done
+xdotool mousemove 615 458
+sleep 0.15
+capture_screen "spatial-region-03-snap-guide"
+xdotool mouseup 1
+sleep 0.5
+capture_screen "spatial-region-03-moved-with-members"
+xdotool mousemove 660 480 click 1
+sleep 0.3
+xdotool mousemove 1235 740
+sleep 0.2
+xdotool key ctrl+alt+t
+sleep 0.4
+xdotool type --clearmodifiers --delay 12 \
+  "CONTENIDO LIBRE FUERA DE LAS TRES REGIONES."
+sleep 0.5
+xdotool key ctrl+alt+d
+sleep 0.6
+capture_screen "spatial-region-03-duplicated"
+capture_screen "spatial-three-regions-and-free-content"
+xdotool mousemove 900 500 click 1
+sleep 0.3
+xdotool key ctrl+alt+f
+sleep 0.7
+capture_screen "spatial-fit-all-content"
+xdotool mousemove 830 500 mousedown 2
+sleep 0.1
+for i in $(seq 1 20); do
+  xdotool mousemove $((830 + i * 2)) $((500 + i))
+  sleep 0.02
+done
+sleep 0.2
+xdotool mouseup 2
+sleep 0.4
+capture_screen "spatial-pan-mouse"
+xdotool mousemove 800 500 keydown ctrl
+for i in $(seq 1 8); do
+  xdotool click 4
+  sleep 0.02
+done
+for i in $(seq 1 8); do
+  xdotool click 5
+  sleep 0.02
+done
+xdotool keyup ctrl
+sleep 0.5
+capture_screen "spatial-zoom-anchored-pointer"
+xdotool key ctrl+s
+sleep 4
+python3 - "$VAULT" "$EVIDENCE_DIR" <<'PY'
+import glob, json, os, sys
+notes = [json.load(open(path, encoding="utf-8"))
+         for path in glob.glob(os.path.join(sys.argv[1], "books", "*", "notes", "*.json"))]
+note = max((item for item in notes if item.get("title") == "Nueva nota"),
+           key=lambda item: item.get("updated_at", ""))
+regions = note.get("regions", [])
+blocks = {block["id"]: block for block in note.get("blocks", [])}
+assert len(regions) == 4, [region.get("id") for region in regions]
+assert len({region["id"] for region in regions}) == 4
+members = [block_id for region in regions for block_id in region["block_ids"]]
+assert len(set(members)) == len(members), members
+assert all(block_id in blocks for block_id in members)
+def plain(block):
+    paragraphs = block.get("content", {}).get("paragraphs", [])
+    return "\n".join("".join(span.get("text", "")
+                           for span in paragraph.get("spans", []))
+                     for paragraph in paragraphs)
+region_text = [[plain(blocks[block_id]) for block_id in region["block_ids"]
+                if blocks[block_id].get("type") == "text"]
+               for region in regions]
+assert any("A continuous" in text for text in region_text[0]), region_text
+assert any("SEGUNDO DOCUMENTO ESPACIAL" in text for text in region_text[1]), region_text
+assert any("TERCER DOCUMENTO ESPACIAL" in text for text in region_text[2]), region_text
+assert region_text[3] == region_text[2], (region_text[2], region_text[3])
+assert regions[3]["id"] != regions[2]["id"]
+assert regions[3]["block_ids"] != regions[2]["block_ids"]
+assert regions[3]["x"] >= regions[2]["x"] + regions[2]["width"] + 96
+assert regions[3]["y"] == regions[2]["y"]
+assert regions[2]["x"] == regions[1]["x"], (regions[1], regions[2])
+assert regions[1]["width"] < 600, regions[1]["width"]
+free = [block for block in blocks.values()
+        if block.get("type") == "text" and
+        block.get("placement", {}).get("kind") == "free" and
+        "CONTENIDO LIBRE FUERA" in plain(block)]
+assert len(free) == 1, [plain(block) for block in free]
+region_members = set(members)
+assert free[0]["id"] not in region_members
+assert all(region.get("width", 0) >= 208 and
+           isinstance(region.get("x"), (int, float)) and
+           isinstance(region.get("y"), (int, float)) for region in regions)
+images = [block for block in blocks.values() if block.get("type") == "image"]
+assert len(images) == 1 and images[0]["id"] in regions[0]["block_ids"]
+if sys.argv[2]:
+    with open(os.path.join(sys.argv[2], "spatial-note-state-before-reopen.json"),
+              "w", encoding="utf-8") as state_file:
+        json.dump(note, state_file, ensure_ascii=False, indent=2)
+print("PASS: cuatro regiones, membresías, imagen y texto libre persistidos")
+PY
+
 # Graceful quit: close-request flushes and saves state.
 xdotool key ctrl+q
 EXITED=0
@@ -624,8 +767,37 @@ APP_PID=$!
 if timeout 60 xdotool search --sync --onlyvisible --name '^Folio$' >/dev/null 2>&1; then
   sleep 1
   capture_screen "region-note-after-reopen"
+  xdotool mousemove 900 500 click 1
+  sleep 0.3
+  xdotool key ctrl+Page_Up
+  sleep 0.6
+  capture_screen "spatial-region-03-after-reopen"
+  xdotool key ctrl+Page_Up
+  sleep 0.6
+  capture_screen "spatial-region-02-after-reopen"
+  xdotool key ctrl+Page_Up
+  sleep 0.6
+  capture_screen "spatial-main-region-after-reopen"
   assert_render_measurement_match
-  pass "Folio reabre la bóveda y muestra el documento persistido"
+  python3 - "$VAULT" "$EVIDENCE_DIR" <<'PY'
+import glob, json, os, sys
+notes = [json.load(open(path, encoding="utf-8"))
+         for path in glob.glob(os.path.join(sys.argv[1], "books", "*", "notes", "*.json"))]
+note = max((item for item in notes if item.get("title") == "Nueva nota"),
+           key=lambda item: item.get("updated_at", ""))
+assert len(note.get("regions", [])) == 4
+if sys.argv[2]:
+    before = json.load(open(os.path.join(sys.argv[2],
+                                         "spatial-note-state-before-reopen.json"),
+                            encoding="utf-8"))
+    assert [region["id"] for region in note["regions"]] == [
+        region["id"] for region in before["regions"]]
+    for current, saved in zip(note["regions"], before["regions"]):
+        for key in ("x", "y", "width", "height", "block_ids"):
+            assert current[key] == saved[key], (key, current, saved)
+print("PASS: geometría y membresías sobreviven cierre y reapertura")
+PY
+  pass "Folio restaura el viewport y dibuja las regiones persistidas"
 else
   fail "Folio no reabrió la bóveda"
   cat "$WORK/app-reopen.log" >&2
@@ -687,6 +859,82 @@ if [[ -n "$EVIDENCE_DIR" ]]; then
     "$EVIDENCE_DIR/image-move-frame-03.png" \
     "$EVIDENCE_DIR/image-moved-across-region.png" \
     -loop 0 "$EVIDENCE_DIR/image-resize-move-reflow.gif"
+  magick -delay 70 \
+    "$EVIDENCE_DIR/spatial-region-02-created.png" \
+    "$EVIDENCE_DIR/spatial-region-02-written.png" \
+    "$EVIDENCE_DIR/spatial-region-02-resized-reflow.png" \
+    "$EVIDENCE_DIR/spatial-region-03-created-below.png" \
+    "$EVIDENCE_DIR/spatial-region-03-snap-guide.png" \
+    "$EVIDENCE_DIR/spatial-region-03-moved-with-members.png" \
+    "$EVIDENCE_DIR/spatial-three-regions-and-free-content.png" \
+    "$EVIDENCE_DIR/spatial-region-03-duplicated.png" \
+    -loop 0 "$EVIDENCE_DIR/spatial-region-workflow.gif"
+  magick -delay 80 \
+    "$EVIDENCE_DIR/region-note-after-reopen.png" \
+    "$EVIDENCE_DIR/spatial-region-03-after-reopen.png" \
+    "$EVIDENCE_DIR/spatial-region-02-after-reopen.png" \
+    "$EVIDENCE_DIR/spatial-main-region-after-reopen.png" \
+    -loop 0 "$EVIDENCE_DIR/spatial-navigation-after-reopen.gif"
+  cp "$FOLIO_FRAME_LOG" "$EVIDENCE_DIR/frame-timing.log"
+  python3 - "$FOLIO_FRAME_LOG" "$EVIDENCE_DIR/timing-summary.txt" <<'PY'
+import math, sys
+
+frames = []
+with open(sys.argv[1], encoding="utf-8") as source:
+    for line in source:
+        fields = line.split()
+        if len(fields) != 13 or fields[0] != "frame":
+            continue
+        frames.append({
+            "total": int(fields[2]),
+            "layout": int(fields[3]),
+            "draw": int(fields[4]),
+            "composition": int(fields[5]),
+            "event": int(fields[6]),
+            "kind": fields[7],
+            "activity": fields[8],
+            "recomposed": int(fields[9]),
+            "cached": int(fields[10]),
+        })
+
+def percentile(values, percentile):
+    values = sorted(values)
+    return values[max(0, math.ceil(percentile * len(values)) - 1)]
+
+def summary(values):
+    if not values:
+        return "n=0"
+    return "n={} p50={:.3f}ms p95={:.3f}ms p99={:.3f}ms".format(
+        len(values), *(percentile(values, p) / 1000.0
+                       for p in (0.50, 0.95, 0.99)))
+
+lines = [f"frames={len(frames)}",
+         "Durations are CPU time in the GTK draw callback; compositor/presentation is not measured."]
+for name, key, predicate in (
+    ("initial-composition", "composition", lambda f: f["kind"] == "initial"),
+    ("incremental-composition", "composition", lambda f: f["kind"] == "incremental"),
+    ("layout", "layout", lambda f: True),
+    ("draw", "draw", lambda f: True),
+    ("frame-total", "total", lambda f: True),
+):
+    values = [frame[key] for frame in frames
+              if predicate(frame) and (key != "composition" or frame[key] > 0)]
+    lines.append(f"{name}: {summary(values)}")
+for activity in ("write", "region-move", "region-resize", "pan", "zoom"):
+    selected = [frame for frame in frames if frame["activity"] == activity]
+    lines.append(f"{activity}.frame-total: " +
+                 summary([frame["total"] for frame in selected]))
+    lines.append(f"{activity}.event-to-draw: " +
+                 summary([frame["event"] for frame in selected
+                          if frame["event"] >= 0]))
+    composition = [frame["composition"] for frame in selected
+                   if frame["composition"] > 0]
+    if composition:
+        lines.append(f"{activity}.composition: {summary(composition)}")
+with open(sys.argv[2], "w", encoding="utf-8") as output:
+    output.write("\n".join(lines) + "\n")
+print("\n".join(lines))
+PY
 fi
 
 exit "$FAILED"

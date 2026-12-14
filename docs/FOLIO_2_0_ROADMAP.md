@@ -21,7 +21,7 @@ y apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`.
 | 3 | Escritura y selección continuas | Parcial | Un GtkTextBuffer, selección continua a través de un float y copia/pegado byte-a-byte verificados; faltan spans enriquecidos en clipboard, IME extremo, Unicode/graphemes y bidi mixto |
 | 4 | Imagen como primer objeto de composición | Parcial | UI real: pegado en caret, MIME `image/png`, floats, ancho completo, mover/redimensionar, reflujo y round-trip; selector de archivos/DnD y auditoría amplia de los fixes pendientes |
 | 5 | Contrato genérico y objetos heterogéneos | Pendiente | Demo 2: imagen, dibujo, tabla, web, multimedia y plugin usan modos comunes; resize invalida localmente |
-| 6 | Regiones espaciales y navegación inteligente | Parcial | Una región inicial persistente puede cambiar de ancho con reflujo y encuadre; faltan múltiples regiones, movimiento, alineación y restauración del viewport |
+| 6 | Regiones espaciales y navegación inteligente | Parcial | Varias regiones por membresía, creación/escritura, movimiento conjunto, asa de reflujo, copia/eliminación con undo, alineación/snapping, encuadre y viewport reabierto están implementados; faltan trackpad físico, distribución y auditoría H9 completa |
 | 7 | Árbol reutilizable de layouts | Pendiente | Demo 4: vertical, horizontal, scroll con clipping real y libre; anidamiento, límites, referencias, profundidad/ciclos |
 | 8 | Dibujo incrustado y libre | Pendiente | Demo 5: lienzo editable, coordenadas/zoom/clipping, pincel/borrador, selección, undo y persistencia sin mezclar world/local |
 | 9 | Web, multimedia y plugins integrados | Pendiente | Widgets/superficies con foco, scroll, visibilidad, clipping, escalado, lazy load y liberación; seguridad/firmas/permisos sin X11 |
@@ -152,19 +152,37 @@ y apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`.
 
 ## Próxima acción concreta
 
-Eliminar el supuesto de región única en `src/ui/canvas.c`: construir y combinar
-layouts por membresía de `FDocumentRegion`, medir la altura de cada región por
-separado, y añadir una acción de interfaz para crear una segunda región con un
-bloque de texto propio. Después implementar hit-test/arrastre de borde para que
-mover una región mueva sus miembros y añadir una E2E de tres regiones con
-escritura, anchura, movimiento, encuadre y guardar/cerrar/reabrir. No presentar
-una API de modelo sin render/edición gráfica como hito terminado.
+Consolidar el contrato común de composición y avanzar al motor de contenedores:
+layouts vertical/horizontal/libre/scroll real, anidamiento y contenido
+heterogéneo, restricciones, padding, clipping, hit-test, scroll interno y
+persistencia. La E2E de regiones ya es visible e interactiva, pero no marca el
+objetivo 2.0 como terminado ni sustituye las pruebas físicas de trackpad,
+distribución espacial, navegación H9 ni auditorías pendientes.
 
 Luego continúan selector de archivos/DnD, formatos enriquecidos de clipboard,
 Unicode/IME/bidi, compatibilidad Rust, layouts, dibujo, web/multimedia/plugins,
 herramientas contextuales, fondos, rendimiento comparable, auditoría adversarial
 amplia y paquete de desarrollo aislado. Véase la cola completa de
 `docs/FOLIO_2_0_HANDOFF.md`.
+
+## Hito de regiones y navegación (2026-12-14)
+
+- Composición por membresía de `FDocumentRegion`, layouts y alturas cacheados
+  por región, hit-test en coordenadas mundiales y contenido libre sin membresía.
+  Escritura o resize invalida la región afectada y conserva las vecinas.
+- Acciones gráficas para crear junto a la región activa o bajo el puntero,
+  moverla con sus miembros, redimensionar con asa, duplicar sin IDs/referencias
+  compartidos, eliminar con undo, alinear por borde, navegar y encuadrar selección,
+  región, documento principal y canvas completo.
+- E2E de Xvfb con eventos reales: tres regiones, texto libre e imagen, drag de
+  snapping, reflujo, duplicación, guardado y reapertura; cuatro regiones en el
+  resultado por incluir la copia. Artefactos en
+  `artifacts/visual/folio2-spatial/iteration-11/`.
+- Timing de 562 frames: composición incremental p50/p95/p99
+  `0.202/2.842/8.264 ms`; el frame total p99 es `19.751 ms` y zoom
+  evento→fin de draw `85.464 ms`, así que rendimiento sigue parcial. Presentación
+  del compositor no medida; no se compara con `v1.0.2` sin E2E equivalente.
+- Release y ASan/UBSan: `21/21`; LSan sigue pendiente con `detect_leaks=0`.
 
 ## Artefactos exigidos por cada hito visual
 

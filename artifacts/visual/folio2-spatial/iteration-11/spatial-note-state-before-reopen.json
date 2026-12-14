@@ -1,0 +1,373 @@
+{
+  "schema": 1,
+  "id": "01a2735e-4e71-730c-9bfb-c8dfd91366dc",
+  "title": "Nueva nota",
+  "created_at": "2026-12-14T07:04:50+00:00",
+  "updated_at": "2026-12-14T07:05:43+00:00",
+  "layout": {
+    "mode": "flow",
+    "flow_width": 800.0,
+    "background": "paper",
+    "show_grid": false
+  },
+  "blocks": [
+    {
+      "id": "01a2735e-4e71-7764-a330-855b9605664b",
+      "type": "text",
+      "placement": {
+        "kind": "flow"
+      },
+      "content": {
+        "paragraphs": [
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "CARET-START A continuous document should wrap naturally when the region changes width.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "This paragraph is edited directly in the new note, without generating its content in JSON. Writing continues while the image is floating.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "The same document keeps its paragraphs while the visible region is resized from the toolbar.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "continuous document should wrap naturally when the region changes width.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "This paragraph is edited directly in the new note, without generating its content in JSON. Writing continues while the image is floating.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "The same document keeps its paragraphs while the visible region is resized from the toolbar.",
+                "marks": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "01a2735e-6a13-762e-bb1f-7f2d25c41eb8",
+      "type": "image",
+      "placement": {
+        "kind": "flow"
+      },
+      "composition": {
+        "mode": "float_right",
+        "position": "relative",
+        "layer": 0,
+        "x": 0.0,
+        "y": 0.0,
+        "width": 286.1700879765396,
+        "height": 183.3277126099707,
+        "min_width": 80.0,
+        "min_height": 48.0,
+        "max_width": 0.0,
+        "max_height": 0.0,
+        "exclusion_margin": 8.0,
+        "anchor": {
+          "block_id": "01a2735e-4e71-7764-a330-855b9605664b",
+          "paragraph": 1,
+          "byte_offset": 90,
+          "after": false
+        }
+      },
+      "content": {
+        "asset": "cf2ca8c2789744a9e84343505c0ca4a9a5012d40853f4bdcd715fc1b418fc7a0",
+        "caption": "",
+        "alt": "",
+        "width": 320.0,
+        "height": 205.0
+      }
+    },
+    {
+      "id": "01a2735e-d463-7231-90cc-6dfb1cfea239",
+      "type": "text",
+      "placement": {
+        "kind": "flow"
+      },
+      "content": {
+        "paragraphs": [
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "SEGUNDO DOCUMENTO ESPACIAL. Texto independiente con contenido propio.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "La segunda región conserva su membresía y ancho propios.",
+                "marks": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "01a2735e-ef8d-79a8-a3be-ffb887ae6fed",
+      "type": "text",
+      "placement": {
+        "kind": "flow"
+      },
+      "content": {
+        "paragraphs": [
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "TERCER DOCUMENTO ESPACIAL. Este texto no repite los anteriores.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "La tercera región se crea bajo el puntero después de desplazar la vista.",
+                "marks": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "01a2735f-0a11-70ba-b102-6dbb1bbdf7ed",
+      "type": "text",
+      "placement": {
+        "kind": "free",
+        "x": 1577.7389513837975,
+        "y": 728.7346041055719,
+        "w": 320.0,
+        "h": 144.0
+      },
+      "content": {
+        "paragraphs": [
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "CONTENIDO LIBRE FUERA DE LAS TRES REGIONES.",
+                "marks": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "01a2735f-11eb-71e0-ac3e-e8b305fde798",
+      "type": "text",
+      "placement": {
+        "kind": "flow"
+      },
+      "content": {
+        "paragraphs": [
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "TERCER DOCUMENTO ESPACIAL. Este texto no repite los anteriores.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "La tercera región se crea bajo el puntero después de desplazar la vista.",
+                "marks": []
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "regions": [
+    {
+      "id": "01a2735e-4e71-7bf5-a850-54a869105097",
+      "x": 0.0,
+      "y": 0.0,
+      "width": 848.0,
+      "height": 0.0,
+      "auto_height": true,
+      "margin_top": 0.0,
+      "margin_right": 0.0,
+      "margin_bottom": 0.0,
+      "margin_left": 0.0,
+      "padding_top": 24.0,
+      "padding_right": 24.0,
+      "padding_bottom": 24.0,
+      "padding_left": 24.0,
+      "block_ids": [
+        "01a2735e-4e71-7764-a330-855b9605664b",
+        "01a2735e-6a13-762e-bb1f-7f2d25c41eb8"
+      ],
+      "background": "paper",
+      "locked": false,
+      "order": 0
+    },
+    {
+      "id": "01a2735e-d463-71a1-afaa-732d50f0d897",
+      "x": 944.0,
+      "y": 0.0,
+      "width": 482.4399585891679,
+      "height": 0.0,
+      "auto_height": true,
+      "margin_top": 0.0,
+      "margin_right": 0.0,
+      "margin_bottom": 0.0,
+      "margin_left": 0.0,
+      "padding_top": 24.0,
+      "padding_right": 24.0,
+      "padding_bottom": 24.0,
+      "padding_left": 24.0,
+      "block_ids": [
+        "01a2735e-d463-7231-90cc-6dfb1cfea239"
+      ],
+      "background": "paper",
+      "locked": false,
+      "order": 1
+    },
+    {
+      "id": "01a2735e-ef8d-7050-9be6-bf77d5b63629",
+      "x": 944.0,
+      "y": 434.23460410557186,
+      "width": 482.4399585891679,
+      "height": 0.0,
+      "auto_height": true,
+      "margin_top": 0.0,
+      "margin_right": 0.0,
+      "margin_bottom": 0.0,
+      "margin_left": 0.0,
+      "padding_top": 24.0,
+      "padding_right": 24.0,
+      "padding_bottom": 24.0,
+      "padding_left": 24.0,
+      "block_ids": [
+        "01a2735e-ef8d-79a8-a3be-ffb887ae6fed"
+      ],
+      "background": "paper",
+      "locked": false,
+      "order": 2
+    },
+    {
+      "id": "01a2735f-11eb-77c4-98c3-a3f74472d05d",
+      "x": 1522.4399585891679,
+      "y": 434.23460410557186,
+      "width": 482.4399585891679,
+      "height": 0.0,
+      "auto_height": true,
+      "margin_top": 0.0,
+      "margin_right": 0.0,
+      "margin_bottom": 0.0,
+      "margin_left": 0.0,
+      "padding_top": 24.0,
+      "padding_right": 24.0,
+      "padding_bottom": 24.0,
+      "padding_left": 24.0,
+      "block_ids": [
+        "01a2735f-11eb-71e0-ac3e-e8b305fde798"
+      ],
+      "background": "paper",
+      "locked": false,
+      "order": 3
+    }
+  ],
+  "meta": {
+    "tags": [],
+    "word_count": 164,
+    "properties": {}
+  }
+}

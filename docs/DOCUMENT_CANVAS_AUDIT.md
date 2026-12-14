@@ -125,9 +125,18 @@ resuelta); si falla, se conserva el comportamiento anterior (final).
 Junie (P2, confirmado en `03-nota-rica.png`): al abrir, bloques libres
 quedan cortados por el borde derecho (se abre a 100 % sin encuadre), y el
 bloque libre seed se solapa sobre tarjetas en flujo. El solape es semántica
-del modelo (libre puede superponerse, z ordena); el encuadre inicial es
-defecto de navegación. **Pendiente (Etapa 4)**: encuadrar/centrar región y
-navegación entre regiones; no se toca en esta entrega.
+del modelo (libre puede superponerse, z ordena); no se elimina como si fuese
+un error.
+
+**Parcialmente resuelto (2026-12-14)**: cuando no hay viewport previo,
+`open_note` agenda `f_canvas_fit_all`; el bbox combinado ahora incluye las
+regiones y los bloques libres. `canvas_ops` presenta un `FCanvas` real con
+región en coordenadas negativas y un bloque libre al extremo positivo, luego
+verifica que ambos quedan dentro del viewport tras `fit_all`. La E2E gráfica
+también guarda el encuadre general y comprueba la reapertura del estado.
+Pendiente: captura E2E de una bóveda fría sin estado de viewport con bloque
+libre pegado al borde, además de validar el tamaño inicial y restauraciones
+guardadas cuando cambió el contenido.
 
 ### H10 · Compatibilidad de bóvedas
 
@@ -149,7 +158,7 @@ puerta obligatoria de entrega.
 | 1 | Fundamentos: regiones/modelo de composición | **Parcial**: modelo, validación y round-trip C; compatibilidad antigua pendiente |
 | 2 | Escritura natural sin crear bloques a mano | Base `d672297`; avance de escritura inmediata ya verificado, no equivale a documento continuo |
 | 3 | Composición enriquecida y ajuste de texto real | **Parcial**: imagen conectada a layout, render y edición activa; faltan otros objetos, bidi mixto y optimización incremental |
-| 4 | Libertad espacial: multi-región, encuadre, guías | Pendiente (H9) |
+| 4 | Libertad espacial: multi-región, encuadre, guías | Parcial: regiones interactivas y `fit_all` de contenido libre; H9 aún requiere la E2E de apertura fría y navegación de trackpad |
 | 5 | Layouts y plugins como ciudadanos | Pendiente (H4) |
 | 6 | Interfaz contextual y fondos | Pendiente (H5) |
 | 7 | Optimización y validación completa | **Parcial**: suites 21/21 release y ASan/UBSan; línea base de rendimiento, auditoría visual amplia y validación de entrega pendientes |

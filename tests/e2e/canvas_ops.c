@@ -67,6 +67,49 @@ static void pump_frames(int count) {
   }
 }
 
+static void test_fit_all_includes_free_blocks(void) {
+  FNote *note = f_note_new("Encuadre global");
+  FDocumentRegion *region = f_document_region_new(-240.0, -120.0, 480.0);
+  FBlock *flow = f_block_text("Documento principal");
+  g_ptr_array_add(region->block_ids, g_strdup(flow->id));
+  g_ptr_array_add(note->blocks, flow);
+  g_ptr_array_add(note->regions, region);
+  FBlock *free = f_block_text("Objeto libre");
+  f_placement_clear(&free->placement);
+  free->placement = f_placement_free(1380.0, -420.0, 320.0, 144.0);
+  g_ptr_array_add(note->blocks, free);
+
+  FCanvas *canvas = f_canvas_new();
+  f_canvas_set_note(canvas, note);
+  GtkWidget *window = gtk_window_new();
+  gtk_window_set_default_size(GTK_WINDOW(window), 900, 700);
+  gtk_window_set_child(GTK_WINDOW(window), GTK_WIDGET(canvas));
+  gtk_window_present(GTK_WINDOW(window));
+  pump_frames(8);
+  f_canvas_fit_all(canvas);
+  pump_frames(2);
+
+  int width = gtk_widget_get_width(GTK_WIDGET(canvas));
+  int height = gtk_widget_get_height(GTK_WIDGET(canvas));
+  double zoom = 0.0;
+  double offset_x = 0.0;
+  double offset_y = 0.0;
+  f_canvas_view(canvas, &zoom, &offset_x, &offset_y);
+  g_assert_cmpint(width, >, 0);
+  g_assert_cmpint(height, >, 0);
+  g_assert_cmpfloat(zoom, >, 0.0);
+  g_assert_cmpfloat(offset_x, <=, free->placement.x);
+  g_assert_cmpfloat(offset_x + width / zoom, >=,
+                    free->placement.x + free->placement.w);
+  g_assert_cmpfloat(offset_y, <=, free->placement.y);
+  g_assert_cmpfloat(offset_y + height / zoom, >=,
+                    free->placement.y + free->placement.h);
+
+  f_canvas_set_note(canvas, NULL);
+  gtk_window_destroy(GTK_WINDOW(window));
+  f_note_free(note);
+}
+
 static void test_composed_editor_hides_pixels_not_text(void) {
   FBlock *block = f_block_text("Texto visible continúa");
   FEditor *editor = f_editor_new(NULL, NULL);
@@ -122,6 +165,7 @@ static void test_composed_editor_hides_pixels_not_text(void) {
 int main(int argc, char **argv) {
   gtk_init();
   test_composed_editor_hides_pixels_not_text();
+  test_fit_all_includes_free_blocks();
   GError *error = NULL;
   char *dir = g_dir_make_tmp("folio-canvas-XXXXXX", &error);
   g_assert_no_error(error);
@@ -164,6 +208,134 @@ int main(int argc, char **argv) {
   g_assert_cmpfloat(document->width, ==, original_region_width + 80.0);
   f_canvas_undo(canvas);
   document = g_ptr_array_index(note->regions, 0);
+  FBlock *original_region_text =
+      find_block(note, g_ptr_array_index(document->block_ids, 0));
+  FBlock *source_region_image = f_block_new("image");
+  source_region_image->has_composition = true;
+  source_region_image->composition.mode = F_COMPOSITION_FLOAT_RIGHT;
+  source_region_image->composition.position = F_COMPOSITION_RELATIVE;
+  source_region_image->composition.layer = F_COMPOSITION_NORMAL;
+  source_region_image->composition.has_anchor = true;
+  source_region_image->composition.anchor.block_id =
+      g_strdup(original_region_text->id);
+  source_region_image->composition.anchor.extra = json_object_new_object();
+  source_region_image->composition.extra = json_object_new_object();
+  source_region_image->composition.width = 160.0;
+  source_region_image->composition.height = 96.0;
+  source_region_image->composition.min_width = 80.0;
+  source_region_image->composition.min_height = 48.0;
+  source_region_image->composition.exclusion_margin = 8.0;
+  g_ptr_array_add(document->block_ids, g_strdup(source_region_image->id));
+  g_ptr_array_add(note->blocks, source_region_image);
+  GPtrArray *source_group_members = g_ptr_array_new();
+  g_ptr_array_add(source_group_members, original_region_text->id);
+  g_ptr_array_add(source_group_members, source_region_image->id);
+  char *source_group_id = f_note_create_group(note, source_group_members);
+  g_ptr_array_unref(source_group_members);
+  g_assert_nonnull(source_group_id);
+  FDocumentRegion *second_region =
+      f_document_region_new(920.0, -180.0, 560.0);
+  FBlock *second_region_text = f_block_text("Documento espacial dos");
+  char *second_region_text_id = g_strdup(second_region_text->id);
+  g_ptr_array_add(second_region->block_ids,
+                  g_strdup(second_region_text->id));
+  g_ptr_array_add(note->blocks, second_region_text);
+  g_ptr_array_add(note->regions, second_region);
+  f_canvas_set_note(canvas, note);
+  double first_region_width = document->width;
+  double second_region_width = second_region->width;
+  g_assert_cmpfloat(second_region->x, ==, 920.0);
+  g_assert_cmpfloat(second_region->y, ==, -180.0);
+  FDocumentRegion *main_region = g_ptr_array_index(note->regions, 0);
+  g_assert_true(f_canvas_navigate_region(canvas, 1));
+  g_assert_true(f_canvas_align_active_region_y(canvas));
+  g_assert_cmpfloat(second_region->y, ==, main_region->y);
+  g_assert_true(f_canvas_align_active_region_x(canvas));
+  g_assert_cmpfloat(second_region->x, ==, main_region->x);
+  g_assert_cmpfloat(main_region->x, ==, 0.0);
+  g_assert_true(f_canvas_navigate_region(canvas, -1));
+  g_assert_true(f_canvas_adjust_document_width(canvas, 80.0));
+  g_assert_cmpfloat(document->width, ==, first_region_width + 80.0);
+  g_assert_cmpfloat(second_region->width, ==, second_region_width);
+  g_assert_true(f_canvas_duplicate_active_document_region(canvas));
+  g_assert_cmpuint(note->regions->len, ==, 3);
+  FDocumentRegion *duplicate_region = g_ptr_array_index(note->regions, 2);
+  FBlock *duplicate_region_text =
+      find_block(note, g_ptr_array_index(duplicate_region->block_ids, 0));
+  FBlock *duplicate_image =
+      find_block(note, g_ptr_array_index(duplicate_region->block_ids, 1));
+  g_assert_cmpstr(duplicate_region->id, !=, document->id);
+  g_assert_cmpfloat(duplicate_region->x,
+                    >=, document->x + document->width + 96.0);
+  g_assert_cmpfloat(duplicate_region->y, ==, document->y);
+  g_assert_cmpstr(g_ptr_array_index(duplicate_region->block_ids, 0), !=,
+                  g_ptr_array_index(document->block_ids, 0));
+  g_assert_cmpstr(duplicate_region_text->id, !=, original_region_text->id);
+  g_assert_cmpint(duplicate_image->kind, ==, F_BLOCK_IMAGE);
+  g_assert_cmpstr(duplicate_image->id, !=, source_region_image->id);
+  g_assert_cmpstr(duplicate_image->composition.anchor.block_id, ==,
+                  duplicate_region_text->id);
+  g_assert_cmpstr(duplicate_image->composition.anchor.block_id, !=,
+                  original_region_text->id);
+  FGroup *duplicate_group =
+      f_note_group_for_block(note, duplicate_region_text->id);
+  FGroup *original_group = f_note_group_for_block(note,
+                                                 original_region_text->id);
+  g_assert_nonnull(duplicate_group);
+  g_assert_nonnull(original_group);
+  g_assert_cmpstr(duplicate_group->id, !=, source_group_id);
+  g_assert_cmpuint(duplicate_group->block_ids->len, ==, 2);
+  g_assert_cmpstr(g_ptr_array_index(duplicate_group->block_ids, 0), !=,
+                  original_region_text->id);
+  char *duplicate_text = f_block_plain_text(duplicate_region_text);
+  char *original_text = f_block_plain_text(original_region_text);
+  g_assert_cmpstr(duplicate_text, ==, original_text);
+  g_free(duplicate_text);
+  g_free(original_text);
+  g_assert_true(f_canvas_delete_active_document_region(canvas));
+  g_assert_cmpuint(note->regions->len, ==, 2);
+  g_assert_cmpuint(note->groups->len, ==, 1);
+  g_assert_true(f_canvas_can_undo(canvas));
+  f_canvas_undo(canvas);
+  g_assert_cmpuint(note->regions->len, ==, 3);
+  g_assert_cmpuint(note->groups->len, ==, 2);
+  f_canvas_redo(canvas);
+  g_assert_cmpuint(note->regions->len, ==, 2);
+  g_assert_cmpuint(note->groups->len, ==, 1);
+  (void)f_canvas_active_document_region(canvas);
+  second_region = g_ptr_array_index(note->regions, 1);
+  g_assert_true(f_canvas_navigate_region(canvas, 1));
+  g_assert_cmpstr(f_canvas_active_document_region(canvas)->id, ==,
+                  second_region->id);
+  g_assert_true(f_canvas_navigate_region(canvas, -1));
+  main_region = g_ptr_array_index(note->regions, 0);
+  g_assert_cmpstr(f_canvas_active_document_region(canvas)->id, ==,
+                  main_region->id);
+  g_assert_true(f_canvas_fit_main_region(canvas));
+  f_canvas_fit_all(canvas);
+  double region_zoom = 0.0;
+  double region_x = 0.0;
+  double region_y = 0.0;
+  f_canvas_view(canvas, &region_zoom, &region_x, &region_y);
+  g_assert_true(isfinite(region_zoom) && region_zoom > 0.0);
+  g_assert_true(isfinite(region_x) && isfinite(region_y));
+  g_assert_true(f_canvas_create_free_text(canvas, 1380.0, -420.0));
+  FBlock *free_text = g_ptr_array_index(note->blocks, note->blocks->len - 1);
+  g_assert_cmpint(free_text->placement.kind, ==, F_PLACEMENT_FREE);
+  g_assert_null(f_note_region_for_block(note, free_text->id));
+  g_assert_cmpfloat(free_text->placement.x, ==, 1380.0);
+  g_assert_cmpfloat(free_text->placement.y, ==, -420.0);
+  g_ptr_array_remove_index(note->regions, 1);
+  FBlock *remaining_second_text = find_block(note, second_region_text_id);
+  guint remaining_second_text_index = 0;
+  g_assert_true(g_ptr_array_find(note->blocks, remaining_second_text,
+                                 &remaining_second_text_index));
+  g_ptr_array_remove_index(note->blocks, remaining_second_text_index);
+  f_canvas_set_note(canvas, note);
+  document = g_ptr_array_index(note->regions, 0);
+  g_assert_true(f_note_remove_group(note, source_group_id));
+  g_free(source_group_id);
+  g_free(second_region_text_id);
   /* The note starts with an empty block; this test wants a known set. */
   g_ptr_array_set_size(note->blocks, 0);
   g_ptr_array_set_size(document->block_ids, 0);
@@ -198,6 +370,9 @@ int main(int argc, char **argv) {
   GPtrArray *selected = f_canvas_selected_ids(canvas);
   g_assert_cmpuint(selected->len, ==, 3);
   g_ptr_array_unref(selected);
+  g_assert_true(f_canvas_fit_selection(canvas));
+  f_canvas_view(canvas, &region_zoom, &region_x, &region_y);
+  g_assert_true(isfinite(region_zoom) && region_zoom > 0.0);
 
   /* Alignment moves free blocks and can be undone. */
   f_canvas_align_selection(canvas, F_ALIGN_LEFT);

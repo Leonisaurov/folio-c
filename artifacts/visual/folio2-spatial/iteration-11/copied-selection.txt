@@ -1,0 +1,3 @@
+continuous document should wrap naturally when the region changes width.
+This paragraph is edited directly in the new note, without generating its content in JSON. Writing continues while the image is floating.
+The same document keeps its paragraphs while the visible region is resized from the toolbar.

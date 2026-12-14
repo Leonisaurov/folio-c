@@ -1,0 +1,21 @@
+frames=562
+Durations are CPU time in the GTK draw callback; compositor/presentation is not measured.
+initial-composition: n=10 p50=1.672ms p95=8.661ms p99=8.661ms
+incremental-composition: n=454 p50=0.202ms p95=2.842ms p99=8.264ms
+layout: n=562 p50=0.156ms p95=2.661ms p99=8.166ms
+draw: n=562 p50=0.169ms p95=2.494ms p99=9.098ms
+frame-total: n=562 p50=0.357ms p95=5.115ms p99=19.751ms
+write.frame-total: n=461 p50=0.326ms p95=4.935ms p99=19.751ms
+write.event-to-draw: n=461 p50=2.953ms p95=17.521ms p99=35.332ms
+write.composition: n=461 p50=0.197ms p95=2.785ms p99=8.264ms
+region-move.frame-total: n=10 p50=0.378ms p95=1.083ms p99=1.083ms
+region-move.event-to-draw: n=10 p50=0.489ms p95=1.164ms p99=1.164ms
+region-move.composition: n=10 p50=0.050ms p95=0.093ms p99=0.093ms
+region-resize.frame-total: n=14 p50=0.980ms p95=2.173ms p99=2.173ms
+region-resize.event-to-draw: n=14 p50=1.260ms p95=16.147ms p99=16.147ms
+region-resize.composition: n=14 p50=0.646ms p95=2.198ms p99=2.198ms
+pan.frame-total: n=20 p50=1.708ms p95=2.917ms p99=4.552ms
+pan.event-to-draw: n=20 p50=1.777ms p95=4.620ms p99=7.681ms
+zoom.frame-total: n=17 p50=1.718ms p95=9.305ms p99=9.305ms
+zoom.event-to-draw: n=17 p50=9.119ms p95=85.464ms p99=85.464ms
+zoom.composition: n=1 p50=0.206ms p95=0.206ms p99=0.206ms

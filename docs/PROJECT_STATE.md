@@ -5,17 +5,17 @@
 > real con pacman).
 > barra de formato, tema de plugins ABI 2, diarios DST/backfill, WebKit
 > diferido, instalación verificada y auditoría Junie final).
-> Última actualización de continuidad: 2026-12-14 (edición continua con float,
-> clipboard verificado, reflujo Pango estable al zoom; hito experimental).
+> Última actualización de continuidad: 2026-12-14 (regiones espaciales
+> interactivas, navegación, composición localizada y persistencia; hito experimental).
 
 ## En una línea
 
 Folio C 1.0.2 sigue siendo la base estable protegida. En `develop/document-canvas`
-Folio 2.0 inserta imágenes ancladas y permite escribir, seleccionar, copiar y
-pegar texto continuo mientras el float permanece; Pango mantiene el mismo
-envolvimiento al zoom y el round-trip visual/persistente pasa. Persisten la
-región única, layouts/objetos heterogéneos y compatibilidad funcional Rust. El
-árbol `/root/Develop/Rust/Notas` no se modificó.
+Folio 2.0 permite regiones documentales independientes, edición continua con
+imágenes flotantes y contenido libre, navegación/encuadre, snapping y guardado
+tras reabrir; el compositor reutiliza layouts de regiones no afectadas. Persisten
+layouts/objetos heterogéneos, compatibilidad funcional Rust, H9 de apertura fría
+y auditorías independientes. El árbol `/root/Develop/Rust/Notas` no se modificó.
 
 ## Hito actual Folio 2.0 (2026-12-14)
 
@@ -24,6 +24,9 @@ región única, layouts/objetos heterogéneos y compatibilidad funcional Rust. E
   `7e433fcdf3ba7f8313782774642d0f4ce5e0484c`. Al iniciar había 29 archivos
   trackeados modificados, sin stashes ni worktrees adicionales. Tag `v1.0.2`
   anotado `8bd5a382…` apunta al commit estable `1c4204b…`; no fue modificado.
+- HEAD real al comenzar la fase espacial: `b41cf7836d70527d45052b67efbe24bdb699c632`.
+  Las modificaciones actuales aún no tienen checkpoint commit; no se publicó
+  versión estable.
 - `origin/develop/document-canvas` se creó con push normal y trackea la rama
   local; no integrar en `master` ni forzar pushes.
 - Las exclusiones de imagen se usan en medida, dibujo, caret, selección e
@@ -36,15 +39,27 @@ región única, layouts/objetos heterogéneos y compatibilidad funcional Rust. E
 - Un proveedor externo sintético publica solo bytes `image/png`; la E2E crea la
   imagen desde la interfaz, comprueba su anclaje y la conserva al cerrar/reabrir.
   La E2E de textura GDK se mantiene como caso independiente.
+- Regiones: creación junto a la activa o bajo el puntero, edición directa,
+  movimiento de región con sus miembros, resize con reflujo, duplicación con
+  IDs/remapeo independientes, borrado undoable, alineación por borde y snapping
+  con guías; texto libre y detección visual de solapamiento.
+- E2E Xvfb con eventos gráficos: tres regiones, imagen flotante, texto libre,
+  movimiento, resize, alineación, copia, `fit_all`, guardado y reapertura. El
+  resultado persiste cuatro regiones porque incluye el duplicado; evidencia y
+  métricas están en `artifacts/visual/folio2-spatial/iteration-11/`.
+- H9 está parcialmente cubierto: `fit_all` incluye bloques libres fuera de
+  regiones y un test GTK verifica límites visibles con coordenadas negativas y
+  positivas. Sigue pendiente una captura de apertura fría sin viewport guardado.
 - Suite completa release: `21/21`; ASan/UBSan: `21/21`. `ASAN_OPTIONS=detect_leaks=0`
   por la limitación ptrace; LeakSanitizer no se reporta como ejecutado. El
   `build-asan` enlaza `libasan.so.8` y `libubsan.so.1`.
 - Capturas reales, logs y texto copiado: `artifacts/visual/folio-c-2-e2e-full-selection-2026-12-14/`.
   La auditoría acotada de Junie no halló defectos comprobados; dos solicitudes
   amplias terminaron por límite de pasos y no cuentan como auditorías completas.
-- Próximo hito: sustituir el supuesto singleton de región en `canvas.c` por
-  layouts por membresía y altura propia; añadir crear/mover regiones desde la
-  interfaz y una E2E de tres regiones antes de generalizar a otros objetos.
+- Próximo hito: contrato común de contenedores con layouts verticales,
+  horizontales, libres y con scroll, anidamiento y contenido heterogéneo sobre
+  `FComposition`; continuar auditorías de geometría, navegación, edición,
+  persistencia, visual, seguridad/memoria y rendimiento.
 
 ## Fundamentos y región inicial (checkpoint histórico desde `d6722973f2b88c4f5eef0f65e062f61330e0418b`)
 
@@ -124,8 +139,8 @@ criterios de salida viven en `docs/FOLIO_2_0_ROADMAP.md`.
 ## Pendiente conocido (no bloqueante para esta entrega experimental)
 
 Ver `KNOWN_ISSUES.md` y `FOLIO_2_0_ROADMAP.md`: compatibilidad funcional con
-Rust, bidi mixto, varias regiones, layouts heterogéneos, fondos y auditoría
-independiente de esta integración.
+Rust, bidi mixto, H9 de apertura fría, layouts heterogéneos, fondos y auditoría
+independiente de regiones/transformaciones/edición/persistencia/seguridad.
 
 ## Cómo reanudar
 

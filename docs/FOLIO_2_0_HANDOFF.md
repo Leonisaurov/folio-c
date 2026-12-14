@@ -29,6 +29,9 @@ usuario después de probar una versión aislada.
   local; el HEAD remoto comprobado antes de este follow-up documental era
   `c1d96bb`. Este follow-up también se sube por fast-forward; nunca force-push
   ni integrar en `master`.
+- HEAD real al iniciar el ciclo de regiones: `b41cf7836d70527d45052b67efbe24bdb699c632`
+  en `develop/document-canvas`. El trabajo descrito a continuación está en la
+  rama de desarrollo; su SHA de checkpoint se añadirá después del commit.
 - `/root/Develop/Rust/Notas` no se inspeccionó ni modificó. Las pruebas usan
   bóvedas y contenido sintéticos, no bóvedas personales.
 
@@ -53,6 +56,43 @@ usuario después de probar una versión aislada.
   El manifiesto remite a ese JSON. La revisión describe el hueco de resaltado
   visual alrededor del objeto y sospecha clipping; el texto copiado y el PNG
   reabierto refutan pérdida de contenido, no cubren todos los casos bidi/IME.
+
+## Seguimiento de regiones y navegación (2026-12-14)
+
+- `FCanvas` construye layouts por membresía de `FDocumentRegion`, mide cada
+  altura automáticamente y combina cajas para dibujo/hit-test. El caché conserva
+  las regiones vecinas durante escritura, movimiento y cambio de ancho; los
+  bloques libres siguen fuera de las membresías. `canvas_ops` cubre x/y
+  negativos, ancho local, copia con IDs y referencias independientes, borrado
+  undo/redo, alineación y texto libre.
+- Acciones visibles y atajos: crear junto a la activa (`Ctrl+Alt+N`) o bajo el
+  puntero (`Ctrl+Alt+Shift+N`), crear texto libre (`Ctrl+Alt+T`), duplicar
+  (`Ctrl+Alt+D`), navegar con `Ctrl+PageUp/PageDown`, alinear bordes y encuadrar
+  selección/viewport. La cabecera arrastra la región y sus miembros; el asa
+  inferior derecha refluye al redimensionar. El snapping muestra guías, el
+  solapamiento deliberado sigue permitido y los cruces se marcan en rojo.
+- La E2E crea regiones mediante eventos gráficos reales, escribe en tres,
+  redimensiona, mueve/alinea con snapping, crea texto libre e imagen, duplica
+  una región sin solapamiento predeterminado, encuadra, guarda, cierra/reabre y
+  comprueba texto, IDs, posiciones, dimensiones, membresías y viewport. La copia
+  final hace cuatro regiones porque la cuarta es el duplicado independiente.
+- Evidencia nueva: `artifacts/visual/folio2-spatial/iteration-11/`, con PNGs
+  individuales, `spatial-region-workflow.gif`,
+  `spatial-navigation-after-reopen.gif`, `spatial-note-state-before-reopen.json`,
+  `frame-timing.log` y `timing-summary.txt`.
+- En 562 frames release, composición inicial p50/p95/p99 fue
+  `1.672/8.661/8.661 ms`; incremental `0.202/2.842/8.264 ms`. Frame total fue
+  `0.357/5.115/19.751 ms`; dibujo `0.169/2.494/9.098 ms`. Por acción,
+  evento→fin de draw: escritura `2.953/17.521/35.332 ms`, movimiento de región
+  `0.489/1.164/1.164 ms`, resize `1.260/16.147/16.147 ms`, pan
+  `1.777/4.620/7.681 ms` y zoom `9.119/85.464/85.464 ms` (p50/p95/p99).
+  El outlier de zoom tiene 17 muestras y una composición de `0.206 ms`; no se
+  atribuye a Pango. El frame total p99 supera `16.67 ms`. Son tiempos de
+  callback GTK/Cairo; compositor/presentación y trackpad físico no medidos. No
+  hay corrida equivalente de `v1.0.2` con la misma E2E; no se comparan estos datos.
+- Suites completas release y ASan/UBSan pasan `21/21`; `e2e_ui` tomó `128.63 s`
+  release y `129.71 s` ASan/UBSan. Esta última usa `detect_leaks=0`; LSan sigue
+  pendiente y no se afirma ausencia de fugas.
 
 ## Evidencia y pruebas
 
@@ -92,8 +132,9 @@ Para capturar una E2E directamente, define `FOLIO_BIN`, los tres helpers de
 
 ## Límites conocidos
 
-- Solo existe una región de documento interactiva. No crear/mover/alinear varias
-  regiones, duplicarlas ni navegar entre ellas.
+- Las regiones interactivas están implementadas, pero siguen pendientes la
+  distribución espacial, trackpad físico, validación visual completa de H9 y
+  auditoría de todos los conflictos entre editor/selección/pan.
 - No está demostrada compatibilidad funcional de ida y vuelta con Folio Rust
   1.0.2 ni comportamiento seguro al abrir datos nuevos desde versiones antiguas.
 - Selector de archivos/DnD de imagen, clipboard enriquecido, emoji, marcas
@@ -101,29 +142,29 @@ Para capturar una E2E directamente, define `FOLIO_BIN`, los tres helpers de
 - Faltan layouts vertical/horizontal/libre/scroll reales, dibujo integrado,
   WebKit/multimedia/plugins dentro del flujo, fondos por región y política
   configurable de retención.
-- Faltan benchmarks input-to-display y comparación homogénea con 1.0.2,
-  optimización incremental, LSan en entorno permitido, revisión adversarial
-  amplia y paquete preliminar instalable.
+- Faltan feedback de presentación/input-to-display real, comparación homogénea
+  con 1.0.2, validación de rendimiento de larga duración, LSan en entorno
+  permitido, revisión adversarial amplia y paquete preliminar instalable.
 - Dos solicitudes amplias a Junie terminaron por `--max-steps=8`; no cuentan
   como auditorías adversariales completas.
 
 ## Cola completa y próximo paso
 
-Próximo paso concreto: refactorizar `src/ui/canvas.c` para construir/combinar
-layouts por membresía de región, medir cada altura por separado y añadir en la
-interfaz una segunda región con texto propio. Después implementar hit-test y
-arrastre del borde para mover conjuntamente la región y sus miembros. La E2E
-de salida debe crear tres regiones, escribir, mover, cambiar anchura, encuadrar,
-guardar, cerrar y reabrir.
+Próximo paso concreto: avanzar del canvas regional al contrato común de
+contenedores, con layouts vertical/horizontal/libre/scroll, anidamiento y
+contenido heterogéneo usando `FComposition`/`FLayout`. En paralelo, seguir
+cerrando H9, distribución espacial, clipboard enriquecido, IME/bidi, tablas,
+dibujo y herramientas contextuales; no cerrar Folio 2.0 tras este hito.
 
 Cola restante, en orden de dependencia:
 
-1. Múltiples regiones independientes, handles gráficos, movimiento conjunto,
-   duplicación con IDs nuevos, alineación, snapping, encuadre y viewport.
-2. Auditar pan/zoom/trackpad/coordenadas negativas y resolver H9 de bloques
-   libres recortados al abrir.
+1. Revisión independiente de geometría/membresías, navegación/transforms,
+   edición/exclusiones e interacción visual; reproducir H9 en casos de viewport.
+2. Completar distribución espacial, guías, hit-testing de solapamiento y
+   navegación/viewport con mouse y trackpad físicos.
 3. Selector de imágenes, pegado de proveedores adicionales y arrastrar/soltar.
-4. Clipboard enriquecido, cursor/selección Unicode, IME y bidi mixto; probar
+4. Clipboard enriquecido, cursor/selección Unicode, emoji/marcas combinantes,
+   IME y bidi mixto; probar
    anclajes al borrar/dividir/combinar párrafos, duplicar y deshacer.
 5. Contrato común de composición para texto, imágenes, dibujo, tablas, web,
    multimedia, contenedores y plugins con adaptadores ABI compatibles.
