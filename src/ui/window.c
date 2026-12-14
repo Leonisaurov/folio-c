@@ -69,6 +69,9 @@ struct _FWindow {
   GtkWidget *group_button;
   GtkWidget *ungroup_button;
   GtkWidget *plugin_button;
+  GtkWidget *creation_controls;
+  GtkWidget *composition_controls;
+  GtkWidget *main_menu_button;
   GtkWidget *toolbar;
   GtkWidget *editor_stack;
   GtkWidget *editor_empty_hint;
@@ -77,6 +80,7 @@ struct _FWindow {
 G_DEFINE_FINAL_TYPE(FWindow, f_window, GTK_TYPE_APPLICATION_WINDOW)
 
 static void build_window(FWindow *self);
+static void set_accessible_label(GtkWidget *widget, const char *label);
 static void on_new_book(GSimpleAction *action, GVariant *parameter, gpointer data);
 static void on_today(GSimpleAction *action, GVariant *parameter, gpointer data);
 static void on_quit(GSimpleAction *action, GVariant *parameter, gpointer data);
@@ -254,9 +258,11 @@ static void update_status(FWindow *self) {
   }
   const char *mode =
       strcmp(self->note->layout.mode, "flow") == 0 ? "flujo" : "libre";
+  size_t word_count = self->canvas != NULL
+                          ? f_canvas_word_count(self->canvas)
+                          : f_note_word_count(self->note);
   char *text = g_strdup_printf("%u bloques · %zu palabras · %s",
-                              self->note->blocks->len,
-                              f_note_word_count(self->note), mode);
+                              self->note->blocks->len, word_count, mode);
   set_status(self, text);
   g_free(text);
 }
@@ -299,6 +305,7 @@ static GtkWidget *make_row(const char *title, const char *subtitle,
   GtkWidget *title_label = gtk_label_new(title);
   gtk_label_set_xalign(GTK_LABEL(title_label), 0);
   gtk_label_set_ellipsize(GTK_LABEL(title_label), PANGO_ELLIPSIZE_END);
+  gtk_widget_set_tooltip_text(title_label, title);
   gtk_widget_add_css_class(title_label, "heading");
   gtk_box_append(GTK_BOX(box), title_label);
   if (subtitle != NULL && *subtitle != '\0') {
@@ -975,11 +982,40 @@ static void on_note_changed(FCanvas *canvas, FWindow *self) {
   update_status(self);
 }
 
+static void on_canvas_content_preview_changed(FCanvas *canvas,
+                                              FWindow *self) {
+  (void)canvas;
+  update_status(self);
+}
+
 static void on_selection_changed(FCanvas *canvas, FWindow *self) {
   (void)canvas;
   GPtrArray *selected = f_canvas_selected_ids(self->canvas);
   gtk_widget_set_sensitive(self->align_button, selected->len >= 2);
   gtk_widget_set_sensitive(self->group_button, selected->len >= 2);
+  bool has_composable_selection = false;
+  if (selected->len == 1 && self->note != NULL) {
+    FBlock *block = f_note_block_by_id(self->note,
+                                       g_ptr_array_index(selected, 0));
+    has_composable_selection = block != NULL && block->kind != F_BLOCK_TEXT;
+    if (has_composable_selection) {
+      FCompositionMode active_mode = block->has_composition
+                                         ? block->composition.mode
+                                         : F_COMPOSITION_FLOW;
+      for (GtkWidget *child =
+               gtk_widget_get_first_child(self->composition_controls);
+           child != NULL; child = gtk_widget_get_next_sibling(child)) {
+        FCompositionMode child_mode = (FCompositionMode)GPOINTER_TO_INT(
+            g_object_get_data(G_OBJECT(child), "composition-mode"));
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(child),
+                                     child_mode == active_mode);
+      }
+    }
+  }
+  gtk_widget_set_sensitive(self->composition_controls,
+                           has_composable_selection);
+  gtk_widget_set_visible(self->composition_controls,
+                         has_composable_selection);
   g_ptr_array_unref(selected);
   /* Desagrupar only exists for a group selection: hidden otherwise instead
    * of a ghosted insensitive icon (visual audit finding). */
@@ -1487,7 +1523,17 @@ static bool insert_image_from_path(FWindow *self, const char *path,
     block->content.image.height =
         CLAMP(320.0 * (double)height / (double)width, 60.0, 480.0);
   }
-  if (free_placement) {
+  bool anchored = !free_placement &&
+                  f_canvas_anchor_block_to_edit_position(self->canvas, block);
+  char *resume_block_id = NULL;
+  guint32 resume_paragraph = 0;
+  guint64 resume_byte_offset = 0;
+  if (anchored) {
+    resume_block_id = g_strdup(block->composition.anchor.block_id);
+    resume_paragraph = block->composition.anchor.paragraph;
+    resume_byte_offset = block->composition.anchor.byte_offset;
+  }
+  if (free_placement && !anchored) {
     f_placement_clear(&block->placement);
     block->placement =
         f_placement_free(world_x, world_y, 340.0,
@@ -1496,6 +1542,11 @@ static bool insert_image_from_path(FWindow *self, const char *path,
                              : 240.0);
   }
   f_canvas_add_block(self->canvas, block);
+  if (anchored) {
+    f_canvas_begin_edit_at_position(self->canvas, resume_block_id,
+                                    resume_paragraph, resume_byte_offset);
+  }
+  g_free(resume_block_id);
   return true;
 }
 
@@ -1533,7 +1584,18 @@ static void insert_image_from_texture(FWindow *self, GdkTexture *texture,
   }
   g_close(fd, NULL);
   if (gdk_texture_save_to_png(texture, path)) {
-    insert_image_from_path(self, path, free_placement, world_x, world_y);
+    guint blocks_before = self->note == NULL ? 0 : self->note->blocks->len;
+    if (insert_image_from_path(self, path, free_placement, world_x, world_y) &&
+        self->note != NULL && self->note->blocks->len > blocks_before) {
+      FBlock *image =
+          g_ptr_array_index(self->note->blocks, self->note->blocks->len - 1);
+      if (image->kind == F_BLOCK_IMAGE) {
+        g_free(image->content.image.caption);
+        image->content.image.caption = NULL;
+        f_canvas_rebase_editor_word_count(self->canvas);
+        schedule_save(self);
+      }
+    }
   }
   g_unlink(path);
   g_free(path);
@@ -1543,6 +1605,7 @@ typedef struct {
   FWindow *window;
   double world_x;
   double world_y;
+  bool free_placement;
 } PasteRequest;
 
 static void paste_request_free(PasteRequest *request) {
@@ -1557,7 +1620,8 @@ static void on_paste_texture(GObject *source, GAsyncResult *result,
   GdkTexture *texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source),
                                                          result, &error);
   if (texture != NULL) {
-    insert_image_from_texture(request->window, texture, TRUE, request->world_x,
+    insert_image_from_texture(request->window, texture,
+                              request->free_placement, request->world_x,
                               request->world_y);
     g_object_unref(texture);
   }
@@ -1580,9 +1644,11 @@ static void on_paste_files(GObject *source, GAsyncResult *result,
       int width = 0;
       int height = 0;
       if (path != NULL && gdk_pixbuf_get_file_info(path, &width, &height) != NULL) {
-        insert_image_from_path(request->window, path, TRUE,
+        insert_image_from_path(request->window, path,
+                               request->free_placement,
                                request->world_x + offset,
                                request->world_y + offset);
+        request->free_placement = TRUE;
         offset += 30;
       }
       g_free(path);
@@ -1592,12 +1658,16 @@ static void on_paste_files(GObject *source, GAsyncResult *result,
   paste_request_free(request);
 }
 
-static void on_canvas_paste(FCanvas *canvas, FWindow *self) {
+static void on_canvas_paste(FCanvas *canvas, GdkClipboard *clipboard,
+                            FWindow *self) {
   if (self->repository == NULL) {
     return;
   }
-  GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(self->canvas));
   GdkContentFormats *formats = gdk_clipboard_get_formats(clipboard);
+  bool has_texture =
+      gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE);
+  bool has_files =
+      gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST);
   FPoint world = f_canvas_widget_to_world(
       self->canvas, gtk_widget_get_width(GTK_WIDGET(self->canvas)) / 2.0,
       gtk_widget_get_height(GTK_WIDGET(self->canvas)) / 2.0);
@@ -1605,10 +1675,11 @@ static void on_canvas_paste(FCanvas *canvas, FWindow *self) {
   request->window = g_object_ref(self);
   request->world_x = world.x;
   request->world_y = world.y;
-  if (gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE)) {
+  request->free_placement = !f_canvas_has_edit_position(self->canvas);
+  if (has_texture) {
     gdk_clipboard_read_texture_async(clipboard, NULL, on_paste_texture,
                                     request);
-  } else if (gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST)) {
+  } else if (has_files) {
     gdk_clipboard_read_value_async(clipboard, GDK_TYPE_FILE_LIST,
                                    G_PRIORITY_DEFAULT, NULL, on_paste_files,
                                    request);
@@ -1651,6 +1722,48 @@ static void on_add_image(GtkButton *button, FWindow *self) {
   pick_image(self, false, 0, 0);
 }
 
+static void on_image_composition_mode(GtkButton *button, FWindow *self) {
+  FCompositionMode mode = (FCompositionMode)GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(button), "composition-mode"));
+  f_canvas_set_composition_mode(self->canvas, mode);
+  on_selection_changed(self->canvas, self);
+}
+
+static GtkWidget *build_composition_controls(FWindow *self) {
+  GtkWidget *items = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
+  const struct {
+    const char *label;
+    const char *accessible_label;
+    FCompositionMode mode;
+  } modes[] = {
+      {"Izquierda", "Flotar a la izquierda", F_COMPOSITION_FLOAT_LEFT},
+      {"Derecha", "Flotar a la derecha", F_COMPOSITION_FLOAT_RIGHT},
+      {"Ancho completo", "Ancho completo", F_COMPOSITION_FULL_WIDTH},
+      {"En flujo", "En flujo", F_COMPOSITION_FLOW},
+      {"Libre", "Libre en el canvas", F_COMPOSITION_FREE}};
+  GtkToggleButton *group = NULL;
+  for (guint i = 0; i < G_N_ELEMENTS(modes); i++) {
+    GtkToggleButton *item =
+        GTK_TOGGLE_BUTTON(gtk_toggle_button_new_with_label(modes[i].label));
+    if (group == NULL) {
+      group = item;
+    } else {
+      gtk_toggle_button_set_group(item, group);
+    }
+    gtk_widget_add_css_class(GTK_WIDGET(item), "flat");
+    gtk_widget_set_tooltip_text(GTK_WIDGET(item),
+                                modes[i].accessible_label);
+    set_accessible_label(GTK_WIDGET(item), modes[i].accessible_label);
+    g_object_set_data(G_OBJECT(item), "composition-mode",
+                      GINT_TO_POINTER(modes[i].mode));
+    g_signal_connect(item, "clicked",
+                     G_CALLBACK(on_image_composition_mode), self);
+    gtk_box_append(GTK_BOX(items), GTK_WIDGET(item));
+  }
+  gtk_widget_set_visible(items, FALSE);
+  return items;
+}
+
 static gboolean on_file_dropped(GtkDropTarget *target, const GValue *value,
                                double x, double y, FWindow *self) {
   if (self->repository == NULL ||
@@ -1669,7 +1782,8 @@ static gboolean on_file_dropped(GtkDropTarget *target, const GValue *value,
     return FALSE;
   }
   FPoint world = f_canvas_widget_to_world(self->canvas, x, y);
-  bool inserted = insert_image_from_path(self, path, true, world.x, world.y);
+  bool inserted = insert_image_from_path(
+      self, path, !f_canvas_has_edit_position(self->canvas), world.x, world.y);
   g_free(path);
   return inserted;
 }
@@ -1682,7 +1796,9 @@ static gboolean on_texture_dropped(GtkDropTarget *target, const GValue *value,
   }
   GdkTexture *texture = g_value_get_object(value);
   FPoint world = f_canvas_widget_to_world(self->canvas, x, y);
-  insert_image_from_texture(self, texture, true, world.x, world.y);
+  insert_image_from_texture(self, texture,
+                            !f_canvas_has_edit_position(self->canvas), world.x,
+                            world.y);
   return TRUE;
 }
 
@@ -2454,6 +2570,8 @@ static GtkWidget *build_workspace(FWindow *self) {
   g_signal_connect(self->title_entry, "changed",
                    G_CALLBACK(on_title_changed), self);
   gtk_box_append(GTK_BOX(note_header), self->title_entry);
+  self->composition_controls = build_composition_controls(self);
+  gtk_box_append(GTK_BOX(note_header), self->composition_controls);
   self->delete_button = gtk_button_new_from_icon_name("user-trash-symbolic");
   gtk_widget_set_tooltip_text(self->delete_button, "Eliminar nota");
   gtk_widget_add_css_class(self->delete_button, "flat");
@@ -2471,24 +2589,40 @@ static GtkWidget *build_workspace(FWindow *self) {
                                              "Añadir texto", G_CALLBACK(on_add_text), self);
   GtkWidget *add_image = build_toolbar_button(
       "image-x-generic-symbolic", "Añadir imagen", G_CALLBACK(on_add_image), self);
+  GtkWidget *region_narrow = build_toolbar_button(
+      "list-remove-symbolic", "Reducir ancho de la región",
+      G_CALLBACK(on_document_width_narrow), self);
+  GtkWidget *region_wide = build_toolbar_button(
+      "list-add-symbolic", "Aumentar ancho de la región",
+      G_CALLBACK(on_document_width_wide), self);
+  GtkWidget *fit = gtk_button_new_with_label("Ajustar");
+  gtk_widget_add_css_class(fit, "flat");
+  gtk_widget_set_tooltip_text(fit, "Ajustar a la vista");
+  set_accessible_label(fit, "Ajustar a la vista");
+  g_signal_connect(fit, "clicked", G_CALLBACK(on_fit), self);
   GtkWidget *add_table = build_toolbar_button(
       "view-grid-symbolic", "Añadir tabla", G_CALLBACK(on_add_table), self);
   GtkWidget *add_drawing = build_toolbar_button(
       "document-edit-symbolic", "Añadir dibujo", G_CALLBACK(on_add_drawing), self);
   GtkWidget *add_web = build_toolbar_button(
       "web-browser-symbolic", "Añadir web", G_CALLBACK(on_add_web), self);
-  gtk_box_append(GTK_BOX(toolbar), add_text);
-  gtk_box_append(GTK_BOX(toolbar), add_image);
-  gtk_box_append(GTK_BOX(toolbar), add_table);
-  gtk_box_append(GTK_BOX(toolbar), add_drawing);
-  gtk_box_append(GTK_BOX(toolbar), add_web);
   self->plugin_button = gtk_menu_button_new();
   gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(self->plugin_button),
                                 "application-x-executable-symbolic");
   gtk_widget_set_tooltip_text(self->plugin_button, "Insertar bloque de plugin");
   set_accessible_label(self->plugin_button, "Insertar bloque de plugin");
   gtk_widget_add_css_class(self->plugin_button, "flat");
-  gtk_box_append(GTK_BOX(toolbar), self->plugin_button);
+  self->creation_controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+  gtk_box_append(GTK_BOX(self->creation_controls), add_text);
+  gtk_box_append(GTK_BOX(self->creation_controls), add_image);
+  gtk_box_append(GTK_BOX(self->creation_controls), add_table);
+  gtk_box_append(GTK_BOX(self->creation_controls), add_drawing);
+  gtk_box_append(GTK_BOX(self->creation_controls), add_web);
+  gtk_box_append(GTK_BOX(self->creation_controls), self->plugin_button);
+  gtk_box_append(GTK_BOX(toolbar), region_narrow);
+  gtk_box_append(GTK_BOX(toolbar), region_wide);
+  gtk_box_append(GTK_BOX(toolbar), fit);
+  gtk_box_append(GTK_BOX(toolbar), self->creation_controls);
   GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
   gtk_box_append(GTK_BOX(toolbar), sep);
   self->grid_button = gtk_toggle_button_new();
@@ -2518,18 +2652,6 @@ static GtkWidget *build_workspace(FWindow *self) {
   GtkWidget *zoom_in = build_toolbar_button(
       "zoom-in-symbolic", "Acercar", G_CALLBACK(on_zoom_in), self);
   gtk_box_append(GTK_BOX(toolbar), zoom_in);
-  GtkWidget *fit = build_toolbar_button("zoom-fit-best-symbolic",
-                                        "Ajustar a la vista",
-                                        G_CALLBACK(on_fit), self);
-  gtk_box_append(GTK_BOX(toolbar), fit);
-  GtkWidget *region_narrow = build_toolbar_button(
-      "list-remove-symbolic", "Reducir ancho de la región",
-      G_CALLBACK(on_document_width_narrow), self);
-  gtk_box_append(GTK_BOX(toolbar), region_narrow);
-  GtkWidget *region_wide = build_toolbar_button(
-      "list-add-symbolic", "Aumentar ancho de la región",
-      G_CALLBACK(on_document_width_wide), self);
-  gtk_box_append(GTK_BOX(toolbar), region_wide);
   GtkWidget *recompose = build_toolbar_button(
       "view-sort-ascending-symbolic", "Recomponer", G_CALLBACK(on_recompose),
       self);
@@ -2598,6 +2720,8 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_widget_set_vexpand(self->canvas_widget, TRUE);
   f_canvas_set_asset_resolver(self->canvas, resolve_asset, self);
   g_signal_connect(self->canvas, "changed", G_CALLBACK(on_note_changed), self);
+  g_signal_connect(self->canvas, "content-preview-changed",
+                   G_CALLBACK(on_canvas_content_preview_changed), self);
   g_signal_connect(self->canvas, "selection-changed",
                    G_CALLBACK(on_selection_changed), self);
   g_signal_connect(self->canvas, "viewport-changed",
@@ -2914,6 +3038,19 @@ static void f_window_dispose(GObject *object) {
   if (self->state_timeout != 0) {
     g_source_remove(self->state_timeout);
     self->state_timeout = 0;
+  }
+  if (self->align_popover != NULL &&
+      gtk_widget_get_parent(self->align_popover) != NULL) {
+    gtk_widget_unparent(self->align_popover);
+    self->align_popover = NULL;
+  }
+  if (self->plugin_button != NULL) {
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(self->plugin_button), NULL);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->plugin_button), NULL);
+  }
+  if (self->main_menu_button != NULL) {
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(self->main_menu_button),
+                                   NULL);
   }
   g_clear_pointer(&self->note, f_note_free);
   if (self->plugins != NULL) {
@@ -3471,10 +3608,12 @@ static void build_window(FWindow *self) {
                                   G_N_ELEMENTS(WINDOW_ACTIONS), self);
 
   GtkWidget *header = gtk_header_bar_new();
-  GtkWidget *menu = gtk_menu_button_new();
-  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu), "open-menu-symbolic");
-  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu), build_menu());
-  gtk_header_bar_pack_start(GTK_HEADER_BAR(header), menu);
+  self->main_menu_button = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(self->main_menu_button),
+                                "open-menu-symbolic");
+  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(self->main_menu_button),
+                                 build_menu());
+  gtk_header_bar_pack_start(GTK_HEADER_BAR(header), self->main_menu_button);
   GtkWidget *header_title = gtk_label_new("Folio");
   gtk_widget_add_css_class(header_title, "title");
   gtk_header_bar_set_title_widget(GTK_HEADER_BAR(header), header_title);

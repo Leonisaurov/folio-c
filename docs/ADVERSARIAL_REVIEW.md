@@ -41,8 +41,31 @@ Ejecutado además con ASan/UBSan: 7/7 suites.
 
 ## Auditor adversarial independiente
 
-El encargo pedía usar un agente independiente con visión (Junie) para proponer
-casos adversariales. En este entorno no hay tal agente disponible, así que no
-se simula: los casos anteriores los propuso y ejecutó el agente principal, y
-la lista de escenarios pendientes queda arriba para una revisión independiente
-cuando exista.
+### Junie y cobertura Folio 2.0 (2026-12-14)
+
+- Junie CLI 26.12.1 autenticado revisó en solo lectura el lote final de
+  selección, caret y reapertura. El informe está en
+  `artifacts/reviews/junie-folio-c-2-visual-focus-review-2026-12-14.json`.
+- El reporte describió la selección como visualmente interrumpida por el float
+  y sospechó un recorte inferior. El hueco de resaltado es el espacio del
+  objeto no textual; la miniatura contiene texto propio de la captura. La E2E
+  confirma un rango lógico único al leer el clipboard desde otro cliente GTK;
+  el párrafo repetido es el paste intencional de ese mismo rango. La frase
+  final `toolbar.` aparece completa al reabrir.
+- Dos solicitudes amplias de auditoría adversarial de Folio 2.0 terminaron sin
+  resultado por `--max-steps=8`; no se cuentan como auditorías completas ni como
+  aprobación de seguridad. La cobertura de este apartado sigue parcial.
+
+### Límites aún no validados adversarialmente
+
+- Clipboard de spans con formato, enlaces/color y proveedores MIME de imagen
+  que GDK no convierta a `GDK_TYPE_TEXTURE`.
+- Emoji, caracteres combinantes, selección/caret alrededor del anclaje y
+  párrafos RTL/LTR mezclados; la E2E usa frases ASCII.
+- Eliminar/combinar el párrafo ancla, duplicar/copiar el objeto, undo/redo del
+  arrastre como transacción y un round-trip Rust 1.0.2 con una nota compleja.
+- Dos floats en un mismo párrafo, región fija, ciclos/layouts anidados y
+  recursos límite; tampoco hubo una nueva auditoría de Landlock/seccomp,
+  firmas o límites de plugins.
+- LeakSanitizer sigue sin ejecutarse por `ptrace`; release y ASan/UBSan pasan
+  `21/21`, pero ello no sustituye pruebas de memoria a largo plazo.

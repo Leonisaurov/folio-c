@@ -28,6 +28,7 @@ import re
 import shlex
 import subprocess
 import sys
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VISUAL = os.path.join(ROOT, "artifacts", "visual")
@@ -74,6 +75,54 @@ def project_version():
     return "desconocida"
 
 
+def new_capture_id(scenario):
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    return f"{stamp}-{scenario}-{uuid.uuid4().hex[:8]}"
+
+
+def find_reviewable_duplicates(manifest, digest):
+    return [capture for capture in manifest["captures"]
+            if capture.get("sha256") == digest and
+            capture.get("review_status") not in ("error", "duplicada")]
+
+
+def review_result(returncode, stdout, json_output_path=None, strict_json=False):
+    if returncode != 0:
+        return None
+    if json_output_path is not None and os.path.exists(json_output_path):
+        try:
+            with open(json_output_path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return None
+        result = payload.get("result") if isinstance(payload, dict) else None
+        return result.strip() if isinstance(result, str) and result.strip() else None
+
+    if not stdout.strip():
+        return None
+    clean_stdout = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stdout).strip()
+    try:
+        payload = json.loads(clean_stdout)
+    except json.JSONDecodeError:
+        if strict_json:
+            return None
+        marker = re.search(r"(?m)^\s*TASK RESULT\s*$", clean_stdout)
+        if marker is not None:
+            result = clean_stdout[marker.end():].strip()
+            return result or None
+        return clean_stdout or None
+    if not isinstance(payload, dict):
+        return None
+    result = payload.get("result")
+    return result.strip() if isinstance(result, str) and result.strip() else None
+
+
+def review_succeeded(returncode, stdout, json_output_path=None,
+                      strict_json=False):
+    return review_result(returncode, stdout, json_output_path,
+                         strict_json) is not None
+
+
 def command_record(args):
     manifest = load_manifest()
     image = os.path.abspath(args.image)
@@ -81,9 +130,9 @@ def command_record(args):
         print(f"no existe la imagen: {image}", file=sys.stderr)
         return 2
     digest = sha256_file(image)
-    duplicates = [c for c in manifest["captures"] if c["sha256"] == digest]
-    stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
-    run_dir = os.path.join(VISUAL, "runs", f"{stamp}-{args.scenario}")
+    duplicates = find_reviewable_duplicates(manifest, digest)
+    capture_id = new_capture_id(args.scenario)
+    run_dir = os.path.join(VISUAL, "runs", capture_id)
     os.makedirs(run_dir, exist_ok=True)
     target = os.path.join(run_dir, os.path.basename(image))
     with open(image, "rb") as src, open(target, "wb") as dst:
@@ -94,10 +143,10 @@ def command_record(args):
         dst.write(src.read())
 
     capture = {
-        "id": f"{stamp}-{args.scenario}",
+        "id": capture_id,
         "date": now_iso(),
         "scenario": args.scenario,
-        "version": project_version(),
+        "version": args.version or project_version(),
         "resolution": args.resolution,
         "state": args.state,
         "actions": args.actions,
@@ -240,20 +289,34 @@ def command_review(args):
               file=sys.stderr)
         return 3
     image = images[0]
+    json_output_path = os.path.join(
+        VISUAL, "reports",
+        f"review-{args.scenario}-{uuid.uuid4().hex[:8]}.json")
     command = agent.format(prompt=shlex.quote(prompt_path(prompt)),
-                           image=shlex.quote(image))
+                           image=shlex.quote(image),
+                           json_output=shlex.quote(json_output_path))
     result = subprocess.run(command, shell=True, capture_output=True, text=True)
+    final_result = review_result(
+        result.returncode, result.stdout, json_output_path,
+        strict_json="--output-format=json" in agent)
+    succeeded = final_result is not None
     with open(report_path, "w", encoding="utf-8") as handle:
         handle.write(result.stdout)
+        if final_result is not None:
+            handle.write("\n## Resultado final\n\n" + final_result + "\n")
         if result.stderr:
             handle.write("\n## stderr\n\n```\n" + result.stderr + "\n```\n")
+        if not succeeded:
+            handle.write("\n## Estado de revisión\n\n"
+                         "No se recibió un resultado final verificable; "
+                         "esta captura no se marca como revisada.\n")
     for capture in manifest["captures"]:
         if capture["scenario"] == args.scenario and capture["review_status"] == "pendiente":
-            capture["review_status"] = "revisada" if result.returncode == 0 else "error"
+            capture["review_status"] = "revisada" if succeeded else "error"
             capture["review_report"] = os.path.relpath(report_path, ROOT)
     save_manifest(manifest)
     print(report_path)
-    return 0 if result.returncode == 0 else 1
+    return 0 if succeeded else 1
 
 
 def prompt_path(prompt):
@@ -285,6 +348,7 @@ def main(argv=None):
     record.add_argument("--actions", default="")
     record.add_argument("--state", default="")
     record.add_argument("--resolution", default="")
+    record.add_argument("--version", default=None)
     record.set_defaults(func=command_record)
 
     compare = sub.add_parser("compare", help="compara dos capturas")

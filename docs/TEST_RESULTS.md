@@ -1,5 +1,54 @@
 # Resultados de pruebas
 
+## Ejecución actual Folio 2.0 (2026-12-14)
+
+La matriz completa pasó en ambos árboles de build. `build-asan` contiene
+`-fsanitize=address,undefined` en los comandos Ninja y enlaza
+`libasan.so.8`/`libubsan.so.1` (aunque `meson introspect` muestre `b_sanitize=[]`).
+
+| Configuración | Resultado | Tiempo destacado |
+|---|---:|---|
+| Release (`build-perf`) | **21/21 OK** | `e2e_mime_clipboard`: 26.95 s; `e2e_ui`: 100.34 s |
+| ASan + UBSan (`build-asan`) | **21/21 OK** | `e2e_mime_clipboard`: 27.72 s; `e2e_ui`: 101.97 s |
+
+Las dos E2E gráficas corren sobre Xvfb con notas/bóvedas sintéticas. `e2e_ui`
+comprueba selección continua a través de un float, clipboard leído desde un
+segundo cliente GTK, pegado exacto, reflujo, movimiento/redimensionamiento,
+ancho completo, cambio de anchura de región y guardar/cerrar/reabrir.
+`e2e_mime_clipboard` publica bytes `image/png` mediante un proveedor MIME
+(no usa `gdk_clipboard_set_texture`), comprueba la creación y el anclaje por la
+interfaz, y verifica el round-trip visual. El log de formatos confirma
+`typed texture=yes` en este GDK/Xvfb; por tanto la conversión observada la hace
+GDK y no se afirma soporte universal para proveedores MIME desconocidos.
+Las capturas individuales de la misma secuencia E2E están en
+`artifacts/visual/folio-c-2-e2e-boundary-nav-2026-12-14/`.
+La captura y `clipboard.log` dedicados están en
+`artifacts/visual/folio-c-2-mime-only-2026-12-14/`.
+
+Comandos reproducibles:
+
+```sh
+meson test -C build-perf --print-errorlogs
+ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  meson test -C build-asan --print-errorlogs
+```
+
+LeakSanitizer no se ejecutó: `detect_leaks=0` sigue siendo necesario bajo la
+restricción conocida de `ptrace`. No se reporta como cubierto.
+
+El soak de almacenamiento de 300 ciclos terminó sin fallo: release RSS
+`5776→8584 KB` (`+2808 KB`); ASan RSS `62120→447624 KB` (`+385504 KB`), dentro
+del umbral de `512 MB` del test para retención de cuarentena ASan. No se
+interpreta esa cifra como medición de memoria de producción ni como prueba de
+LSan.
+
+La prueba de composición midió `36 KB` en `0.097 s` release y `0.201 s`
+ASan/UBSan. Para `6 KB` con dos exclusiones y 30 recomposiciones, p50/p95/p99
+fueron `131/307/315 ms` release y `160/484/507 ms` ASan/UBSan. Son mediciones
+de composición inicial, no de latencia por carácter; aun así exceden la
+referencia de `16.67 ms` y requieren invalidación incremental.
+
 Fecha: 2026-12-10. Entorno: Arch Linux, 1 vCPU, Xvfb 1440×900.
 
 **19/19 OK** en build normal y **19/19 OK** con ASan+UBSan

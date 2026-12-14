@@ -61,14 +61,15 @@ uniforme hash) para consultar solo las celdas que caen en el viewport.
 Complejidad de layout O(bloques); consultas O(celdas visibles).
 
 `composition.[ch]` resta rectángulos de exclusión por banda de línea y fusiona
-solapamientos; `text_composition.[ch]` usa layouts Pango medidos para fragmentar
-un párrafo, aplicar atributos por rangos de bytes UTF-8 y mapear caret/selección
-(incluidos rangos visuales bidi). Son primitivas nuevas del motor, no todavía
-el camino activo del canvas: `layout.c`, `render/text.c` y el overlay
-`GtkTextView` no las consumen. Por tanto no se afirma aún equivalencia visual
-reposo/edición, IME con flotantes ni escritura continua de extremo a extremo.
-Aunque la dirección base y offsets de grafema se conservan, secuencias bidi
-mixtas que cruzan el límite entre fragmentos aún pierden contexto de párrafo.
+solapamientos; `text_composition.[ch]` usa Pango para fragmentar un párrafo,
+aplicar atributos por rangos UTF-8 y mapear caret/selección. En la primera
+integración de imagen, `layout.c`, `render/text.c` y `canvas.c` consumen esas
+primitivas al medir/dibujar/hacer hit-test durante reposo y edición. El
+`GtkTextView` sigue siendo la única fuente editable y se conserva para IME,
+accesibilidad y clipboard; su superficie se oculta solo mientras el canvas
+representa la composición fragmentada. La integración aún se limita a imagen:
+secuencias bidi mixtas que cruzan fragmentos, cache/reflow incremental y los
+demás tipos de objeto no están conectados.
 
 ### store (`src/store/`)
 
@@ -85,7 +86,8 @@ mixtas que cruzan el límite entre fragmentos aún pierden contexto de párrafo.
 - `theme`: tokens visuales claros/oscuros del sistema de diseño del original.
 - `text`: layout y dibujo de párrafos con Pango, marcas de span (negrita,
   cursiva, código, resaltado, super/subíndice, color, enlace) y estilos de
-  párrafo. Expone primitivas por párrafo para reutilizar en PDF.
+  párrafo. Expone primitivas por párrafo para reutilizar en PDF y recibe
+  fragmentos/exclusiones para la primera composición de imagen.
 - `image`: carga/reescalado con GdkPixbuf y conversión a superficie Cairo
   ARGB32 premultiplicada.
 
@@ -98,10 +100,13 @@ mixtas que cruzan el límite entre fragmentos aún pierden contexto de párrafo.
   dibujo de todos los tipos de bloque, interacción (zoom, pan, selección,
   marquee, arrastre, anclaje, redimensionado, alineación), undo por snapshots,
   caches (medidas de texto y superficies de imagen con límite), editor inline,
-  vista web y bloques de plugin.
+  composiciones ancladas de imagen (floats, ancho completo, drag/resize y
+  hit-testing), vista web y bloques de plugin.
 - `editor`: `GtkTextView` superpuesto que mapea párrafos/spans ↔ tags y
-  reconstruye el contenido al confirmar; si el texto no cambió conserva el
-  contenido original (enlaces, colores).
+  reconstruye el contenido al confirmar; durante floats el canvas dibuja su
+  representación Pango/cursor/selección mientras se conserva el buffer GTK. Si
+  el texto no cambió mantiene el contenido original (enlaces, colores); las
+  marcas GTK siguen offsets de objetos y se sincronizan al confirmar.
 - `drawing_editor`: ventana modal de dibujo con color, grosor, borrador,
   deshacer y limpiar.
 - `export`: Markdown, HTML autónomo y PDF A4 paginado; copia los assets junto

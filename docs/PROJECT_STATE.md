@@ -5,17 +5,45 @@
 > real con pacman).
 > barra de formato, tema de plugins ABI 2, diarios DST/backfill, WebKit
 > diferido, instalación verificada y auditoría Junie final).
+> Última actualización de continuidad: 2026-12-14 (edición continua con float,
+> clipboard verificado, reflujo Pango estable al zoom; hito experimental).
 
 ## En una línea
 
-Folio C 1.0.2 es la base estable protegida. En `develop/document-canvas` sigue
-el trabajo experimental Folio 2.0; los cambios descritos abajo no demuestran
-todavía compatibilidad funcional de estos campos nuevos con la versión Rust
-antigua ni una experiencia completa de edición continua con objetos. La primera
-región ya está conectada al canvas. El proyecto Rust en
-`/root/Develop/Rust/Notas` permanece intacto.
+Folio C 1.0.2 sigue siendo la base estable protegida. En `develop/document-canvas`
+Folio 2.0 inserta imágenes ancladas y permite escribir, seleccionar, copiar y
+pegar texto continuo mientras el float permanece; Pango mantiene el mismo
+envolvimiento al zoom y el round-trip visual/persistente pasa. Persisten la
+región única, layouts/objetos heterogéneos y compatibilidad funcional Rust. El
+árbol `/root/Develop/Rust/Notas` no se modificó.
 
-## Continuación Folio 2.0 (desde `d6722973f2b88c4f5eef0f65e062f61330e0418b`)
+## Hito actual Folio 2.0 (2026-12-14)
+
+- Recuperación: rama `develop/document-canvas`, HEAD recuperado
+  `26dc47773c11fdf0ce94cfd24deb19019d1c8a73`; al iniciar había 29 archivos
+  trackeados modificados, sin stashes ni worktrees adicionales. Tag `v1.0.2`
+  anotado `8bd5a382…` apunta al commit estable `1c4204b…`; no fue modificado.
+- Las exclusiones de imagen se usan en medida, dibujo, caret, selección e
+  hit-test. `GtkTextBuffer` sigue siendo el buffer único; el E2E copia una
+  selección completa que atraviesa el float, la pega y compara el texto exacto
+  con el sufijo persistido.
+- El contexto Pango de composición usa coordenadas del documento, no la matriz
+  de zoom de Cairo. Una regresión verifica paridad de líneas medidas/dibujadas
+  al reabrir; el texto original y la copia se ven completos en la captura final.
+- Un proveedor externo sintético publica solo bytes `image/png`; la E2E crea la
+  imagen desde la interfaz, comprueba su anclaje y la conserva al cerrar/reabrir.
+  La E2E de textura GDK se mantiene como caso independiente.
+- Suite completa release: `21/21`; ASan/UBSan: `21/21`. `ASAN_OPTIONS=detect_leaks=0`
+  por la limitación ptrace; LeakSanitizer no se reporta como ejecutado. El
+  `build-asan` enlaza `libasan.so.8` y `libubsan.so.1`.
+- Capturas reales, logs y texto copiado: `artifacts/visual/folio-c-2-e2e-full-selection-2026-12-14/`.
+  La auditoría acotada de Junie no halló defectos comprobados; dos solicitudes
+  amplias terminaron por límite de pasos y no cuentan como auditorías completas.
+- Próximo hito: sustituir el supuesto singleton de región en `canvas.c` por
+  layouts por membresía y altura propia; añadir crear/mover regiones desde la
+  interfaz y una E2E de tres regiones antes de generalizar a otros objetos.
+
+## Fundamentos y región inicial (checkpoint histórico desde `d6722973f2b88c4f5eef0f65e062f61330e0418b`)
 
 Estado de este hito: modelo/primitivas y una primera región de documento
 interactiva en desarrollo, sin publicar una versión estable. Implementado y
@@ -49,14 +77,12 @@ probado en el modelo C:
   texto/ancho. Las capturas están en
   `artifacts/visual/region-integration/`.
 
-Límites explícitos: las exclusiones no llegan aún desde objetos al compositor;
-no hay inserción/anclaje de imagen en el cursor ni ajuste de texto alrededor,
-ni soporte interactivo de múltiples regiones. La continuidad a través de
-bloques/objetos, bidi mixto entre fragmentos, round-trip funcional Rust 1.0.2 y
-LeakSanitizer siguen pendientes. No editar bóvedas personales con el esquema
-experimental; usar únicamente fixtures sintéticos.
-La cola completa y sus criterios de salida viven en
-`docs/FOLIO_2_0_ROADMAP.md`.
+Límites de aquel checkpoint, superados parcialmente por el hito actual: las
+exclusiones no llegaban desde objetos al compositor ni había imagen anclada.
+Siguen pendientes el bidi mixto entre fragmentos, compatibilidad funcional con
+Rust 1.0.2 y LeakSanitizer. No editar bóvedas personales con el esquema
+experimental; usar únicamente fixtures sintéticos. La cola completa y sus
+criterios de salida viven en `docs/FOLIO_2_0_ROADMAP.md`.
 
 ## Hecho y verificado (resumen)
 
@@ -92,16 +118,17 @@ La cola completa y sus criterios de salida viven en
   ordinario y PKGBUILD validado con makepkg. Dos rondas de crítico
   adversarial con correcciones aplicadas.
 
-## Pendiente menor conocido (no bloqueante)
+## Pendiente conocido (no bloqueante para esta entrega experimental)
 
-Ver `KNOWN_ISSUES.md`: renombrar diarios sin duplicar; enlaces/colores por
-span al editar texto; duplicar sin grupo espejo; flatpak no incluido.
+Ver `KNOWN_ISSUES.md` y `FOLIO_2_0_ROADMAP.md`: compatibilidad funcional con
+Rust, bidi mixto, varias regiones, layouts heterogéneos, fondos y auditoría
+independiente de esta integración.
 
 ## Cómo reanudar
 
 1. Lee este archivo e `IMPLEMENTATION_STATUS.md`.
 2. Lee `FOLIO_2_0_ROADMAP.md`, `DOCUMENT_CANVAS_AUDIT.md` y `FEATURE_PARITY.md`.
-3. La base acordada es `develop/document-canvas` en `d672297`; no sobrescribas
-   `v1.0.2` ni `build-asan`/`build-perf`.
+3. La rama de desarrollo es `develop/document-canvas`; conserva `v1.0.2` y no
+   modifiques el repositorio Rust.
 4. Usa fixtures de prueba/copias; no pruebes migraciones con bóvedas personales.
 5. No modifiques `/root/Develop/Rust/Notas`: es la referencia histórica.

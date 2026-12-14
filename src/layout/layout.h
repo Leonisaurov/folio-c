@@ -68,6 +68,7 @@ typedef struct {
   FRect rect;
   int64_t z;
   bool free;
+  bool composed_object;
 } FBlockBox;
 
 void f_block_box_free(FBlockBox *box);
@@ -87,6 +88,9 @@ typedef struct {
   double top;
   double left;
   double flow_width; /* 0 uses the note's legacy width */
+  double (*anchor_offset)(const FBlock *object, const FBlock *anchor,
+                          double width, gpointer user_data);
+  gpointer anchor_user_data;
 } FFlowOptions;
 
 FFlowOptions f_flow_options_default(void);
@@ -94,6 +98,17 @@ FFlowOptions f_flow_options_default(void);
 /* `measure` returns the rendered height of a flow block for a given width. */
 typedef double (*FMeasureFunc)(const FBlock *block, double width,
                                gpointer user_data);
+
+/* Shared preferred geometry for composed objects; layout and text exclusions
+ * must use the same clamping rules. */
+double f_composition_object_width(const FBlock *block, double flow_width);
+double f_composition_object_height(const FBlock *block, double width,
+                                   FMeasureFunc measure,
+                                   gpointer user_data);
+double f_composition_float_x(const FBlock *block, FRect anchor_rect);
+double f_composition_clamp_float_y(double proposed_offset,
+                                   double anchor_base_y, double object_height,
+                                   double region_top, double region_bottom);
 
 FLayout *f_layout_note(const FNote *note, FMeasureFunc measure,
                        gpointer user_data);

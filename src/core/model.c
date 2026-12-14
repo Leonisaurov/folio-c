@@ -1750,17 +1750,24 @@ char *f_block_plain_text(const FBlock *block) {
     case F_BLOCK_TABLE:
       return f_table_plain_text(&block->content.table);
     case F_BLOCK_IMAGE:
-      return g_strdup(block->content.image.caption);
+      return g_strdup(block->content.image.caption == NULL
+                          ? ""
+                          : block->content.image.caption);
     case F_BLOCK_FILE:
-      return g_strdup(block->content.file.name);
+      return g_strdup(block->content.file.name == NULL ? ""
+                                                       : block->content.file.name);
     case F_BLOCK_AUDIO:
-      return g_strdup(block->content.audio.title);
+      return g_strdup(block->content.audio.title == NULL
+                          ? ""
+                          : block->content.audio.title);
     case F_BLOCK_VIDEO:
-      return g_strdup(block->content.video.title);
+      return g_strdup(block->content.video.title == NULL
+                          ? ""
+                          : block->content.video.title);
     case F_BLOCK_WEB: {
       const FWebContent *web = &block->content.web;
       if (web->title == NULL || *web->title == '\0') {
-        return g_strdup(web->url);
+        return g_strdup(web->url == NULL ? "" : web->url);
       }
       return g_strdup_printf("%s %s", web->title,
                              web->description == NULL ? "" : web->description);
@@ -1769,19 +1776,24 @@ char *f_block_plain_text(const FBlock *block) {
       return g_strdup("");
     case F_BLOCK_PLUGIN: {
       json_object *title = NULL;
-      if (json_object_object_get_ex(block->content.plugin.state, "title",
+      if (block->content.plugin.state != NULL &&
+          json_object_object_get_ex(block->content.plugin.state, "title",
                                     &title) &&
-          title != NULL) {
-        return g_strdup(json_object_get_string(title));
+          title != NULL && json_object_is_type(title, json_type_string)) {
+        const char *value = json_object_get_string(title);
+        return g_strdup(value == NULL ? "" : value);
       }
-      return g_strdup(block->content.plugin.plugin);
+      return g_strdup(block->content.plugin.plugin == NULL
+                          ? ""
+                          : block->content.plugin.plugin);
     }
     case F_BLOCK_RAW: {
       json_object *text = NULL;
       if (block->content.raw != NULL &&
           json_object_object_get_ex(block->content.raw, "text", &text) &&
           text != NULL && json_object_is_type(text, json_type_string)) {
-        return g_strdup(json_object_get_string(text));
+        const char *value = json_object_get_string(text);
+        return g_strdup(value == NULL ? "" : value);
       }
       return g_strdup("");
     }
@@ -2918,7 +2930,7 @@ char *f_note_plain_text(const FNote *note) {
   }
   for (guint i = 0; i < note->blocks->len; i++) {
     char *text = f_block_plain_text(g_ptr_array_index(note->blocks, i));
-    if (*text != '\0') {
+    if (text != NULL && *text != '\0') {
       if (out->len > 0) {
         g_string_append(out, "\n\n");
       }

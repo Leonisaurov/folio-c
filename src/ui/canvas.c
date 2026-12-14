@@ -3,9 +3,11 @@
 #include <cairo.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
+#include <pango/pangocairo.h>
 #include <string.h>
 
 #include "core/id.h"
+#include "core/str.h"
 #include "diagnostics/diagnostics.h"
 #include "editor.h"
 #ifdef FOLIO_HAVE_WEB
@@ -42,6 +44,7 @@ struct _FCanvas {
   GHashTable *selected;      /* id -> id (key owned) */
   GHashTable *block_map;     /* id -> FBlock* (borrowed) */
   GHashTable *measure_cache; /* "id|width" -> double* */
+  GHashTable *editor_anchor_marks; /* object id -> GtkTextMark* (borrowed) */
   GHashTable *image_cache;   /* path -> GdkPixbuf* */
   GQueue *image_order;
   gsize image_bytes;
@@ -51,7 +54,14 @@ struct _FCanvas {
   GPtrArray *redo; /* FNote* */
 
   char *editing_id;
+  char *last_edit_anchor_block_id;
+  guint32 last_edit_anchor_paragraph;
+  guint64 last_edit_anchor_byte_offset;
+  size_t editor_word_count_base;
+  size_t editor_original_block_words;
   bool editor_active;
+  bool editor_composed_preview;
+  bool editor_selecting_text;
   bool edit_direct;
   GPtrArray *pre_edit_selection; /* char* ids saved at begin_edit (or NULL) */
   bool press_moved;
@@ -107,6 +117,7 @@ struct _FCanvas {
 
 enum {
   SIGNAL_CHANGED = 0,
+  SIGNAL_CONTENT_PREVIEW_CHANGED,
   SIGNAL_SELECTION_CHANGED,
   SIGNAL_VIEWPORT_CHANGED,
   SIGNAL_EDIT_DRAWING,
@@ -130,6 +141,7 @@ static void push_undo(FCanvas *self);
 static void a11y_schedule(FCanvas *self);
 static FGroup *selected_single_group(FCanvas *self);
 static bool selection_bbox(FCanvas *self, FRect *out);
+static size_t text_content_word_count(const FTextContent *content);
 
 /* --------------------------------------------------------------- helpers */
 
@@ -200,6 +212,22 @@ static void measure_cache_clear(FCanvas *self) {
   g_hash_table_remove_all(self->measure_cache);
 }
 
+static void measure_cache_clear_block(FCanvas *self, const char *block_id) {
+  if (self->measure_cache == NULL || block_id == NULL) {
+    return;
+  }
+  char *prefix = g_strconcat(block_id, "|", NULL);
+  GHashTableIter iter;
+  gpointer key = NULL;
+  g_hash_table_iter_init(&iter, self->measure_cache);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    if (g_str_has_prefix(key, prefix)) {
+      g_hash_table_iter_remove(&iter);
+    }
+  }
+  g_free(prefix);
+}
+
 static cairo_surface_t *load_image(FCanvas *self, const char *path) {
   cairo_surface_t *surface = g_hash_table_lookup(self->image_cache, path);
   if (surface != NULL) {
@@ -238,6 +266,179 @@ static cairo_surface_t *load_image(FCanvas *self, const char *path) {
 
 /* ---------------------------------------------------------------- layout */
 
+static bool is_float_composition(const FBlock *block) {
+  return block != NULL && block->has_composition &&
+         block->composition.has_anchor &&
+         block->composition.position == F_COMPOSITION_RELATIVE &&
+         (block->composition.mode == F_COMPOSITION_FLOAT_LEFT ||
+          block->composition.mode == F_COMPOSITION_FLOAT_RIGHT);
+}
+
+static bool is_anchored_full_width(const FBlock *block) {
+  return block != NULL && block->has_composition &&
+         block->composition.has_anchor &&
+         block->composition.mode == F_COMPOSITION_FULL_WIDTH &&
+         block->placement.kind == F_PLACEMENT_FLOW;
+}
+
+static bool composition_anchor_location(FCanvas *self, const FBlock *object,
+                                        guint32 *paragraph,
+                                        guint64 *byte_offset) {
+  if (object == NULL || !object->has_composition ||
+      !object->composition.has_anchor || paragraph == NULL ||
+      byte_offset == NULL) {
+    return false;
+  }
+  *paragraph = object->composition.anchor.paragraph;
+  *byte_offset = object->composition.anchor.byte_offset;
+  GtkTextMark *mark = self->editor_anchor_marks != NULL
+                          ? g_hash_table_lookup(self->editor_anchor_marks,
+                                                object->id)
+                          : NULL;
+  if (self->editor_active && mark != NULL) {
+    f_editor_get_anchor_mark_location(self->editor, mark, paragraph,
+                                      byte_offset);
+  }
+  return true;
+}
+
+static double paragraph_anchor_y(PangoContext *context,
+                                 const FTextContent *content, guint paragraph,
+                                 guint64 byte_offset, double width,
+                                 const FRect *exclusions,
+                                 gsize exclusion_count) {
+  if (context == NULL || content == NULL || content->paragraphs == NULL) {
+    return 0.0;
+  }
+  guint target_paragraph = MIN(paragraph, content->paragraphs->len);
+  double y = 0.0;
+  for (guint i = 0; i < target_paragraph; i++) {
+    y += f_paragraph_measure_composed(
+        context, g_ptr_array_index(content->paragraphs, i), i, width, y,
+        exclusions, exclusion_count, 0.0);
+  }
+  if (target_paragraph < content->paragraphs->len) {
+    y = f_paragraph_cursor_y_composed(
+        context, g_ptr_array_index(content->paragraphs, target_paragraph),
+        target_paragraph, width, y, byte_offset, exclusions,
+        exclusion_count, 0.0);
+  }
+  return y;
+}
+
+static PangoContext *canvas_text_context(void) {
+  return pango_font_map_create_context(pango_cairo_font_map_get_default());
+}
+
+static GArray *text_block_exclusions_before(FCanvas *self,
+                                            const FBlock *anchor,
+                                            const FTextContent *content,
+                                            double text_width,
+                                            const char *before_object_id) {
+  GArray *exclusions = g_array_new(FALSE, FALSE, sizeof(FRect));
+  if (self->note == NULL || anchor == NULL || anchor->kind != F_BLOCK_TEXT ||
+      content == NULL || content->paragraphs == NULL) {
+    return exclusions;
+  }
+  PangoContext *context = canvas_text_context();
+  for (guint i = 0; i < self->note->blocks->len; i++) {
+    FBlock *object = g_ptr_array_index(self->note->blocks, i);
+    if (before_object_id != NULL &&
+        g_strcmp0(object->id, before_object_id) == 0) {
+      break;
+    }
+    if (!is_float_composition(object) ||
+        g_strcmp0(object->composition.anchor.block_id, anchor->id) != 0) {
+      continue;
+    }
+    guint32 paragraph = 0;
+    guint64 byte_offset = 0;
+    if (!composition_anchor_location(self, object, &paragraph, &byte_offset)) {
+      continue;
+    }
+    const FRect *previous = exclusions->len > 0
+                               ? (const FRect *)exclusions->data
+                               : NULL;
+    double object_width =
+        f_composition_object_width(object, text_width + 16.0);
+    double x = f_composition_float_x(
+                   object, f_rect(0.0, 0.0, text_width + 16.0, 0.0)) -
+               8.0;
+    double y = paragraph_anchor_y(context, content, paragraph, byte_offset,
+                                  text_width, previous, exclusions->len) +
+               object->composition.y;
+    double margin = isfinite(object->composition.exclusion_margin)
+                        ? CLAMP(object->composition.exclusion_margin, 0.0,
+                                200.0)
+                        : 0.0;
+    FRect exclusion = f_rect(
+        x - margin, y - margin, object_width + margin * 2.0,
+        f_composition_object_height(object, text_width + 16.0, NULL, NULL) +
+            margin * 2.0);
+    g_array_append_val(exclusions, exclusion);
+  }
+  g_object_unref(context);
+  return exclusions;
+}
+
+static double composition_anchor_offset(const FBlock *object,
+                                        const FBlock *anchor, double width,
+                                        gpointer user_data) {
+  FCanvas *self = user_data;
+  if (object == NULL || anchor == NULL || anchor->kind != F_BLOCK_TEXT ||
+      anchor->content.text.paragraphs == NULL) {
+    return 5.0;
+  }
+  FTextContent *edited = NULL;
+  const FTextContent *content = &anchor->content.text;
+  if (self->editor_active && self->editing_id != NULL &&
+      strcmp(self->editing_id, anchor->id) == 0) {
+    edited = f_editor_collect(self->editor);
+    if (edited != NULL) {
+      content = edited;
+    }
+  }
+  PangoContext *context = canvas_text_context();
+  guint32 paragraph = 0;
+  guint64 byte_offset = 0;
+  composition_anchor_location(self, object, &paragraph, &byte_offset);
+  GArray *previous = text_block_exclusions_before(
+      self, anchor, content, MAX(width - 16.0, 1.0), object->id);
+  const FRect *rects = previous->len > 0
+                           ? (const FRect *)previous->data
+                           : NULL;
+  double offset = 5.0 + paragraph_anchor_y(
+                            context, content, paragraph, byte_offset,
+                            MAX(width - 16.0, 1.0), rects, previous->len);
+  g_object_unref(context);
+  g_array_unref(previous);
+  if (edited != NULL) {
+    f_text_content_free(edited);
+    g_free(edited);
+  }
+  return offset;
+}
+
+static GArray *text_block_exclusions(FCanvas *self, const FBlock *anchor,
+                                     double text_width) {
+  FTextContent *edited = NULL;
+  const FTextContent *content = &anchor->content.text;
+  if (self->editor_active && self->editing_id != NULL &&
+      g_strcmp0(self->editing_id, anchor->id) == 0) {
+    edited = f_editor_collect(self->editor);
+    if (edited != NULL) {
+      content = edited;
+    }
+  }
+  GArray *exclusions =
+      text_block_exclusions_before(self, anchor, content, text_width, NULL);
+  if (edited != NULL) {
+    f_text_content_free(edited);
+    g_free(edited);
+  }
+  return exclusions;
+}
+
 static double measure_block(const FBlock *block, double width,
                             gpointer user_data) {
   FCanvas *self = user_data;
@@ -249,8 +450,34 @@ static double measure_block(const FBlock *block, double width,
       g_free(key);
       return value;
     }
-    PangoContext *context = gtk_widget_get_pango_context(self->drawing);
-    double height = f_text_measure(context, &block->content.text, width - 16.0);
+    PangoContext *context = canvas_text_context();
+    FTextContent *edited = NULL;
+    const FTextContent *content = &block->content.text;
+    if (self->editor_active && self->editing_id != NULL &&
+        strcmp(self->editing_id, block->id) == 0) {
+      edited = f_editor_collect(self->editor);
+      if (edited != NULL) {
+        content = edited;
+      }
+    }
+    GArray *exclusions =
+        text_block_exclusions(self, block, MAX(width - 16.0, 1.0));
+    const FRect *rects = exclusions->len > 0
+                             ? (const FRect *)exclusions->data
+                             : NULL;
+    double height = f_text_measure_composed(
+        context, content, width - 16.0, rects, exclusions->len,
+        0.0);
+    for (guint i = 0; i < exclusions->len; i++) {
+      FRect exclusion = g_array_index(exclusions, FRect, i);
+      height = MAX(height, f_rect_bottom(exclusion));
+    }
+    g_object_unref(context);
+    g_array_unref(exclusions);
+    if (edited != NULL) {
+      f_text_content_free(edited);
+      g_free(edited);
+    }
     height = MAX(height + 10.0, 26.0);
     double *store = g_new(double, 1);
     *store = height;
@@ -354,6 +581,18 @@ static FRect document_region_rect(FCanvas *self,
   return f_rect(region->x, region->y, region->width, height);
 }
 
+static bool fixed_document_flow_bounds(FCanvas *self, double *top,
+                                       double *bottom) {
+  FDocumentRegion *region = document_region(self);
+  if (region == NULL || region->auto_height || top == NULL || bottom == NULL) {
+    return false;
+  }
+  *top = region->y + region->margin_top + region->padding_top;
+  *bottom = region->y + region->height - region->margin_bottom -
+            region->padding_bottom;
+  return isfinite(*top) && isfinite(*bottom) && *bottom >= *top;
+}
+
 static void ensure_layout(FCanvas *self) {
   if (!self->layout_dirty && self->layout != NULL) {
     return;
@@ -371,6 +610,8 @@ static void ensure_layout(FCanvas *self) {
             region->padding_left - region->padding_right,
         80.0);
   }
+  options.anchor_offset = composition_anchor_offset;
+  options.anchor_user_data = self;
   self->layout = f_layout_note_with(self->note, options, measure_block, self);
   if (region != NULL) {
     FRect region_rect = document_region_rect(self, region);
@@ -508,7 +749,52 @@ static void draw_text_block(FCanvas *self, cairo_t *cr, FBlock *block,
    * would be paper-on-paper. Set the theme ink (explicit span colors such
    * as code still win through Pango attributes). */
   rgb(cr, self->theme.text);
-  f_text_draw(cr, &block->content.text, rect.x + 8, rect.y + 5, rect.w - 16);
+  FTextContent *edited = NULL;
+  const FTextContent *content = &block->content.text;
+  bool editing_this_block = self->editor_active && self->editing_id != NULL &&
+                            strcmp(self->editing_id, block->id) == 0;
+  if (editing_this_block) {
+    edited = f_editor_collect(self->editor);
+    if (edited != NULL) {
+      content = edited;
+    }
+  }
+  GArray *exclusions =
+      text_block_exclusions(self, block, MAX(rect.w - 16.0, 1.0));
+  const FRect *exclusion_rects = exclusions->len > 0
+                                     ? (const FRect *)exclusions->data
+                                     : NULL;
+  if (editing_this_block && self->editor_composed_preview) {
+    guint32 cursor_paragraph = 0;
+    guint64 cursor_byte = 0;
+    guint32 selection_start_paragraph = 0;
+    guint64 selection_start_byte = 0;
+    guint32 selection_end_paragraph = 0;
+    guint64 selection_end_byte = 0;
+    bool has_cursor = f_editor_get_cursor_location(
+        self->editor, &cursor_paragraph, &cursor_byte);
+    bool has_selection = f_editor_get_selection_location(
+        self->editor, &selection_start_paragraph, &selection_start_byte,
+        &selection_end_paragraph, &selection_end_byte);
+    if (has_cursor) {
+      f_text_draw_composed_editor(
+          cr, content, rect.x + 8, rect.y + 5, rect.w - 16, exclusion_rects,
+          exclusions->len, 0.0, cursor_paragraph, cursor_byte, has_selection,
+          selection_start_paragraph, selection_start_byte,
+          selection_end_paragraph, selection_end_byte);
+    } else {
+      f_text_draw_composed(cr, content, rect.x + 8, rect.y + 5, rect.w - 16,
+                           exclusion_rects, exclusions->len, 0.0);
+    }
+  } else {
+    f_text_draw_composed(cr, content, rect.x + 8, rect.y + 5, rect.w - 16,
+                         exclusion_rects, exclusions->len, 0.0);
+  }
+  g_array_unref(exclusions);
+  if (edited != NULL) {
+    f_text_content_free(edited);
+    g_free(edited);
+  }
   if (!free_block &&
       !(self->editor_active && self->editing_id != NULL &&
         strcmp(self->editing_id, block->id) == 0) &&
@@ -815,6 +1101,10 @@ static void draw_selection(FCanvas *self, cairo_t *cr) {
   bool single = g_hash_table_size(self->selected) == 1;
   bool is_group = selected_single_group(self) != NULL;
   while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    if (self->editor_active && self->editing_id != NULL &&
+        g_strcmp0(self->editing_id, key) == 0) {
+      continue;
+    }
     FRect rect = f_layout_rect(self->layout, key);
     if (rect.w <= 0 && rect.h <= 0) {
       continue;
@@ -824,8 +1114,8 @@ static void draw_selection(FCanvas *self, cairo_t *cr) {
     rgb(cr, self->theme.accent);
     cairo_set_line_width(cr, line_width);
     cairo_stroke(cr);
-    FBlock *block = lookup_block(self, key);
-    if (single && block != NULL && block->placement.kind == F_PLACEMENT_FREE) {
+    FBlockBox *box = g_hash_table_lookup(self->layout->by_id, key);
+    if (single && box != NULL && box->free) {
       double handle = 8.0 / self->viewport.scale;
       cairo_rectangle(cr, f_rect_right(rect) - handle / 2,
                       f_rect_bottom(rect) - handle / 2, handle, handle);
@@ -869,7 +1159,7 @@ static FILE *frame_log_file(void) {
     tried = true;
     const char *path = g_getenv("FOLIO_FRAME_LOG");
     if (path != NULL) {
-      file = fopen(path, "w");
+      file = fopen(path, "a");
     }
   }
   return file;
@@ -960,15 +1250,77 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
 
 /* -------------------------------------------------------------- editing */
 
+static void clear_editor_anchor_marks(FCanvas *self, bool synchronize) {
+  if (self->editor_anchor_marks == NULL) {
+    return;
+  }
+  GHashTableIter iter;
+  gpointer key = NULL;
+  gpointer value = NULL;
+  g_hash_table_iter_init(&iter, self->editor_anchor_marks);
+  while (g_hash_table_iter_next(&iter, &key, &value)) {
+    FBlock *object = lookup_block(self, key);
+    GtkTextMark *mark = value;
+    if (synchronize && object != NULL && object->has_composition &&
+        object->composition.has_anchor) {
+      guint32 paragraph = 0;
+      guint64 byte_offset = 0;
+      if (f_editor_get_anchor_mark_location(self->editor, mark, &paragraph,
+                                            &byte_offset)) {
+        object->composition.anchor.paragraph = paragraph;
+        object->composition.anchor.byte_offset = byte_offset;
+      }
+    }
+    f_editor_delete_anchor_mark(self->editor, mark);
+  }
+  g_hash_table_remove_all(self->editor_anchor_marks);
+}
+
+static void create_editor_anchor_marks(FCanvas *self, FBlock *anchor) {
+  clear_editor_anchor_marks(self, false);
+  if (self->note == NULL || anchor == NULL || anchor->kind != F_BLOCK_TEXT) {
+    return;
+  }
+  for (guint i = 0; i < self->note->blocks->len; i++) {
+    FBlock *object = g_ptr_array_index(self->note->blocks, i);
+    if (!object->has_composition || !object->composition.has_anchor ||
+        g_strcmp0(object->composition.anchor.block_id, anchor->id) != 0) {
+      continue;
+    }
+    GtkTextMark *mark = f_editor_create_anchor_mark(
+        self->editor, object->composition.anchor.paragraph,
+        object->composition.anchor.byte_offset,
+        object->composition.anchor.after);
+    if (mark != NULL) {
+      g_hash_table_insert(self->editor_anchor_marks, g_strdup(object->id),
+                          mark);
+    }
+  }
+}
+
 static void commit_editor(FCanvas *self, bool commit) {
   if (!self->editor_active) {
     return;
   }
+  g_clear_pointer(&self->last_edit_anchor_block_id, g_free);
+  if (commit && self->editing_id != NULL &&
+      f_editor_get_cursor_location(self->editor,
+                                   &self->last_edit_anchor_paragraph,
+                                   &self->last_edit_anchor_byte_offset)) {
+    self->last_edit_anchor_block_id = g_strdup(self->editing_id);
+  }
+  clear_editor_anchor_marks(self, commit);
   char *edited_id = g_strdup(self->editing_id);
   bool was_direct = self->edit_direct;
   GPtrArray *saved_selection = self->pre_edit_selection;
   self->pre_edit_selection = NULL;
   self->editor_active = false;
+  self->editor_word_count_base = 0;
+  self->editor_original_block_words = 0;
+  self->editor_composed_preview = false;
+  self->editor_selecting_text = false;
+  f_editor_end_composed_selection(self->editor);
+  f_editor_set_composed_preview(self->editor, false);
   FBlock *block = lookup_block(self, edited_id);
   bool edited_exists = block != NULL;
   if (commit && block != NULL) {
@@ -1005,7 +1357,7 @@ static void commit_editor(FCanvas *self, bool commit) {
   f_editor_set_escape_commits(self->editor, false);
   g_free(edited_id);
   g_clear_pointer(&self->editing_id, g_free);
-  gtk_widget_set_visible(f_editor_widget(self->editor), FALSE);
+  f_editor_set_visible(self->editor, false);
   f_canvas_queue_draw(self);
 }
 
@@ -1015,8 +1367,41 @@ static void editor_done(FEditor *editor, gpointer user_data, bool commit,
   FCanvas *self = user_data;
   commit_editor(self, commit);
   if (via_key) {
+    g_clear_pointer(&self->last_edit_anchor_block_id, g_free);
     gtk_widget_grab_focus(self->drawing);
   }
+}
+
+static void editor_buffer_changed(FEditor *editor, gpointer user_data) {
+  (void)editor;
+  FCanvas *self = user_data;
+  if (!self->editor_active) {
+    return;
+  }
+  self->layout_dirty = true;
+  measure_cache_clear_block(self, self->editing_id);
+  f_canvas_queue_draw(self);
+  g_signal_emit(self, signals[SIGNAL_CONTENT_PREVIEW_CHANGED], 0);
+}
+
+static void editor_cursor_changed(FEditor *editor, gpointer user_data) {
+  (void)editor;
+  FCanvas *self = user_data;
+  if (self->editor_active) {
+    f_canvas_queue_draw(self);
+  }
+}
+
+static void canvas_set_editor_composed_preview(FCanvas *canvas, bool enabled) {
+  canvas->editor_composed_preview = enabled;
+  f_editor_set_composed_preview(canvas->editor, enabled);
+}
+
+static void editor_paste_requested(FEditor *editor, GdkClipboard *clipboard,
+                                   gpointer user_data) {
+  (void)editor;
+  FCanvas *self = user_data;
+  g_signal_emit(self, signals[SIGNAL_PASTE], 0, clipboard);
 }
 
 static void begin_edit_internal(FCanvas *canvas, const char *block_id,
@@ -1029,21 +1414,28 @@ static void begin_edit_internal(FCanvas *canvas, const char *block_id,
   if (canvas->editor_active) {
     commit_editor(canvas, true);
   }
+  g_clear_pointer(&canvas->last_edit_anchor_block_id, g_free);
   /* Save the selection before touching it (restored on classic cancel);
    * the commit above already released the previous edit's saved copy. */
   if (canvas->pre_edit_selection != NULL) {
     g_ptr_array_unref(canvas->pre_edit_selection);
   }
   canvas->pre_edit_selection = f_canvas_selected_ids(canvas);
+  canvas->editor_word_count_base = f_note_word_count(canvas->note);
+  canvas->editor_original_block_words =
+      text_content_word_count(&block->content.text);
   ensure_layout(canvas);
   FRect rect = f_layout_rect(canvas->layout, block_id);
   FPoint screen = f_viewport_screen_from_world(
       &canvas->viewport, f_point(rect.x, rect.y));
   GtkWidget *widget = f_editor_widget(canvas->editor);
+  GtkWidget *toolbar = f_editor_toolbar_widget(canvas->editor);
   gtk_widget_set_margin_start(widget, (int)MAX(screen.x, 0));
+  gtk_widget_set_margin_top(widget, MAX((int)screen.y, 0));
+  gtk_widget_set_margin_start(toolbar, (int)MAX(screen.x, 0));
   int toolbar_height = f_editor_toolbar_height(canvas->editor);
-  gtk_widget_set_margin_top(widget,
-                            MAX((int)screen.y - toolbar_height, 0));
+  gtk_widget_set_margin_top(toolbar,
+                            MAX((int)screen.y - toolbar_height - 20, 0));
   int editor_width = (int)MAX(rect.w * canvas->viewport.scale, 220.0);
   f_editor_set_extent(canvas->editor, editor_width,
                       rect.h * canvas->viewport.scale);
@@ -1063,6 +1455,11 @@ static void begin_edit_internal(FCanvas *canvas, const char *block_id,
   } else {
     f_editor_begin(canvas->editor, block, canvas->viewport.scale);
   }
+  create_editor_anchor_marks(canvas, block);
+  GArray *exclusions =
+      text_block_exclusions(canvas, block, MAX(rect.w - 16.0, 1.0));
+  canvas_set_editor_composed_preview(canvas, exclusions->len > 0);
+  g_array_unref(exclusions);
 }
 
 void f_canvas_begin_edit(FCanvas *canvas, const char *block_id) {
@@ -1317,14 +1714,386 @@ void f_canvas_add_block(FCanvas *canvas, FBlock *block) {
   mark_changed(canvas);
 }
 
+bool f_canvas_has_edit_position(FCanvas *canvas) {
+  if (canvas == NULL) {
+    return false;
+  }
+  if (canvas->editor_active) {
+    guint32 paragraph = 0;
+    guint64 byte_offset = 0;
+    return f_editor_get_cursor_location(canvas->editor, &paragraph,
+                                        &byte_offset);
+  }
+  FBlock *anchor = lookup_block(canvas, canvas->last_edit_anchor_block_id);
+  return anchor != NULL && anchor->kind == F_BLOCK_TEXT;
+}
+
+bool f_canvas_anchor_block_to_edit_position(FCanvas *canvas, FBlock *block) {
+  if (canvas == NULL || block == NULL || canvas->note == NULL) {
+    return false;
+  }
+  char *anchor_id = NULL;
+  guint32 paragraph = 0;
+  guint64 byte_offset = 0;
+  if (canvas->editor_active && canvas->editing_id != NULL &&
+      f_editor_get_cursor_location(canvas->editor, &paragraph, &byte_offset)) {
+    anchor_id = g_strdup(canvas->editing_id);
+    f_canvas_commit_edit(canvas);
+  } else if (canvas->last_edit_anchor_block_id != NULL) {
+    anchor_id = g_strdup(canvas->last_edit_anchor_block_id);
+    paragraph = canvas->last_edit_anchor_paragraph;
+    byte_offset = canvas->last_edit_anchor_byte_offset;
+  }
+  FBlock *anchor = lookup_block(canvas, anchor_id);
+  if (anchor == NULL || anchor->kind != F_BLOCK_TEXT ||
+      anchor->content.text.paragraphs == NULL ||
+      anchor->content.text.paragraphs->len == 0) {
+    g_free(anchor_id);
+    return false;
+  }
+  paragraph = MIN(paragraph, anchor->content.text.paragraphs->len - 1);
+  FParagraph *anchor_paragraph =
+      g_ptr_array_index(anchor->content.text.paragraphs, paragraph);
+  char *plain = f_paragraph_plain_text(anchor_paragraph);
+  byte_offset = MIN(byte_offset, (guint64)strlen(plain));
+  while (byte_offset > 0 && byte_offset < strlen(plain) &&
+         (((guint8)plain[byte_offset] & 0xc0u) == 0x80u)) {
+    byte_offset--;
+  }
+  g_free(plain);
+
+  if (block->has_composition) {
+    f_composition_clear(&block->composition);
+  }
+  block->has_composition = true;
+  block->composition.mode = F_COMPOSITION_FLOAT_RIGHT;
+  block->composition.position = F_COMPOSITION_RELATIVE;
+  block->composition.layer = F_COMPOSITION_NORMAL;
+  block->composition.has_anchor = true;
+  block->composition.anchor.block_id = anchor_id;
+  block->composition.anchor.paragraph = paragraph;
+  block->composition.anchor.byte_offset = byte_offset;
+  block->composition.anchor.after = false;
+  block->composition.width = 240.0;
+  block->composition.height = 180.0;
+  if (block->kind == F_BLOCK_IMAGE && block->content.image.has_width &&
+      block->content.image.has_height && block->content.image.width > 0.0) {
+    block->composition.height = CLAMP(
+        240.0 * block->content.image.height / block->content.image.width,
+        60.0, 480.0);
+  }
+  block->composition.min_width = 80.0;
+  block->composition.min_height = 48.0;
+  block->composition.exclusion_margin = 8.0;
+  g_clear_pointer(&canvas->last_edit_anchor_block_id, g_free);
+  return true;
+}
+
+bool f_canvas_set_composition_mode(FCanvas *canvas, FCompositionMode mode) {
+  if (canvas == NULL || canvas->note == NULL ||
+      (mode != F_COMPOSITION_FLOW && mode != F_COMPOSITION_INLINE &&
+       mode != F_COMPOSITION_FULL_WIDTH &&
+       mode != F_COMPOSITION_FLOAT_LEFT &&
+       mode != F_COMPOSITION_FLOAT_RIGHT && mode != F_COMPOSITION_FREE)) {
+    return false;
+  }
+  GPtrArray *selected = f_canvas_selected_ids(canvas);
+  if (selected->len != 1) {
+    g_ptr_array_unref(selected);
+    return false;
+  }
+  char *selected_id = g_strdup(g_ptr_array_index(selected, 0));
+  g_ptr_array_unref(selected);
+  FBlock *block = lookup_block(canvas, selected_id);
+  if (block == NULL || block->kind == F_BLOCK_TEXT) {
+    g_free(selected_id);
+    return false;
+  }
+  if (canvas->editor_active) {
+    commit_editor(canvas, true);
+    g_clear_pointer(&canvas->last_edit_anchor_block_id, g_free);
+    g_hash_table_remove_all(canvas->selected);
+    g_hash_table_add(canvas->selected, g_strdup(selected_id));
+    emit_selection(canvas);
+    block = lookup_block(canvas, selected_id);
+    if (block == NULL) {
+      g_free(selected_id);
+      return false;
+    }
+  }
+  ensure_layout(canvas);
+  FRect rect = f_layout_rect(canvas->layout, block->id);
+  double flow_width = canvas->layout->flow_width;
+  FCompositionMode previous_mode =
+      block->has_composition ? block->composition.mode : F_COMPOSITION_FLOW;
+  char *anchor_id = NULL;
+  guint32 anchor_paragraph = 0;
+  guint64 anchor_byte_offset = 0;
+  bool anchor_after = true;
+  guint block_index = 0;
+  for (; block_index < canvas->note->blocks->len; block_index++) {
+    if (g_ptr_array_index(canvas->note->blocks, block_index) == block) {
+      break;
+    }
+  }
+  if (mode == F_COMPOSITION_FLOAT_LEFT || mode == F_COMPOSITION_FLOAT_RIGHT) {
+    if (block->has_composition && block->composition.has_anchor) {
+      FBlock *existing = lookup_block(canvas, block->composition.anchor.block_id);
+      if (existing != NULL && existing->kind == F_BLOCK_TEXT) {
+        anchor_id = g_strdup(existing->id);
+        anchor_paragraph = block->composition.anchor.paragraph;
+        anchor_byte_offset = block->composition.anchor.byte_offset;
+        anchor_after = block->composition.anchor.after;
+      }
+    }
+    for (gint i = (gint)MIN(block_index, canvas->note->blocks->len) - 1;
+         anchor_id == NULL && i >= 0; i--) {
+      FBlock *candidate = g_ptr_array_index(canvas->note->blocks, (guint)i);
+      if (candidate->kind == F_BLOCK_TEXT) {
+        anchor_id = g_strdup(candidate->id);
+      }
+    }
+    for (guint i = block_index + 1;
+         anchor_id == NULL && i < canvas->note->blocks->len; i++) {
+      FBlock *candidate = g_ptr_array_index(canvas->note->blocks, i);
+      if (candidate->kind == F_BLOCK_TEXT) {
+        anchor_id = g_strdup(candidate->id);
+      }
+    }
+    if (anchor_id == NULL) {
+      g_free(selected_id);
+      return false;
+    }
+  }
+  if (anchor_id == NULL && block->has_composition &&
+      block->composition.has_anchor) {
+    FBlock *existing = lookup_block(canvas, block->composition.anchor.block_id);
+    if (existing != NULL && existing->kind == F_BLOCK_TEXT) {
+      anchor_id = g_strdup(existing->id);
+      anchor_paragraph = block->composition.anchor.paragraph;
+      anchor_byte_offset = block->composition.anchor.byte_offset;
+      anchor_after = block->composition.anchor.after;
+    }
+  }
+
+  json_object *composition_extra = NULL;
+  json_object *anchor_extra = NULL;
+  FCompositionLayer composition_layer = F_COMPOSITION_NORMAL;
+  double composition_min_width = 0.0;
+  double composition_min_height = 0.0;
+  double composition_max_width = 0.0;
+  double composition_max_height = 0.0;
+  double composition_exclusion_margin = 0.0;
+  if (block->has_composition) {
+    composition_extra = block->composition.extra == NULL
+                            ? NULL
+                            : json_object_get(block->composition.extra);
+    composition_layer = block->composition.layer;
+    composition_min_width = block->composition.min_width;
+    composition_min_height = block->composition.min_height;
+    composition_max_width = block->composition.max_width;
+    composition_max_height = block->composition.max_height;
+    composition_exclusion_margin = block->composition.exclusion_margin;
+    if (block->composition.has_anchor && anchor_id != NULL &&
+        g_strcmp0(block->composition.anchor.block_id, anchor_id) == 0 &&
+        block->composition.anchor.extra != NULL) {
+      anchor_extra = json_object_get(block->composition.anchor.extra);
+    }
+  }
+
+  double object_width = 0.0;
+  double object_height = rect.h;
+  double x_offset = 0.0;
+  double y_offset = 0.0;
+  bool was_floating = is_float_composition(block);
+  if (previous_mode == F_COMPOSITION_FULL_WIDTH) {
+    object_width = block->composition.width > 0.0 &&
+                           block->composition.width < flow_width
+                       ? block->composition.width
+                       : MIN(240.0, flow_width * 0.6);
+    if (block->kind == F_BLOCK_IMAGE && block->content.image.has_width &&
+        block->content.image.has_height && block->content.image.width > 0.0) {
+      object_height = object_width * block->content.image.height /
+                      block->content.image.width;
+    }
+  } else if (block->has_composition && block->composition.width > 0.0) {
+    object_width = block->composition.width;
+    object_height = block->composition.height;
+  } else if (block->kind == F_BLOCK_IMAGE && block->content.image.has_width) {
+    object_width = MIN(block->content.image.width, MIN(320.0, flow_width * 0.6));
+    if (block->content.image.has_height && block->content.image.width > 0.0) {
+      object_height = object_width * block->content.image.height /
+                      block->content.image.width;
+    }
+  }
+  if (was_floating) {
+    x_offset = previous_mode == mode ? block->composition.x : 0.0;
+    y_offset = block->composition.y;
+  }
+  if (object_width <= 0.0) {
+    object_width = MIN(MAX(rect.w * 0.45, 120.0), MIN(320.0, flow_width));
+  }
+  object_width = CLAMP(object_width, 80.0, MAX(flow_width, 80.0));
+  object_height = CLAMP(object_height, 48.0, 1000.0);
+
+  push_undo(canvas);
+  if (block->has_composition) {
+    f_composition_clear(&block->composition);
+  }
+  block->has_composition = true;
+  block->composition.mode = mode;
+  block->composition.position =
+      mode == F_COMPOSITION_FREE ? F_COMPOSITION_ABSOLUTE
+                                 : F_COMPOSITION_RELATIVE;
+  block->composition.layer = composition_layer;
+  block->composition.extra = composition_extra;
+  block->composition.anchor.extra = anchor_extra;
+  block->composition.min_width = composition_min_width;
+  block->composition.min_height = composition_min_height;
+  block->composition.max_width = composition_max_width;
+  block->composition.max_height = composition_max_height;
+  block->composition.exclusion_margin = composition_exclusion_margin;
+  if (mode == F_COMPOSITION_FREE) {
+    f_placement_clear(&block->placement);
+    block->placement = f_placement_free(rect.x, rect.y, rect.w, rect.h);
+    block->composition.x = rect.x;
+    block->composition.y = rect.y;
+    block->composition.width = rect.w;
+    block->composition.height = rect.h;
+    if (anchor_id != NULL) {
+      block->composition.has_anchor = true;
+      block->composition.anchor.block_id = anchor_id;
+      anchor_id = NULL;
+      block->composition.anchor.paragraph = anchor_paragraph;
+      block->composition.anchor.byte_offset = anchor_byte_offset;
+      block->composition.anchor.after = anchor_after;
+    }
+  } else {
+    if (block->placement.kind == F_PLACEMENT_FREE) {
+      f_placement_clear(&block->placement);
+      block->placement = f_placement_flow();
+    }
+    if (mode == F_COMPOSITION_FLOAT_LEFT ||
+        mode == F_COMPOSITION_FLOAT_RIGHT) {
+      block->composition.has_anchor = true;
+      block->composition.anchor.block_id = anchor_id;
+      anchor_id = NULL;
+      block->composition.anchor.paragraph = anchor_paragraph;
+      block->composition.anchor.byte_offset = anchor_byte_offset;
+      block->composition.anchor.after = anchor_after;
+      block->composition.width = object_width;
+      block->composition.height = object_height;
+      if (block->composition.min_width <= 0.0) {
+        block->composition.min_width = 80.0;
+      }
+      if (block->composition.min_height <= 0.0) {
+        block->composition.min_height = 48.0;
+      }
+      if (!isfinite(block->composition.exclusion_margin) ||
+          block->composition.exclusion_margin <= 0.0) {
+        block->composition.exclusion_margin = 8.0;
+      }
+      block->composition.x = x_offset;
+      block->composition.y = y_offset;
+      FDocumentRegion *region = ensure_document_region(canvas);
+      if (region != NULL &&
+          f_note_region_for_block(canvas->note, block->id) == NULL) {
+        g_ptr_array_add(region->block_ids, g_strdup(block->id));
+      }
+    } else {
+      if (anchor_id != NULL) {
+        block->composition.has_anchor = true;
+        block->composition.anchor.block_id = anchor_id;
+        anchor_id = NULL;
+        block->composition.anchor.paragraph = anchor_paragraph;
+        block->composition.anchor.byte_offset = anchor_byte_offset;
+        block->composition.anchor.after = anchor_after;
+      }
+      block->composition.width = object_width;
+      block->composition.height =
+          mode == F_COMPOSITION_FULL_WIDTH &&
+                  block->kind == F_BLOCK_IMAGE &&
+                  block->content.image.has_width &&
+                  block->content.image.has_height &&
+                  block->content.image.width > 0.0
+              ? CLAMP(flow_width * block->content.image.height /
+                          block->content.image.width,
+                      48.0, 10000.0)
+              : object_height;
+      FDocumentRegion *region = ensure_document_region(canvas);
+      if (region != NULL &&
+          f_note_region_for_block(canvas->note, block->id) == NULL) {
+        g_ptr_array_add(region->block_ids, g_strdup(block->id));
+      }
+    }
+  }
+  g_free(anchor_id);
+  g_free(selected_id);
+  mark_changed(canvas);
+  return true;
+}
+
+void f_canvas_begin_edit_at_position(FCanvas *canvas, const char *block_id,
+                                     guint32 paragraph, guint64 byte_offset) {
+  FBlock *block = lookup_block(canvas, block_id);
+  if (block == NULL || block->kind != F_BLOCK_TEXT) {
+    return;
+  }
+  g_hash_table_remove_all(canvas->selected);
+  g_hash_table_add(canvas->selected, g_strdup(block_id));
+  emit_selection(canvas);
+  begin_edit_internal(canvas, block_id, false, false, 0.0, 0.0);
+  f_editor_place_cursor(canvas->editor, paragraph, byte_offset);
+}
+
+static void detach_compositions_for_deleted_anchor(FCanvas *canvas,
+                                                   const char *anchor_id) {
+  for (guint i = 0; i < canvas->note->blocks->len; i++) {
+    FBlock *object = g_ptr_array_index(canvas->note->blocks, i);
+    if (!object->has_composition || !object->composition.has_anchor ||
+        g_strcmp0(object->composition.anchor.block_id, anchor_id) != 0 ||
+        is_selected(canvas, object->id)) {
+      continue;
+    }
+    FRect rect = f_layout_rect(canvas->layout, object->id);
+    g_free(object->composition.anchor.block_id);
+    object->composition.anchor.block_id = NULL;
+    if (object->composition.anchor.extra != NULL) {
+      json_object_put(object->composition.anchor.extra);
+    }
+    object->composition.anchor.extra = NULL;
+    object->composition.has_anchor = false;
+    object->composition.mode = F_COMPOSITION_FREE;
+    object->composition.position = F_COMPOSITION_ABSOLUTE;
+    object->composition.x = rect.x;
+    object->composition.y = rect.y;
+    object->composition.width = rect.w;
+    object->composition.height = rect.h;
+    f_placement_clear(&object->placement);
+    object->placement = f_placement_free(rect.x, rect.y, rect.w, rect.h);
+    FDocumentRegion *region = f_note_region_for_block(canvas->note, object->id);
+    if (region != NULL) {
+      for (gint member = (gint)region->block_ids->len - 1; member >= 0;
+           member--) {
+        if (g_strcmp0(g_ptr_array_index(region->block_ids, (guint)member),
+                      object->id) == 0) {
+          g_ptr_array_remove_index(region->block_ids, (guint)member);
+        }
+      }
+    }
+  }
+}
+
 void f_canvas_delete_selection(FCanvas *canvas) {
   if (canvas->note == NULL || g_hash_table_size(canvas->selected) == 0) {
     return;
   }
+  ensure_layout(canvas);
   push_undo(canvas);
   for (gint i = (gint)canvas->note->blocks->len - 1; i >= 0; i--) {
     FBlock *block = g_ptr_array_index(canvas->note->blocks, (guint)i);
     if (is_selected(canvas, block->id)) {
+      detach_compositions_for_deleted_anchor(canvas, block->id);
       g_ptr_array_remove_index(canvas->note->blocks, (guint)i);
     }
   }
@@ -1487,6 +2256,53 @@ static FPoint pointer_world(FCanvas *self, double x, double y) {
   return f_viewport_world_from_screen(&self->viewport, f_point(x, y));
 }
 
+static bool canvas_text_hit_test(FCanvas *self, double screen_x,
+                                 double screen_y, guint32 *paragraph,
+                                 guint64 *byte_offset) {
+  if (!self->editor_active || self->editing_id == NULL) {
+    return false;
+  }
+  ensure_layout(self);
+  FBlock *block = lookup_block(self, self->editing_id);
+  if (block == NULL || block->kind != F_BLOCK_TEXT) {
+    return false;
+  }
+  FRect rect = f_layout_rect(self->layout, block->id);
+  FTextContent *edited = f_editor_collect(self->editor);
+  const FTextContent *content = edited != NULL
+                                    ? edited
+                                    : &block->content.text;
+  GArray *exclusions =
+      text_block_exclusions(self, block, MAX(rect.w - 16.0, 1.0));
+  const FRect *exclusion_rects = exclusions->len > 0
+                                    ? (const FRect *)exclusions->data
+                                    : NULL;
+  FPoint world = pointer_world(self, screen_x, screen_y);
+  PangoContext *context = canvas_text_context();
+  bool hit = f_text_hit_test_composed(
+      context, content, MAX(rect.w - 16.0, 1.0), exclusion_rects,
+      exclusions->len, 0.0, world.x - rect.x - 8.0,
+      world.y - rect.y - 5.0, paragraph, byte_offset);
+  g_object_unref(context);
+  g_array_unref(exclusions);
+  if (edited != NULL) {
+    f_text_content_free(edited);
+    g_free(edited);
+  }
+  return hit;
+}
+
+static void begin_edit_at_text_position(FCanvas *self, const char *block_id,
+                                        double x, double y) {
+  begin_edit_internal(self, block_id, true, false, 0.0, 0.0);
+  guint32 paragraph = 0;
+  guint64 byte_offset = 0;
+  if (canvas_text_hit_test(self, x, y, &paragraph, &byte_offset)) {
+    f_editor_place_cursor(self->editor, paragraph, byte_offset);
+  }
+  f_editor_grab_focus(self->editor);
+}
+
 static void collect_other_rects(FCanvas *self, FRect *out, guint *count) {
   guint capacity = self->layout->boxes->len;
   guint n = 0;
@@ -1512,8 +2328,7 @@ static bool point_in_resize_handle(FCanvas *self, FBlockBox *box, double sx,
     return fabs(sx - corner.x) <= 12 && fabs(sy - corner.y) <= 12;
   }
   if (g_hash_table_size(self->selected) != 1 ||
-      !is_selected(self, box->id) ||
-      box->free == false) {
+      !is_selected(self, box->id) || box->free == false) {
     return false;
   }
   FPoint corner = f_viewport_screen_from_world(
@@ -1609,7 +2424,7 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
       FBlock *block = lookup_block(self, hit->id);
       if (block != NULL && block->kind == F_BLOCK_TEXT &&
           block->placement.kind == F_PLACEMENT_FLOW) {
-        begin_edit_internal(self, block->id, true, true, x, y);
+        begin_edit_at_text_position(self, block->id, x, y);
       }
     } else if (self->layout != NULL && self->note != NULL) {
       FRect flow_bbox = f_layout_flow_bbox(self->layout);
@@ -1651,7 +2466,7 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
           f_canvas_begin_edit_direct(self, block->id);
         } else if (nearest_text != NULL &&
                    (region != NULL || nearest_dist <= threshold)) {
-          begin_edit_internal(self, nearest_text->id, true, true, x, y);
+          begin_edit_at_text_position(self, nearest_text->id, x, y);
         }
       }
     }
@@ -1664,6 +2479,30 @@ static void click_released(GtkGestureClick *gesture, int n_press, double x,
   }
 }
 
+static char *selected_resize_handle_block(FCanvas *self, double x,
+                                         double y) {
+  if (g_hash_table_size(self->selected) == 0) {
+    return NULL;
+  }
+  ensure_layout(self);
+  GHashTableIter iter;
+  gpointer key = NULL;
+  g_hash_table_iter_init(&iter, self->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    FBlockBox *box = g_hash_table_lookup(self->layout->by_id, key);
+    if (box != NULL && point_in_resize_handle(self, box, x, y)) {
+      return g_strdup(key);
+    }
+  }
+  return NULL;
+}
+
+static void restore_selected_block(FCanvas *self, const char *block_id) {
+  g_hash_table_remove_all(self->selected);
+  g_hash_table_add(self->selected, g_strdup(block_id));
+  emit_selection(self);
+}
+
 static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
                           double y, FCanvas *self) {
   self->pointer_x = x;
@@ -1672,6 +2511,34 @@ static void click_pressed(GtkGestureClick *gesture, int n_press, double x,
   self->press_committed_editor = self->editor_active;
   self->press_state =
       gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
+  char *resize_id = selected_resize_handle_block(self, x, y);
+  if (resize_id != NULL) {
+    bool was_editing = self->editor_active;
+    if (was_editing) {
+      commit_editor(self, true);
+      g_clear_pointer(&self->last_edit_anchor_block_id, g_free);
+      restore_selected_block(self, resize_id);
+    }
+    g_free(self->press_block);
+    self->press_block = g_strdup(resize_id);
+    self->resizing = true;
+    self->press_x = x;
+    self->press_y = y;
+    self->press_committed_editor = was_editing;
+    self->drag_moved = false;
+    g_free(resize_id);
+    f_canvas_queue_draw(self);
+    return;
+  }
+  if (self->editor_active && self->editor_composed_preview) {
+    guint32 paragraph = 0;
+    guint64 byte_offset = 0;
+    if (canvas_text_hit_test(self, x, y, &paragraph, &byte_offset)) {
+      f_editor_place_cursor(self->editor, paragraph, byte_offset);
+      f_editor_grab_focus(self->editor);
+      return;
+    }
+  }
   gtk_widget_grab_focus(self->drawing);
   if (self->editor_active) {
     commit_editor(self, true);
@@ -1803,6 +2670,51 @@ static void pan_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
 
 static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
                        FCanvas *self) {
+  bool resize_press = self->resizing && self->press_block != NULL &&
+                      fabs(self->press_x - start_x) < 0.5 &&
+                      fabs(self->press_y - start_y) < 0.5;
+  if (!resize_press) {
+    char *resize_id = selected_resize_handle_block(self, start_x, start_y);
+    if (resize_id != NULL) {
+      bool was_editing = self->editor_active;
+      if (was_editing) {
+        commit_editor(self, true);
+        g_clear_pointer(&self->last_edit_anchor_block_id, g_free);
+        restore_selected_block(self, resize_id);
+      }
+      g_free(self->press_block);
+      self->press_block = g_strdup(resize_id);
+      self->resizing = true;
+      self->press_x = start_x;
+      self->press_y = start_y;
+      self->press_committed_editor = was_editing;
+      resize_press = true;
+      g_free(resize_id);
+    }
+  }
+  if (self->editor_active && self->editor_composed_preview) {
+    ensure_layout(self);
+    FPoint world = pointer_world(self, start_x, start_y);
+    FBlockBox *hit = f_layout_hit_test(self->layout, world);
+    if (hit != NULL && self->editing_id != NULL &&
+        strcmp(hit->id, self->editing_id) == 0) {
+      guint32 paragraph = 0;
+      guint64 byte_offset = 0;
+      if (canvas_text_hit_test(self, start_x, start_y, &paragraph,
+                               &byte_offset)) {
+        f_editor_begin_composed_selection(self->editor, paragraph,
+                                          byte_offset);
+        self->editor_selecting_text = true;
+        self->dragging = true;
+        self->drag_moved = false;
+        self->press_x = start_x;
+        self->press_y = start_y;
+        gtk_gesture_set_state(GTK_GESTURE(gesture),
+                              GTK_EVENT_SEQUENCE_CLAIMED);
+        return;
+      }
+    }
+  }
   if (self->marquee) {
     return;
   }
@@ -1810,7 +2722,7 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
    * start (same block, same point). A stale press_block left by an earlier
    * simple click must not suppress deriving this press. */
   bool need_derive = self->press_block == NULL;
-  if (!need_derive && !self->marquee) {
+  if (!need_derive && !self->marquee && !resize_press) {
     ensure_layout(self);
     FPoint probe = pointer_world(self, start_x, start_y);
     FBlockBox *probe_hit = f_layout_hit_test(self->layout, probe);
@@ -1884,7 +2796,31 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
       continue;
     }
     FPlacement *origin = g_new0(FPlacement, 1);
-    *origin = f_placement_copy(&block->placement);
+    FBlockBox *box = self->layout != NULL
+                         ? g_hash_table_lookup(self->layout->by_id, key)
+                         : NULL;
+    if (box != NULL && box->composed_object && block->has_composition) {
+      *origin = f_placement_free(
+          block->composition.x, block->composition.y,
+          block->composition.width, block->composition.height);
+      if (is_float_composition(block)) {
+        FBlock *anchor = lookup_block(self, block->composition.anchor.block_id);
+        if (anchor != NULL) {
+          FRect anchor_rect = f_layout_rect(self->layout, anchor->id);
+          origin->x = block->composition.mode == F_COMPOSITION_FLOAT_LEFT
+                          ? box->rect.x - anchor_rect.x
+                          : box->rect.x -
+                                (f_rect_right(anchor_rect) - box->rect.w);
+          origin->y = box->rect.y - anchor_rect.y -
+                      composition_anchor_offset(
+                          block, anchor, self->layout->flow_width, self);
+        }
+        origin->w = box->rect.w;
+        origin->h = box->rect.h;
+      }
+    } else {
+      *origin = f_placement_copy(&block->placement);
+    }
     g_hash_table_insert(self->drag_origins, g_strdup(key), origin);
   }
   /* Group resize: snapshot laid-out rects (flow members included) so the
@@ -1909,6 +2845,19 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
 
 static void drag_update(GtkGestureDrag *gesture, double offset_x,
                         double offset_y, FCanvas *self) {
+  if (self->editor_selecting_text) {
+    double x = self->press_x + offset_x;
+    double y = self->press_y + offset_y;
+    guint32 paragraph = 0;
+    guint64 byte_offset = 0;
+    if (canvas_text_hit_test(self, x, y, &paragraph, &byte_offset)) {
+      f_editor_update_composed_selection(self->editor, paragraph,
+                                         byte_offset);
+      self->drag_moved = true;
+      f_canvas_queue_draw(self);
+    }
+    return;
+  }
   if (self->editor_active) {
     return;
   }
@@ -1974,6 +2923,9 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       member->placement = f_placement_free(
           b0.x + (r0->x - b0.x) * sx, b0.y + (r0->y - b0.y) * sy,
           MAX(MIN_FREE_W, r0->w * sx), MAX(MIN_FREE_H, r0->h * sy));
+      if (member->kind == F_BLOCK_TEXT) {
+        measure_cache_clear_block(self, member->id);
+      }
     }
     self->layout_dirty = true;
     f_canvas_queue_draw(self);
@@ -1984,10 +2936,41 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
                                              self->press_block);
     FBlock *block = lookup_block(self, self->press_block);
     if (origin != NULL && block != NULL &&
-        block->placement.kind == F_PLACEMENT_FREE) {
+        (is_float_composition(block) || is_anchored_full_width(block))) {
+      block->composition.width = is_anchored_full_width(block)
+                                     ? self->layout->flow_width
+                                     : MAX(80.0, origin->w + dx);
+      double height = MAX(48.0, origin->h + dy);
+      double region_top = 0.0;
+      double region_bottom = 0.0;
+      if (fixed_document_flow_bounds(self, &region_top, &region_bottom)) {
+        ensure_layout(self);
+        FRect rect = f_layout_rect(self->layout, block->id);
+        double minimum_height =
+            block->composition.min_height > 0.0
+                ? block->composition.min_height
+                : 48.0;
+        double available_height = region_bottom - rect.y;
+        if (available_height >= minimum_height) {
+          height = MIN(height, available_height);
+        } else {
+          height = origin->h;
+        }
+      }
+      block->composition.height = height;
+      self->layout_dirty = true;
+      if (is_float_composition(block)) {
+        measure_cache_clear_block(self, block->composition.anchor.block_id);
+      }
+      f_canvas_queue_draw(self);
+    } else if (origin != NULL && block != NULL &&
+               block->placement.kind == F_PLACEMENT_FREE) {
       block->placement.w = MAX(MIN_FREE_W, origin->w + dx);
       block->placement.h = MAX(MIN_FREE_H, origin->h + dy);
       self->layout_dirty = true;
+      if (block->kind == F_BLOCK_TEXT) {
+        measure_cache_clear_block(self, block->id);
+      }
       f_canvas_queue_draw(self);
     }
     return;
@@ -2006,6 +2989,78 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
     FPlacement *origin = value;
     FBlock *block = lookup_block(self, key);
     if (block == NULL) {
+      continue;
+    }
+    if (is_float_composition(block)) {
+      FRect current = f_layout_rect(self->layout, key);
+      FBlock *anchor = lookup_block(self, block->composition.anchor.block_id);
+      if (anchor == NULL) {
+        continue;
+      }
+      FRect anchor_rect = f_layout_rect(self->layout, anchor->id);
+      double current_visual_offset =
+          block->composition.mode == F_COMPOSITION_FLOAT_LEFT
+              ? current.x - anchor_rect.x
+              : current.x - (f_rect_right(anchor_rect) - current.w);
+      double max_offset = MAX(anchor_rect.w - current.w, 0.0);
+      double target_x = origin->x + dx;
+      target_x = block->composition.mode == F_COMPOSITION_FLOAT_LEFT
+                     ? CLAMP(target_x, 0.0, max_offset)
+                     : CLAMP(target_x, -max_offset, 0.0);
+      double target_y = origin->y + dy;
+      double current_y_offset =
+          current.y - anchor_rect.y -
+          composition_anchor_offset(block, anchor, self->layout->flow_width,
+                                    self);
+      double region_top = 0.0;
+      double region_bottom = 0.0;
+      if (fixed_document_flow_bounds(self, &region_top, &region_bottom)) {
+        double anchor_base_y =
+            anchor_rect.y +
+            composition_anchor_offset(block, anchor, self->layout->flow_width,
+                                      self);
+        target_y = f_composition_clamp_float_y(
+            target_y, anchor_base_y, current.h, region_top, region_bottom);
+      }
+      double proposed_x = current.x + target_x - current_visual_offset;
+      double proposed_y = current.y + target_y - current_y_offset;
+      FRect moved = f_rect(proposed_x, proposed_y, current.w, current.h);
+      if (self->snap) {
+        moved = f_snap_rect(moved, others, other_count, threshold);
+      }
+      double snapped_x = target_x + moved.x - proposed_x;
+      block->composition.x = block->composition.mode == F_COMPOSITION_FLOAT_LEFT
+                                 ? CLAMP(snapped_x, 0.0, max_offset)
+                                 : CLAMP(snapped_x, -max_offset, 0.0);
+      block->composition.y = target_y + moved.y - proposed_y;
+      measure_cache_clear_block(self, anchor->id);
+      continue;
+    }
+    if (is_anchored_full_width(block)) {
+      FRect current = f_layout_rect(self->layout, key);
+      double x = current.x + dx;
+      double y = current.y + dy;
+      if (self->snap) {
+        FRect moved = f_snap_rect(f_rect(x, y, current.w, current.h), others,
+                                  other_count, threshold);
+        x = moved.x;
+        y = moved.y;
+      }
+      g_free(block->composition.anchor.block_id);
+      block->composition.anchor.block_id = NULL;
+      if (block->composition.anchor.extra != NULL) {
+        json_object_put(block->composition.anchor.extra);
+      }
+      block->composition.anchor.extra = NULL;
+      block->composition.has_anchor = false;
+      block->composition.mode = F_COMPOSITION_FREE;
+      block->composition.position = F_COMPOSITION_ABSOLUTE;
+      block->composition.x = x;
+      block->composition.y = y;
+      block->composition.width = current.w;
+      block->composition.height = current.h;
+      f_placement_clear(&block->placement);
+      block->placement = f_placement_free(x, y, current.w, current.h);
       continue;
     }
     if (block->placement.kind == F_PLACEMENT_FLOW) {
@@ -2030,6 +3085,23 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
 
 static void drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
                      FCanvas *self) {
+  if (self->editor_selecting_text) {
+    double x = self->press_x + offset_x;
+    double y = self->press_y + offset_y;
+    guint32 paragraph = 0;
+    guint64 byte_offset = 0;
+    if (canvas_text_hit_test(self, x, y, &paragraph, &byte_offset)) {
+      f_editor_update_composed_selection(self->editor, paragraph,
+                                         byte_offset);
+    }
+    f_editor_end_composed_selection(self->editor);
+    self->editor_selecting_text = false;
+    self->dragging = false;
+    self->drag_moved = false;
+    f_editor_grab_focus(self->editor);
+    f_canvas_queue_draw(self);
+    return;
+  }
   if (self->marquee) {
     self->marquee = false;
     if (self->marquee_rect.w > 2 || self->marquee_rect.h > 2) {
@@ -2049,7 +3121,6 @@ static void drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
     self->panning = false;
   }
   if (self->dragging && self->drag_moved) {
-    measure_cache_clear(self);
     g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
   }
   self->dragging = false;
@@ -2199,7 +3270,8 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
     return TRUE;
   }
   if (ctrl && keyval == GDK_KEY_v) {
-    g_signal_emit(self, signals[SIGNAL_PASTE], 0);
+    GdkClipboard *clipboard = gtk_widget_get_clipboard(self->drawing);
+    g_signal_emit(self, signals[SIGNAL_PASTE], 0, clipboard);
     return TRUE;
   }
   if (ctrl && keyval == GDK_KEY_a) {
@@ -2260,6 +3332,25 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
   return FALSE;
 }
 
+static gboolean on_editor_navigation_key_pressed(
+    GtkEventControllerKey *controller, guint keyval, guint keycode,
+    GdkModifierType state, FCanvas *self) {
+  (void)controller;
+  (void)keycode;
+  if (!self->editor_active || (state & GDK_CONTROL_MASK) == 0) {
+    return FALSE;
+  }
+  if (keyval == GDK_KEY_c || keyval == GDK_KEY_C) {
+    return f_editor_copy_selection(self->editor);
+  }
+  if (keyval == GDK_KEY_Home || keyval == GDK_KEY_End) {
+    return f_editor_move_cursor_to_boundary(
+        self->editor, keyval == GDK_KEY_End,
+        (state & GDK_SHIFT_MASK) != 0);
+  }
+  return FALSE;
+}
+
 static void on_key_released(GtkEventControllerKey *controller, guint keyval,
                             guint keycode, GdkModifierType state,
                             FCanvas *self) {
@@ -2276,6 +3367,7 @@ FCanvas *f_canvas_new(void) {
 
 void f_canvas_set_note(FCanvas *canvas, FNote *note) {
   commit_editor(canvas, true);
+  g_clear_pointer(&canvas->last_edit_anchor_block_id, g_free);
   f_canvas_close_web(canvas);
   canvas->debug_printed = false;
   canvas->startup_reported = false;
@@ -2294,6 +3386,58 @@ void f_canvas_set_note(FCanvas *canvas, FNote *note) {
 
 FNote *f_canvas_get_note(FCanvas *canvas) {
   return canvas->note;
+}
+
+static size_t text_content_word_count(const FTextContent *content) {
+  if (content == NULL || content->paragraphs == NULL) {
+    return 0;
+  }
+  GString *text = g_string_new(NULL);
+  for (guint i = 0; i < content->paragraphs->len; i++) {
+    if (i > 0) {
+      g_string_append_c(text, '\n');
+    }
+    char *paragraph =
+        f_paragraph_plain_text(g_ptr_array_index(content->paragraphs, i));
+    g_string_append(text, paragraph);
+    g_free(paragraph);
+  }
+  size_t count = f_word_count(text->str);
+  g_string_free(text, TRUE);
+  return count;
+}
+
+size_t f_canvas_word_count(FCanvas *canvas) {
+  if (canvas == NULL || canvas->note == NULL) {
+    return 0;
+  }
+  if (canvas->editor_active && canvas->editing_id != NULL) {
+    FBlock *block = lookup_block(canvas, canvas->editing_id);
+    if (block != NULL && block->kind == F_BLOCK_TEXT) {
+      size_t current_words = f_editor_word_count(canvas->editor);
+      size_t base_words = canvas->editor_word_count_base;
+      size_t original_words = canvas->editor_original_block_words;
+      return base_words >= original_words
+                 ? base_words - original_words + current_words
+                 : current_words;
+    }
+  }
+  return f_note_word_count(canvas->note);
+}
+
+void f_canvas_rebase_editor_word_count(FCanvas *canvas) {
+  if (canvas == NULL || canvas->note == NULL || !canvas->editor_active ||
+      canvas->editing_id == NULL) {
+    return;
+  }
+  FBlock *block = lookup_block(canvas, canvas->editing_id);
+  if (block == NULL || block->kind != F_BLOCK_TEXT) {
+    return;
+  }
+  canvas->editor_word_count_base = f_note_word_count(canvas->note);
+  canvas->editor_original_block_words =
+      text_content_word_count(&block->content.text);
+  g_signal_emit(canvas, signals[SIGNAL_CONTENT_PREVIEW_CHANGED], 0);
 }
 
 void f_canvas_set_theme(FCanvas *canvas, FTheme theme) {
@@ -2690,9 +3834,11 @@ static void f_canvas_dispose(GObject *object) {
     f_layout_free(self->layout);
     self->layout = NULL;
   }
+  clear_editor_anchor_marks(self, false);
   g_clear_pointer(&self->block_map, g_hash_table_unref);
   g_clear_pointer(&self->selected, g_hash_table_unref);
   g_clear_pointer(&self->measure_cache, g_hash_table_unref);
+  g_clear_pointer(&self->editor_anchor_marks, g_hash_table_unref);
   g_clear_pointer(&self->image_cache, g_hash_table_unref);
   if (self->image_order != NULL) {
     g_queue_free_full(self->image_order, g_free);
@@ -2704,6 +3850,7 @@ static void f_canvas_dispose(GObject *object) {
   g_clear_pointer(&self->drag_origins, g_hash_table_unref);
   g_clear_pointer(&self->drag_rects, g_hash_table_unref);
   g_clear_pointer(&self->editing_id, g_free);
+  g_clear_pointer(&self->last_edit_anchor_block_id, g_free);
   g_clear_pointer(&self->pre_edit_selection, g_ptr_array_unref);
   g_clear_pointer(&self->press_block, g_free);
   if (self->a11y_idle != 0) {
@@ -2724,6 +3871,9 @@ static void f_canvas_class_init(FCanvasClass *klass) {
   signals[SIGNAL_CHANGED] = g_signal_new(
       "changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
       G_TYPE_NONE, 0);
+  signals[SIGNAL_CONTENT_PREVIEW_CHANGED] = g_signal_new(
+      "content-preview-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+      0, NULL, NULL, NULL, G_TYPE_NONE, 0);
   signals[SIGNAL_SELECTION_CHANGED] = g_signal_new(
       "selection-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
       NULL, NULL, G_TYPE_NONE, 0);
@@ -2738,7 +3888,7 @@ static void f_canvas_class_init(FCanvasClass *klass) {
       NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
   signals[SIGNAL_PASTE] = g_signal_new(
       "paste", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
-      G_TYPE_NONE, 0);
+      G_TYPE_NONE, 1, GDK_TYPE_CLIPBOARD);
   signals[SIGNAL_OPEN_WEB] = g_signal_new(
       "open-web", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
       NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
@@ -2894,6 +4044,8 @@ static void f_canvas_init(FCanvas *self) {
   self->block_map = g_hash_table_new(g_str_hash, g_str_equal);
   self->measure_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                               g_free);
+  self->editor_anchor_marks =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   self->image_cache = g_hash_table_new_full(
       g_str_hash, g_str_equal, g_free, (GDestroyNotify)cairo_surface_destroy);
   self->image_order = g_queue_new();
@@ -2925,10 +4077,22 @@ static void f_canvas_init(FCanvas *self) {
   gtk_overlay_set_child(GTK_OVERLAY(self->overlay), self->drawing);
 
   self->editor = f_editor_new(editor_done, self);
+  f_editor_set_changed_callback(self->editor, editor_buffer_changed, self);
+  f_editor_set_cursor_changed_callback(self->editor, editor_cursor_changed,
+                                        self);
+  f_editor_set_paste_callback(self->editor, editor_paste_requested, self);
   GtkWidget *editor_widget = f_editor_widget(self->editor);
+  GtkWidget *editor_toolbar = f_editor_toolbar_widget(self->editor);
   gtk_widget_set_halign(editor_widget, GTK_ALIGN_START);
   gtk_widget_set_valign(editor_widget, GTK_ALIGN_START);
+  gtk_widget_set_halign(editor_toolbar, GTK_ALIGN_START);
+  gtk_widget_set_valign(editor_toolbar, GTK_ALIGN_START);
+  gtk_widget_set_hexpand(editor_toolbar, FALSE);
+  gtk_widget_set_vexpand(editor_toolbar, FALSE);
   gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), editor_widget);
+  gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), editor_toolbar);
+  gtk_widget_set_halign(editor_toolbar, GTK_ALIGN_START);
+  gtk_widget_set_valign(editor_toolbar, GTK_ALIGN_START);
 
   self->a11y_list = gtk_list_box_new();
   gtk_widget_set_can_target(self->a11y_list, FALSE);
@@ -2973,4 +4137,10 @@ static void f_canvas_init(FCanvas *self) {
   g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);
   g_signal_connect(keys, "key-released", G_CALLBACK(on_key_released), self);
   gtk_widget_add_controller(self->drawing, keys);
+
+  GtkEventController *editor_keys = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(editor_keys, GTK_PHASE_CAPTURE);
+  g_signal_connect(editor_keys, "key-pressed",
+                   G_CALLBACK(on_editor_navigation_key_pressed), self);
+  gtk_widget_add_controller(GTK_WIDGET(self), editor_keys);
 }

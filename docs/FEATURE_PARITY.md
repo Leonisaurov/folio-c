@@ -102,7 +102,7 @@ documentado).
 | Tabla (render) | CI | Hecho | Rejilla + celdas |
 | Tabla (edición) | CI | Parcial | Solo lectura en el lienzo; editor de tabla pendiente |
 | Imagen: mostrar | CI | Hecho | Carga diferida, caché LRU con límite de 64 MB |
-| Imagen: importar / pegar / arrastrar | CI | Parcial | Importación por diálogo + arrastrar y soltar; pegar imagen pendiente |
+| Imagen: importar / pegar / arrastrar | CI | Parcial | Importación, Ctrl+V de textura/archivos y DnD llegan al canvas; falta validar el selector de archivos dentro de la E2E enriquecida |
 | Audio/vídeo/file: tarjeta y apertura externa | CI | Parcial | Se dibujan y abren externamente; reproducción integrada pendiente |
 | Tarjeta web | CI | Hecho | Título, URL, descripción, doble clic |
 | Vista web viva | CI (feature `webkit`) | Hecho | WebKitGTK 6.0 embebido, se libera al cerrar/cambiar de nota |
@@ -175,8 +175,8 @@ documentado).
 | Pruebas unitarias | CI | Hecho | 5 suites, GLib `g_test` |
 | Pruebas de integración | CI | Hecho | Bóveda, cifrado compatible, plugins C/Lua |
 | Pruebas gráficas end-to-end | CI | Hecho | `tests/e2e/run.sh` sobre Xvfb: edición, autosave, preferencias, cierre ordenado |
-| Pruebas visuales automatizadas | CI | Parcial | Capturas Xvfb verificadas (no negras), metadatos, hash y revisión por Junie; comparación perceptual pendiente |
-| Revisión visual por agente con visión (Junie) | No existía | Bloqueado | No hay binario `junie` en el entorno (ver `VISUAL_REVIEW.md`) |
+| Pruebas visuales automatizadas | CI | Parcial | Capturas Xvfb individuales, hashes y GIFs reales; comparación perceptual de este hito pendiente |
+| Revisión visual por agente con visión (Junie) | No existía | Parcial | Informe independiente `artifacts/reviews/junie-folio-2-image-final-2026-12-12.json`; COD-01/02/03 se contrastaron/corrigieron después, falta re-auditar esos cambios y probar multi-float |
 | Pruebas adversariales | `chaos.sh`, `security.sh` | Parcial | Mutaciones JSON, entradas hostiles, plugins rotos, Lua infinito; pendiente kill -9 durante guardado |
 | Empaquetado (deb/pacman/flatpak) | PI | Hecho | `meson install` (binario, host, .desktop, icono, man); `tools/package.sh` genera el `.deb` (verificado) y `packaging/arch/PKGBUILD` el de Arch |
 
@@ -245,15 +245,46 @@ implica que las capacidades pendientes existan en la aplicación.
 
 | Capacidad Folio 2.0 | Estado | Evidencia y límite |
 |---|---|---|
-| Contrato común de composición por bloque | Parcial | `FComposition` está validado y persiste modos/anclajes, pero aún no gobierna imágenes ni exclusiones en el canvas |
+| Contrato común de composición por bloque | Parcial | `FComposition` gobierna imágenes ancladas en flujo, ancho completo, floats laterales y libre; dibujos/web/plugins aún no usan el mismo motor |
 | Región inicial interactiva | Parcial | Nota nueva con región persistente; se renderiza/encuadra y `Ancho −/+` provoca reflujo y sobrevive a reabrir; falta multi-región |
-| Geometría de línea frente a objetos | Parcial | El compositor mide sin exclusiones y Cairo dibuja con Pango equivalente; API de fragmentación resta regiones, aún sin objetos de UI conectados |
-| Texto Unicode/Pango en fragmentos | Parcial | El renderer usa shaping Pango; el editor conserva `GtkTextView` nativo y escala alineada; bidi mixto entre fragmentos pendiente |
-| Mapeo caret/selección | Parcial | El cursor/selección de edición sigue siendo GTK; API de composición tiene pruebas, pero aún no gobierna edición con exclusiones |
-| Ajuste real de imagen en el documento | Pendiente | Falta anclar/renderizar la imagen y compartir exactamente el mismo layout en edición |
-| Continuidad teclado/portapapeles/deshacer | Pendiente | La UI actual conserva el editor anterior por bloques; falta un flujo lógico único |
+| Geometría de línea frente a objetos | Parcial | Las exclusiones de imagen se consumen al medir y dibujar; hit-test y fragmentos también se usan durante la edición |
+| Texto Unicode/Pango en fragmentos | Parcial | `GtkTextView` conserva Unicode/IME; Pango dibuja la vista compuesta; bidi mixto entre fragmentos sigue pendiente |
+| Mapeo caret/selección | Parcial | Caret, selección visual y clicks usan offsets UTF-8 de fragmentos; `GtkTextMark` mantiene anclajes al editar; faltan escenarios bidi/IME extremos |
+| Ajuste real de imagen en el documento | Parcial | E2E Xvfb: pegar en caret, izquierda/derecha, ancho completo, resize/move y persistencia con reflujo visible |
+| Continuidad teclado/portapapeles/deshacer | Parcial | El buffer GTK permanece único; texto antes/después, selección y edición durante el float probados; falta cobertura amplia de undo/redo y selección entre bloques |
 | Compatibilidad Rust 1.0.2 con campos nuevos | Pendiente | Aún no se ejecutó lector-escritor Rust sobre copias de fixtures sintéticos |
-| Capturas/interacciones de Folio 2.0 | Parcial | `artifacts/visual/region-integration/`: escritura real, ancho anterior/posterior, estados y reapertura, más `region-width-reflow.gif`; falta demo de objetos flotantes y auditoría visual externa |
+| Capturas/interacciones de Folio 2.0 | Parcial | `artifacts/visual/region-integration/`: floats, ancho completo, selección, resize/move, persistencia y GIFs reales; quedan demos heterogéneas y auditoría adversarial independiente |
 
 La cola completa y sus puertas de aceptación se conserva en
 `docs/FOLIO_2_0_ROADMAP.md`.
+
+## Actualización Folio 2.0: imagen y edición continua (2026-12-12)
+
+Esta sección prevalece sobre la actualización del 2026-12-11 para los
+componentes de composición y edición.
+
+| Capacidad | Estado | Evidencia y límite |
+|---|---|---|
+| Imagen pegada en caret de texto | Parcial | Ctrl+V desde GDK crea bloque con referencia a bloque/párrafo/offset; el `GtkTextMark` sigue inserciones y saltos de línea |
+| Reflujo al editar | Parcial | Pango comparte exclusiones entre medición, dibujo, caret, selección y hit-test; texto sigue fluyendo mientras el objeto se mueve |
+| Modos de imagen | Parcial | UI contextual con flujo, ancho completo, flotante a ambos lados y libre; el ancho de región refluye |
+| Persistencia de geometría/anclaje | Hecho en C | E2E real guarda/cierra/reabre; referencias de anclaje se actualizan antes de commit y se convierten en libres al borrar el ancla |
+| Validación de suites | Hecho | `20/20` release y `20/20` ASan/UBSan; `detect_leaks=0` por bloqueo conocido de LeakSanitizer/`ptrace` |
+| Rendimiento de composición | Parcial / no cumple objetivo interactivo | Para `6000 B` y dos exclusiones (30 reconstrucciones aisladas), p50/p95/p99: `111/209/320 ms` release y `140/481/655 ms` ASan/UBSan; frames hacia Cairo p95 `7.479 ms` (222 muestras). No se midió input-to-display ni comparación equivalente con `v1.0.2` |
+| Revisión adversarial Junie de imagen | Parcial | Resultado final válido y 13 capturas inspeccionadas; informe identifica límites de región fija, anclajes previos y coste de mover caret. Follow-up local documentado; falta re-auditar fixes y multi-float E2E |
+
+## Actualización Folio 2.0 (2026-12-14)
+
+Prevalece sobre las filas anteriores solo en las funcionalidades indicadas; no
+convierte el motor experimental en equivalente completo del original.
+
+| Capacidad | Estado actual | Evidencia y límite |
+|---|---|---|
+| Composición Pango estable al zoom | Hecho en la ruta probada | Draw/measure usan la misma métrica en coordenadas del documento; `test_composition` compara líneas y fast path de layout compartido a zoom 80.4%; faltan bidi mixto, otros DPI y benchmark comparable |
+| Edición/selección continua alrededor de imagen | Parcial | Un GtkTextBuffer, selección real, copy externo y paste; el texto copiado se compara con el sufijo persistido. Falta rich clipboard, emoji/combining, IME extremo y varios objetos |
+| Copia y navegación al mover imagen | Hecho en E2E sintética | Click reubica cursor compuesto, `Ctrl+Home/End` funciona en el buffer y se persiste un sentinel antes del párrafo; no sustituye pruebas de accesibilidad/AT-SPI |
+| Portapapeles de imágenes | Hecho en proveedor probado | Textura GDK y bytes `image/png` MIME insertan imagen anclada y sobreviven a reopen; en este GDK el MIME se presenta también como `GDK_TYPE_TEXTURE`; DnD y selector de archivos no se probaron en la misma demo |
+| Geometría y round-trip de imagen | Hecho en la demo de imagen | Mover, redimensionar, floats laterales, full-width, anchura de región y cierre/reapertura; el formato sigue siendo experimental |
+| Auditoría visual de la demo | Parcial | Junie revisó 3 capturas finales; clipping y duplicación se refutaron con evidencia, y el posible solapamiento se contrastó con la caja/exclusión. No es auditoría completa de ergonomía ni de seguridad |
+| Múltiples regiones, layouts heterogéneos y plugins dentro del flujo | Pendiente | Solo hay una región interactiva; ver `FOLIO_2_0_ROADMAP.md` y `FOLIO_2_0_HANDOFF.md` |
+| Suites | Hecho para builds probados | Release `21/21`, ASan/UBSan `21/21`; LeakSanitizer no ejecutado por `ptrace` |

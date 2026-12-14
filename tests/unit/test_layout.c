@@ -17,6 +17,86 @@ static double measure(const FBlock *block, double width, gpointer user_data) {
   }
 }
 
+static double measure_anchor_overlap(const FBlock *block, double width,
+                                     gpointer user_data) {
+  if (g_strcmp0(block->id, user_data) == 0) {
+    return 120.0;
+  }
+  return measure(block, width, NULL);
+}
+
+static bool index_array_contains(const GArray *indices, guint target) {
+  for (guint i = 0; i < indices->len; i++) {
+    if (g_array_index(indices, guint, i) == target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void test_spatial_grid_large_and_saturated_geometry(void) {
+  FSpatialGrid *grid = f_spatial_grid_new(512.0);
+  GArray *indices = g_array_new(FALSE, FALSE, sizeof(guint));
+  FRect huge = f_rect(0.0, 0.0, 512.0 * 5000.0, 120.0);
+  f_spatial_grid_insert(grid, 41, huge);
+  f_spatial_grid_query(grid, f_rect(512.0 * 4500.0, 10.0, 8.0, 8.0),
+                       indices);
+  g_assert_true(index_array_contains(indices, 41));
+  g_array_set_size(indices, 0);
+  f_spatial_grid_query(grid, huge, indices);
+  g_assert_cmpuint(indices->len, ==, 1);
+  g_assert_cmpuint(g_array_index(indices, guint, 0), ==, 41);
+
+  f_spatial_grid_clear(grid);
+  g_array_set_size(indices, 0);
+  double saturated = (double)G_MAXINT32 * 512.0;
+  FRect edge = f_rect(saturated, saturated, 8.0, 8.0);
+  f_spatial_grid_insert(grid, 73, edge);
+  f_spatial_grid_query(grid, edge, indices);
+  g_assert_cmpuint(indices->len, ==, 1);
+  g_assert_cmpuint(g_array_index(indices, guint, 0), ==, 73);
+
+  g_array_unref(indices);
+  f_spatial_grid_free(grid);
+}
+
+static void test_composition_geometry_uses_shared_constraints(void) {
+  FBlock *image = f_block_new("image");
+  image->has_composition = true;
+  image->composition.mode = F_COMPOSITION_FLOAT_RIGHT;
+  image->composition.position = F_COMPOSITION_RELATIVE;
+  image->composition.has_anchor = true;
+  image->composition.width = 400.0;
+  image->composition.min_width = 200.0;
+  image->composition.max_width = 300.0;
+  image->composition.height = 50.0;
+  image->composition.min_height = 90.0;
+  image->composition.max_height = 100.0;
+
+  double width = f_composition_object_width(image, 500.0);
+  double height = f_composition_object_height(image, width, NULL, NULL);
+  g_assert_cmpfloat(width, ==, 300.0);
+  g_assert_cmpfloat(height, ==, 90.0);
+
+  FRect anchor = f_rect(10.0, 20.0, 500.0, 400.0);
+  image->composition.x = 1000.0;
+  g_assert_cmpfloat(f_composition_float_x(image, anchor), ==, 210.0);
+  image->composition.x = -1000.0;
+  g_assert_cmpfloat(f_composition_float_x(image, anchor), ==, 10.0);
+  image->composition.mode = F_COMPOSITION_FLOAT_LEFT;
+  image->composition.x = 1000.0;
+  g_assert_cmpfloat(f_composition_float_x(image, anchor), ==, 210.0);
+
+  g_assert_cmpfloat(f_composition_clamp_float_y(1000.0, 200.0, 80.0, 0.0,
+                                                400.0),
+                    ==, 120.0);
+  g_assert_cmpfloat(f_composition_clamp_float_y(-1000.0, 200.0, 80.0, 0.0,
+                                                400.0),
+                    ==, -200.0);
+
+  f_block_free(image);
+}
+
 static FNote *note_with_blocks(guint count) {
   FNote *note = f_note_new("");
   for (guint i = 0; i < count; i++) {
@@ -69,6 +149,131 @@ static void test_flow_options_reflow_at_region_origin_and_width(void) {
   g_assert_cmpfloat(flow_bbox.y, ==, 35.0);
   g_assert_cmpfloat(flow_bbox.w, ==, 400.0);
   g_assert_cmpfloat(f_rect_right(layout->bbox), >=, 280.0);
+  f_layout_free(layout);
+  f_note_free(note);
+}
+
+static void test_anchored_float_uses_anchor_geometry_without_flow_row(void) {
+  FNote *note = f_note_new("flotante");
+  FBlock *text = f_block_text("Texto alrededor de un objeto.");
+  FBlock *image = f_block_new("image");
+  FBlock *following = f_block_text("Continuación.");
+  image->has_composition = true;
+  image->composition.mode = F_COMPOSITION_FLOAT_RIGHT;
+  image->composition.position = F_COMPOSITION_RELATIVE;
+  image->composition.has_anchor = true;
+  image->composition.anchor.block_id = g_strdup(text->id);
+  image->composition.width = 120.0;
+  image->composition.height = 90.0;
+  g_ptr_array_add(note->blocks, text);
+  g_ptr_array_add(note->blocks, image);
+  g_ptr_array_add(note->blocks, following);
+
+  FFlowOptions options = f_flow_options_default();
+  options.left = -120.0;
+  options.top = 35.0;
+  options.flow_width = 400.0;
+  FLayout *layout =
+      f_layout_note_with(note, options, measure_anchor_overlap, text->id);
+  FRect text_rect = f_layout_rect(layout, text->id);
+  FRect image_rect = f_layout_rect(layout, image->id);
+  FRect following_rect = f_layout_rect(layout, following->id);
+
+  g_assert_cmpfloat(image_rect.x, ==, 160.0);
+  g_assert_cmpfloat(image_rect.y, ==, text_rect.y);
+  g_assert_cmpfloat(image_rect.w, ==, 120.0);
+  g_assert_cmpfloat(image_rect.h, ==, 90.0);
+  g_assert_cmpfloat(following_rect.y, ==,
+                    text_rect.y + text_rect.h + options.gap);
+  FBlockBox *hit = f_layout_hit_test(
+      layout, f_point(image_rect.x + image_rect.w / 2.0,
+                      image_rect.y + image_rect.h / 2.0));
+  g_assert_nonnull(hit);
+  g_assert_cmpstr(hit->id, ==, image->id);
+
+  f_layout_free(layout);
+
+  image->composition.x = 5000.0;
+  layout = f_layout_note_with(note, options, measure, NULL);
+  FRect clamped_right = f_layout_rect(layout, image->id);
+  text_rect = f_layout_rect(layout, text->id);
+  g_assert_cmpfloat(f_rect_right(clamped_right), ==,
+                    f_rect_right(text_rect));
+  f_layout_free(layout);
+
+  image->composition.mode = F_COMPOSITION_FLOAT_LEFT;
+  image->composition.x = -5000.0;
+  layout = f_layout_note_with(note, options, measure, NULL);
+  FRect clamped_left = f_layout_rect(layout, image->id);
+  text_rect = f_layout_rect(layout, text->id);
+  g_assert_cmpfloat(clamped_left.x, ==, text_rect.x);
+  f_layout_free(layout);
+
+  image->composition.mode = F_COMPOSITION_FLOAT_RIGHT;
+  image->composition.x = 0.0;
+  char *json = f_note_to_pretty_json(note);
+  GError *error = NULL;
+  FNote *restored = f_note_parse(json, -1, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(restored);
+  g_free(json);
+  FBlock *restored_image = g_ptr_array_index(restored->blocks, 1);
+  g_assert_cmpint(restored_image->composition.mode, ==,
+                  F_COMPOSITION_FLOAT_RIGHT);
+  g_assert_cmpstr(restored_image->composition.anchor.block_id, ==, text->id);
+  FLayout *restored_layout =
+      f_layout_note_with(restored, options, measure, NULL);
+  FRect restored_text_rect = f_layout_rect(restored_layout,
+                                           ((FBlock *)g_ptr_array_index(
+                                                restored->blocks, 0))->id);
+  FRect restored_image_rect =
+      f_layout_rect(restored_layout, restored_image->id);
+  g_assert_cmpfloat(restored_image_rect.w, ==, 120.0);
+  g_assert_cmpfloat(f_rect_right(restored_image_rect), ==,
+                    f_rect_right(restored_text_rect));
+  f_layout_free(restored_layout);
+  f_note_free(restored);
+  f_note_free(note);
+}
+
+static void test_anchored_full_width_composition_advances_document_flow(void) {
+  FNote *note = f_note_new("ancho completo");
+  FBlock *text = f_block_text("Texto anterior y posterior al objeto.");
+  FBlock *image = f_block_new("image");
+  FBlock *following = f_block_text("Siguiente bloque.");
+  image->has_composition = true;
+  image->composition.mode = F_COMPOSITION_FULL_WIDTH;
+  image->composition.position = F_COMPOSITION_RELATIVE;
+  image->composition.has_anchor = true;
+  image->composition.anchor.block_id = g_strdup(text->id);
+  image->composition.anchor.byte_offset = 12;
+  image->composition.width = 400.0;
+  image->composition.height = 90.0;
+  image->content.image.has_width = true;
+  image->content.image.width = 200.0;
+  image->content.image.has_height = true;
+  image->content.image.height = 100.0;
+  g_ptr_array_add(note->blocks, text);
+  g_ptr_array_add(note->blocks, image);
+  g_ptr_array_add(note->blocks, following);
+
+  FFlowOptions options = f_flow_options_default();
+  options.left = -120.0;
+  options.top = 35.0;
+  options.flow_width = 400.0;
+  FLayout *layout = f_layout_note_with(note, options, measure, NULL);
+  FRect text_rect = f_layout_rect(layout, text->id);
+  FRect image_rect = f_layout_rect(layout, image->id);
+  FRect following_rect = f_layout_rect(layout, following->id);
+
+  g_assert_cmpfloat(image_rect.x, ==, options.left);
+  g_assert_cmpfloat(image_rect.y, ==,
+                    text_rect.y + text_rect.h + options.gap);
+  g_assert_cmpfloat(image_rect.w, ==, options.flow_width);
+  g_assert_cmpfloat(image_rect.h, ==, 200.0);
+  g_assert_cmpfloat(following_rect.y, ==,
+                    image_rect.y + image_rect.h + options.gap);
+
   f_layout_free(layout);
   f_note_free(note);
 }
@@ -248,8 +453,16 @@ static void test_free_text_grows_to_fit_content(void) {
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/layout/flow-free", test_flow_stacks_and_free_keeps_position);
+  g_test_add_func("/layout/spatial-large-saturated",
+                  test_spatial_grid_large_and_saturated_geometry);
+  g_test_add_func("/layout/composition-shared-geometry",
+                  test_composition_geometry_uses_shared_constraints);
   g_test_add_func("/layout/region-origin-width",
                   test_flow_options_reflow_at_region_origin_and_width);
+  g_test_add_func("/layout/anchored-float-geometry",
+                  test_anchored_float_uses_anchor_geometry_without_flow_row);
+  g_test_add_func("/layout/anchored-full-width-flow",
+                  test_anchored_full_width_composition_advances_document_flow);
   g_test_add_func("/layout/bbox", test_bbox_contains_everything);
   g_test_add_func("/layout/hit-zoom", test_hit_testing_at_all_zooms);
   g_test_add_func("/layout/zoom-anchor", test_zoom_keeps_point_under_cursor);

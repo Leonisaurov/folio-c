@@ -843,6 +843,24 @@ static void test_note_byte_limit_is_checked_before_json_parse(void) {
   g_free(input);
 }
 
+static void test_image_without_caption_has_empty_safe_plain_text(void) {
+  FNote *note = f_note_new("");
+  FBlock *image = f_block_new("image");
+  g_free(image->content.image.caption);
+  image->content.image.caption = NULL;
+  g_ptr_array_add(note->blocks, image);
+
+  char *plain = f_note_plain_text(note);
+  g_assert_cmpstr(plain, ==, "");
+  g_assert_cmpuint(f_note_word_count(note), ==, 0);
+  char *title = f_note_display_title(note);
+  g_assert_cmpstr(title, ==, "Nota sin título");
+
+  g_free(plain);
+  g_free(title);
+  f_note_free(note);
+}
+
 static void test_invalid_json_reports_error(void) {
   GError *error = NULL;
   FNote *note = f_note_parse("{ no es json", -1, &error);
@@ -894,6 +912,8 @@ int main(int argc, char **argv) {
                   test_plugin_integer_height_roundtrips);
   g_test_add_func("/model/note-byte-limit",
                   test_note_byte_limit_is_checked_before_json_parse);
+  g_test_add_func("/model/image-without-caption",
+                  test_image_without_caption_has_empty_safe_plain_text);
   g_test_add_func("/model/invalid-json", test_invalid_json_reports_error);
   return g_test_run();
 }

@@ -4,6 +4,7 @@
 #include <pango/pangocairo.h>
 
 #include "core/model.h"
+#include "layout/layout.h"
 
 #define F_TEXT_BODY_SIZE 15.0
 #define F_TEXT_LINE_SPACING 4.0
@@ -16,6 +17,41 @@ double f_text_measure(PangoContext *context, const FTextContent *content,
  * cairo transform (zoom/pan). */
 void f_text_draw(cairo_t *cr, const FTextContent *content, double x, double y,
                  double width);
+
+/* Measure and draw one continuous text block around world-local exclusion
+ * rectangles. Exclusions use the text block's top-left as their origin. */
+double f_text_measure_composed(PangoContext *context,
+                               const FTextContent *content, double width,
+                               const FRect *exclusions,
+                               gsize exclusion_count, double margin);
+double f_paragraph_cursor_y(PangoContext *context,
+                            const FParagraph *paragraph, guint index,
+                            double width, guint64 byte_offset);
+double f_paragraph_measure_composed(PangoContext *context,
+                                    const FParagraph *paragraph, guint index,
+                                    double width, double start_y,
+                                    const FRect *exclusions,
+                                    gsize exclusion_count, double margin);
+double f_paragraph_cursor_y_composed(
+    PangoContext *context, const FParagraph *paragraph, guint index,
+    double width, double start_y, guint64 byte_offset,
+    const FRect *exclusions, gsize exclusion_count, double margin);
+void f_text_draw_composed(cairo_t *cr, const FTextContent *content, double x,
+                          double y, double width, const FRect *exclusions,
+                          gsize exclusion_count, double margin);
+void f_text_draw_composed_editor(
+    cairo_t *cr, const FTextContent *content, double x, double y,
+    double width, const FRect *exclusions, gsize exclusion_count,
+    double margin, guint32 cursor_paragraph, guint64 cursor_byte_offset,
+    bool has_selection, guint32 selection_start_paragraph,
+    guint64 selection_start_byte, guint32 selection_end_paragraph,
+    guint64 selection_end_byte);
+bool f_text_hit_test_composed(PangoContext *context,
+                              const FTextContent *content, double width,
+                              const FRect *exclusions,
+                              gsize exclusion_count, double margin,
+                              double x, double y, guint32 *paragraph,
+                              guint64 *byte_offset);
 
 /* Single paragraph primitives shared by the canvas and the PDF exporter.
  * `index` is the paragraph position inside the block (ordered-list numbers).

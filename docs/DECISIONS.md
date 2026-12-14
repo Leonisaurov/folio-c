@@ -190,10 +190,13 @@ anclajes de texto identifican bloque, párrafo y offset de bytes UTF-8; la
 composición Pango devuelve rangos de texto que también alimentan caret y
 selección. Motivo: construir el fundamento del motor sin añadir excepciones
 por tipo de objeto ni reconstruir Folio completo. Consecuencia: el esquema
-permanece experimental en versión 1 y el motor aún no está conectado al
-canvas/editor. El round-trip C se prueba con fixtures sintéticos; no se afirma
-compatibilidad funcional con el Rust antiguo hasta probar lectura, edición y
-reescritura allí, sin abrir bóvedas personales. Véase `FOLIO_2_0_ROADMAP.md`.
+permanece experimental en versión 1. En ese checkpoint el motor aún no estaba
+conectado al canvas; desde el hito del 2026-12-12 se conectó la imagen como
+primer objeto y los tipos heterogéneos siguen pendientes. El round-trip C se
+prueba con fixtures sintéticos; no se afirma compatibilidad funcional con el
+Rust antiguo hasta probar lectura, edición y reescritura allí, sin abrir
+bóvedas personales. Véase
+`FOLIO_2_0_ROADMAP.md`.
 
 ## D-025 · Retención no destructiva del historial de notas
 2026-12-12. Los snapshots previos a cada guardado se conservan sin poda
@@ -203,4 +206,47 @@ prepararse o finalizarse, el guardado se aborta, y si la escritura falla se
 retira el snapshot de esa transacción. Consecuencia: el historial puede crecer
 con el tiempo; cualquier futura política de espacio debe ser explícita y
 recuperable, no borrar revisiones silenciosamente.
+
+## D-026 · Anclajes de composición siguen el caret GTK durante la edición
+2026-12-12. El offset persistente del ancla es UTF-8 bytes por párrafo; al abrir
+el texto anclado, Folio crea una `GtkTextMark` con gravedad dictada por
+`anchor.after`. Ediciones/splits mueven la marca y el commit guarda de nuevo su
+posición. Si se elimina el bloque ancla, un objeto no seleccionado se convierte
+en libre en su última caja; undo restaura la referencia completa. Motivo: las
+referencias por entero sin marca quedan obsoletas al insertar antes del objeto.
+La marca es temporal y no se serializa.
+
+## D-027 · Full-width conserva el tamaño flotante preferido
+2026-12-12. `FComposition.width` sigue guardando el tamaño preferido mientras
+`mode=FULL_WIDTH` distribuye la imagen al ancho actual de la región. Así volver
+a flotante restaura el tamaño redimensionado; la altura full-width de imágenes
+se calcula desde su proporción intrínseca. Los offsets horizontales de floats
+son desplazamientos firmados desde su lado y el layout los limita a los bordes
+de la región. Motivo: una modalidad temporal no debe destruir geometría ni
+permitir que el objeto reaparezca cortado al reabrir.
+
+## D-028 · Composición por palabra antes de dividir un término
+2026-12-12. La ruta con exclusiones elige primero límites de palabra Pango y
+reutiliza un layout de medida, en vez de volver a componer el sufijo completo
+en cada línea. Un token que no cabe en ningún fragmento espera al final del
+objeto; solo se permite corte por grafema cuando la línea no tiene exclusión y
+un término excede el ancho total. Motivo: no partir palabras arbitrariamente
+en los dos lados de una imagen.
+
+## D-029 · El zoom transforma la vista, no el layout Pango
+2026-12-14. Medición e hit-test usan un `PangoContext` en coordenadas del
+documento, y la matriz del contexto creado para el dibujo se normaliza a
+identidad; Cairo aplica el zoom al pintar. Motivo: a zoom `0.804`, un contexto
+con matriz de vista dibujaba `p=4` en tres líneas mientras el layout medía dos.
+Consecuencia: reescalar el canvas no cambia el reflujo; una regresión compara
+el número de líneas medido y dibujado después de reabrir.
+
+## D-030 · El canvas posiciona caret y navegación en el buffer compuesto
+2026-12-14. La vista `GtkTextView` conserva el buffer/IME, pero el canvas
+traduce los clicks mediante el hit-test de fragmentos y los offsets UTF-8; el
+cursor temporal se convierte de coordenadas widget a coordenadas buffer antes
+de colocar el iter. `Ctrl+Home/End` se resuelve en el controlador de captura del
+canvas, con extensión al mantener `Shift`. Motivo: ocultar la superficie
+rectangular del `GtkTextView` no debe perder caret ni navegación estándar.
+Consecuencia: los mismos offsets conducen escritura, selección y anclajes.
 

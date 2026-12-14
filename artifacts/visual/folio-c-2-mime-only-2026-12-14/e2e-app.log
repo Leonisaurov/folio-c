@@ -1,0 +1,18 @@
+MESA-EGL: warning: DRI3 error: Could not get DRI3 device
+MESA-EGL: warning: Ensure your X server supports DRI3 to get accelerated rendering
+
+(folio:79236): Gtk-WARNING **: 03:44:48.898: Unable to acquire session bus: Error spawning command line “dbus-launch --autolaunch=72f3f33d2c8bf01f068375a26b189e37 --binary-syntax --close-stderr”: Child process exited with code 1
+canvas: size=778x657 scale=0.947 offset=(-50.7,-325.8)
+  bd3c5760-f91e-489b-b6ec-1a54a5e1b563 flow=1 rect=(0,0 720x42) screen=(48,309)
+canvas: size=778x657 scale=0.888 offset=(-54.1,-321.9)
+  01a272a7-66a3-7c38-9b15-61b88ad8e0f5 flow=1 rect=(24,24 720x42) screen=(69,307)
+WARNING: Glycin running without sandbox. Bubblewrap (bwrap) doesn't work in the environment.
+text-measure p=0 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(28.0,28.0,68..74)
+text-measure p=1 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(88.0,28.0,51..90)
+text-measure p=2 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(148.0,28.0,45..92)
+text-measure p=0 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(28.0,28.0,68..74)
+text-measure p=1 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(88.0,28.0,51..90)
+text-measure p=2 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(148.0,28.0,45..92)
+text-draw p=0 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(28.0,28.0,68..74)
+text-draw p=1 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(88.0,28.0,51..90)
+text-draw p=2 lines=2 height=60.0 font=15.0 metrics=28.0 matrix=(1.000,1.000) last=(148.0,28.0,45..92)

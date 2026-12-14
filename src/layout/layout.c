@@ -122,6 +122,8 @@ typedef struct {
 struct FSpatialGrid {
   double cell_size;
   GHashTable *cells; /* int64 key -> FGridCell* */
+  GArray *overflow_indices; /* Rectangles spanning too many cells. */
+  GArray *all_indices;      /* Fallback for huge query rectangles. */
 };
 
 static gint64 grid_key(int32_t cx, int32_t cy) {
@@ -145,11 +147,21 @@ static void grid_cell_free(FGridCell *cell) {
   g_free(cell);
 }
 
+static bool grid_span_too_large(int32_t x0, int32_t y0, int32_t x1,
+                                int32_t y1) {
+  int64_t columns = (int64_t)x1 - (int64_t)x0 + 1;
+  int64_t rows = (int64_t)y1 - (int64_t)y0 + 1;
+  return columns <= 0 || rows <= 0 || columns > 4096 || rows > 4096 ||
+         columns > 4096 / rows;
+}
+
 FSpatialGrid *f_spatial_grid_new(double cell_size) {
   FSpatialGrid *grid = g_new0(FSpatialGrid, 1);
   grid->cell_size = cell_size > 1.0 ? cell_size : 512.0;
   grid->cells = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
                                      (GDestroyNotify)grid_cell_free);
+  grid->overflow_indices = g_array_new(FALSE, FALSE, sizeof(guint));
+  grid->all_indices = g_array_new(FALSE, FALSE, sizeof(guint));
   return grid;
 }
 
@@ -158,21 +170,22 @@ void f_spatial_grid_insert(FSpatialGrid *grid, guint index, FRect rect) {
     return;
   }
   if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.w) ||
-      !isfinite(rect.h)) {
+      !isfinite(rect.h) || rect.w < 0.0 || rect.h < 0.0 ||
+      !isfinite(f_rect_right(rect)) || !isfinite(f_rect_bottom(rect))) {
     return;
   }
+  g_array_append_val(grid->all_indices, index);
   int32_t x0 = grid_coord(rect.x, grid->cell_size);
   int32_t y0 = grid_coord(rect.y, grid->cell_size);
   int32_t x1 = grid_coord(f_rect_right(rect), grid->cell_size);
   int32_t y1 = grid_coord(f_rect_bottom(rect), grid->cell_size);
-  /* Guard against absurd spans: clamp the number of touched cells. */
-  if ((int64_t)x1 - x0 > 4096 || (int64_t)y1 - y0 > 4096) {
-    x1 = x0;
-    y1 = y0;
+  if (grid_span_too_large(x0, y0, x1, y1)) {
+    g_array_append_val(grid->overflow_indices, index);
+    return;
   }
-  for (int32_t cx = x0; cx <= x1; cx++) {
-    for (int32_t cy = y0; cy <= y1; cy++) {
-      gint64 key = grid_key(cx, cy);
+  for (int64_t cx = x0; cx <= (int64_t)x1; cx++) {
+    for (int64_t cy = y0; cy <= (int64_t)y1; cy++) {
+      gint64 key = grid_key((int32_t)cx, (int32_t)cy);
       FGridCell *cell = g_hash_table_lookup(grid->cells, &key);
       if (cell == NULL) {
         cell = g_new0(FGridCell, 1);
@@ -192,20 +205,24 @@ void f_spatial_grid_query(const FSpatialGrid *grid, FRect rect,
     return;
   }
   if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.w) ||
-      !isfinite(rect.h)) {
+      !isfinite(rect.h) || rect.w < 0.0 || rect.h < 0.0 ||
+      !isfinite(f_rect_right(rect)) || !isfinite(f_rect_bottom(rect))) {
     return;
   }
   int32_t x0 = grid_coord(rect.x, grid->cell_size);
   int32_t y0 = grid_coord(rect.y, grid->cell_size);
   int32_t x1 = grid_coord(f_rect_right(rect), grid->cell_size);
   int32_t y1 = grid_coord(f_rect_bottom(rect), grid->cell_size);
-  if ((int64_t)x1 - x0 > 4096 || (int64_t)y1 - y0 > 4096) {
-    x1 = x0;
-    y1 = y0;
+  if (grid_span_too_large(x0, y0, x1, y1)) {
+    for (guint i = 0; i < grid->all_indices->len; i++) {
+      guint index = g_array_index(grid->all_indices, guint, i);
+      g_array_append_val(out_indices, index);
+    }
+    return;
   }
-  for (int32_t cx = x0; cx <= x1; cx++) {
-    for (int32_t cy = y0; cy <= y1; cy++) {
-      gint64 key = grid_key(cx, cy);
+  for (int64_t cx = x0; cx <= (int64_t)x1; cx++) {
+    for (int64_t cy = y0; cy <= (int64_t)y1; cy++) {
+      gint64 key = grid_key((int32_t)cx, (int32_t)cy);
       FGridCell *cell = g_hash_table_lookup(grid->cells, &key);
       if (cell == NULL) {
         continue;
@@ -216,11 +233,17 @@ void f_spatial_grid_query(const FSpatialGrid *grid, FRect rect,
       }
     }
   }
+  for (guint i = 0; i < grid->overflow_indices->len; i++) {
+    guint index = g_array_index(grid->overflow_indices, guint, i);
+    g_array_append_val(out_indices, index);
+  }
 }
 
 void f_spatial_grid_clear(FSpatialGrid *grid) {
   if (grid != NULL) {
     g_hash_table_remove_all(grid->cells);
+    g_array_set_size(grid->overflow_indices, 0);
+    g_array_set_size(grid->all_indices, 0);
   }
 }
 
@@ -229,6 +252,8 @@ void f_spatial_grid_free(FSpatialGrid *grid) {
     return;
   }
   g_hash_table_unref(grid->cells);
+  g_array_unref(grid->overflow_indices);
+  g_array_unref(grid->all_indices);
   g_free(grid);
 }
 
@@ -243,8 +268,100 @@ void f_block_box_free(FBlockBox *box) {
 }
 
 FFlowOptions f_flow_options_default(void) {
-  FFlowOptions options = {F_LAYOUT_DEFAULT_GAP, 0, 0, 0};
+  FFlowOptions options = {F_LAYOUT_DEFAULT_GAP, 0, 0, 0, NULL, NULL};
   return options;
+}
+
+static bool block_is_anchored_float(const FBlock *block) {
+  return block != NULL && block->has_composition &&
+         block->composition.has_anchor &&
+         (block->composition.mode == F_COMPOSITION_FLOAT_LEFT ||
+          block->composition.mode == F_COMPOSITION_FLOAT_RIGHT) &&
+         block->placement.kind == F_PLACEMENT_FLOW;
+}
+
+static bool block_is_anchored_full_width(const FBlock *block) {
+  return block != NULL && block->has_composition &&
+         block->composition.has_anchor &&
+         block->composition.mode == F_COMPOSITION_FULL_WIDTH &&
+         block->placement.kind == F_PLACEMENT_FLOW;
+}
+
+double f_composition_object_width(const FBlock *block, double flow_width) {
+  double width = block->composition.width;
+  if (!isfinite(width) || width <= 0.0) {
+    if (block->kind == F_BLOCK_IMAGE && block->content.image.has_width) {
+      width = block->content.image.width;
+    } else {
+      width = MIN(flow_width * 0.45, 320.0);
+    }
+  }
+  double minimum = isfinite(block->composition.min_width) &&
+                           block->composition.min_width > 0.0
+                       ? block->composition.min_width
+                       : 40.0;
+  double maximum = isfinite(block->composition.max_width) &&
+                           block->composition.max_width > 0.0
+                       ? block->composition.max_width
+                       : flow_width;
+  minimum = MIN(minimum, flow_width);
+  maximum = MAX(minimum, MIN(maximum, flow_width));
+  return CLAMP(width, minimum, maximum);
+}
+
+double f_composition_object_height(const FBlock *block, double width,
+                                   FMeasureFunc measure,
+                                   gpointer user_data) {
+  double height = block->composition.height;
+  if (block->composition.mode == F_COMPOSITION_FULL_WIDTH &&
+      block->kind == F_BLOCK_IMAGE && block->content.image.has_width &&
+      block->content.image.has_height && block->content.image.width > 0.0) {
+    height = width * block->content.image.height / block->content.image.width;
+  }
+  if (!isfinite(height) || height <= 0.0) {
+    if (block->kind == F_BLOCK_IMAGE && block->content.image.has_height) {
+      height = block->content.image.height;
+    } else {
+      height = measure == NULL ? 180.0 : measure(block, width, user_data);
+    }
+  }
+  double minimum = isfinite(block->composition.min_height) &&
+                           block->composition.min_height > 0.0
+                       ? block->composition.min_height
+                       : 40.0;
+  double maximum = isfinite(block->composition.max_height) &&
+                           block->composition.max_height > 0.0
+                       ? block->composition.max_height
+                       : 10000.0;
+  return CLAMP(height, minimum, maximum);
+}
+
+double f_composition_float_x(const FBlock *block, FRect anchor_rect) {
+  if (block == NULL || !block->has_composition) {
+    return anchor_rect.x;
+  }
+  double width = f_composition_object_width(block, anchor_rect.w);
+  double max_offset = MAX(anchor_rect.w - width, 0.0);
+  double offset = block->composition.mode == F_COMPOSITION_FLOAT_LEFT
+                      ? CLAMP(block->composition.x, 0.0, max_offset)
+                      : CLAMP(block->composition.x, -max_offset, 0.0);
+  return block->composition.mode == F_COMPOSITION_FLOAT_LEFT
+             ? anchor_rect.x + offset
+             : f_rect_right(anchor_rect) - width + offset;
+}
+
+double f_composition_clamp_float_y(double proposed_offset,
+                                   double anchor_base_y, double object_height,
+                                   double region_top, double region_bottom) {
+  if (!isfinite(proposed_offset) || !isfinite(anchor_base_y) ||
+      !isfinite(object_height) || !isfinite(region_top) ||
+      !isfinite(region_bottom) || object_height < 0.0 ||
+      region_bottom < region_top) {
+    return 0.0;
+  }
+  double minimum = region_top - anchor_base_y;
+  double maximum = region_bottom - anchor_base_y - object_height;
+  return maximum < minimum ? minimum : CLAMP(proposed_offset, minimum, maximum);
 }
 
 FLayout *f_layout_note(const FNote *note, FMeasureFunc measure,
@@ -267,8 +384,29 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
   FRect bbox = f_rect(0, 0, layout->flow_width, 0);
 
   if (note != NULL) {
+    GHashTable *full_width_by_anchor = g_hash_table_new_full(
+        g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+    for (guint i = 0; i < note->blocks->len; i++) {
+      FBlock *object = g_ptr_array_index(note->blocks, i);
+      if (!block_is_anchored_full_width(object) ||
+          object->composition.anchor.block_id == NULL) {
+        continue;
+      }
+      GPtrArray *objects = g_hash_table_lookup(
+          full_width_by_anchor, object->composition.anchor.block_id);
+      if (objects == NULL) {
+        objects = g_ptr_array_new();
+        g_hash_table_insert(full_width_by_anchor,
+                            object->composition.anchor.block_id, objects);
+      }
+      g_ptr_array_add(objects, object);
+    }
     for (guint i = 0; i < note->blocks->len; i++) {
       const FBlock *block = g_ptr_array_index(note->blocks, i);
+      if (block_is_anchored_float(block) ||
+          block_is_anchored_full_width(block)) {
+        continue;
+      }
       FRect rect;
       if (block->placement.kind == F_PLACEMENT_FREE) {
         rect = f_rect(block->placement.x, block->placement.y,
@@ -295,7 +433,119 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
       box->free = block->placement.kind == F_PLACEMENT_FREE;
       g_ptr_array_add(layout->boxes, box);
       g_hash_table_insert(layout->by_id, box->id, box);
-      f_spatial_grid_insert(layout->grid, i, rect);
+      f_spatial_grid_insert(layout->grid, layout->boxes->len - 1, rect);
+      bbox = any ? f_rect_union(bbox, rect) : rect;
+      any = true;
+      if (box->free) {
+        continue;
+      }
+      GPtrArray *objects = g_hash_table_lookup(full_width_by_anchor, block->id);
+      for (guint object_index = 0;
+           objects != NULL && object_index < objects->len; object_index++) {
+        const FBlock *object = g_ptr_array_index(objects, object_index);
+        double object_height =
+            f_composition_object_height(object, layout->flow_width, measure,
+                                        user_data);
+        FRect object_rect =
+            f_rect(options.left, y, layout->flow_width, object_height);
+        y += object_height + options.gap;
+        FBlockBox *object_box = g_new0(FBlockBox, 1);
+        object_box->id = g_strdup(object->id);
+        object_box->rect = object_rect;
+        object_box->z = object->composition.layer;
+        object_box->free = true;
+        object_box->composed_object = true;
+        g_ptr_array_add(layout->boxes, object_box);
+        g_hash_table_insert(layout->by_id, object_box->id, object_box);
+        f_spatial_grid_insert(layout->grid, layout->boxes->len - 1,
+                              object_rect);
+        bbox = f_rect_union(bbox, object_rect);
+      }
+    }
+    g_hash_table_unref(full_width_by_anchor);
+
+    /* Anchored floats are overlaid on their anchor block and do not consume a
+     * separate flow row. Their text exclusion is composed by the renderer. */
+    for (guint i = 0; i < note->blocks->len; i++) {
+      const FBlock *block = g_ptr_array_index(note->blocks, i);
+      if (!block_is_anchored_float(block)) {
+        continue;
+      }
+      FBlockBox *anchor = g_hash_table_lookup(
+          layout->by_id, block->composition.anchor.block_id);
+      FRect rect;
+      bool anchored = anchor != NULL && !anchor->free;
+      if (anchored) {
+        double width = f_composition_object_width(block, layout->flow_width);
+        double height =
+            f_composition_object_height(block, width, measure, user_data);
+        const FBlock *anchor_block = NULL;
+        for (guint anchor_index = 0; anchor_index < note->blocks->len;
+             anchor_index++) {
+          const FBlock *candidate =
+              g_ptr_array_index(note->blocks, anchor_index);
+          if (g_strcmp0(candidate->id,
+                        block->composition.anchor.block_id) == 0) {
+            anchor_block = candidate;
+            break;
+          }
+        }
+        double x = f_composition_float_x(block, anchor->rect);
+        double anchor_offset =
+            anchor_block != NULL && options.anchor_offset != NULL
+                ? options.anchor_offset(block, anchor_block,
+                                        layout->flow_width,
+                                        options.anchor_user_data)
+                : 0.0;
+        double object_y = anchor->rect.y + anchor_offset +
+                          block->composition.y;
+        if (block->composition.position == F_COMPOSITION_ABSOLUTE) {
+          x = block->composition.x;
+          object_y = block->composition.y;
+        }
+        rect = f_rect(x, object_y, width, height);
+      } else {
+        /* Missing anchors must not make content disappear. Degrade the object
+         * to a visible flow item until the anchor is repaired. */
+        double height = measure == NULL ? 24.0 : measure(block, layout->flow_width,
+                                                        user_data);
+        rect = f_rect(options.left, y, layout->flow_width, MAX(height, 1.0));
+        y += rect.h + options.gap;
+      }
+      FBlockBox *box = g_new0(FBlockBox, 1);
+      box->id = g_strdup(block->id);
+      box->rect = rect;
+      box->z = block->composition.layer;
+      box->free = true;
+      box->composed_object = anchored;
+      g_ptr_array_add(layout->boxes, box);
+      g_hash_table_insert(layout->by_id, box->id, box);
+      f_spatial_grid_insert(layout->grid, layout->boxes->len - 1, rect);
+      bbox = any ? f_rect_union(bbox, rect) : rect;
+      any = true;
+    }
+
+    /* If a full-width object's anchor cannot be placed in flow, retain it as
+     * a visible flow row rather than dropping it. */
+    for (guint i = 0; i < note->blocks->len; i++) {
+      const FBlock *block = g_ptr_array_index(note->blocks, i);
+      if (!block_is_anchored_full_width(block) ||
+          g_hash_table_contains(layout->by_id, block->id)) {
+        continue;
+      }
+      double height = f_composition_object_height(
+          block, layout->flow_width, measure, user_data);
+      FRect rect = f_rect(options.left, y, layout->flow_width, height);
+      y += height + options.gap;
+      FBlockBox *box = g_new0(FBlockBox, 1);
+      box->id = g_strdup(block->id);
+      box->rect = rect;
+      box->z = block->composition.layer;
+      box->free = true;
+      box->composed_object = true;
+      g_ptr_array_add(layout->boxes, box);
+      g_hash_table_insert(layout->by_id, box->id, box);
+      f_spatial_grid_insert(layout->grid, layout->boxes->len - 1, rect);
       bbox = any ? f_rect_union(bbox, rect) : rect;
       any = true;
     }

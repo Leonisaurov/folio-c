@@ -1,0 +1,168 @@
+{
+  "schema": 1,
+  "id": "01a272c9-a6b0-7388-b299-dc5b01aa3c40",
+  "title": "Nueva nota",
+  "created_at": "2026-12-14T04:22:27+00:00",
+  "updated_at": "2026-12-14T04:22:59+00:00",
+  "layout": {
+    "mode": "flow",
+    "flow_width": 800.0,
+    "background": "paper",
+    "show_grid": false
+  },
+  "blocks": [
+    {
+      "id": "01a272c9-a6b0-7112-9832-9e13fa334f7f",
+      "type": "text",
+      "placement": {
+        "kind": "flow"
+      },
+      "content": {
+        "paragraphs": [
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "CARET-START A continuous document should wrap naturally when the region changes width.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "This paragraph is edited directly in the new note, without generating its content in JSON. Writing continues while the image is floating.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "The same document keeps its paragraphs while the visible region is resized from the toolbar.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "continuous document should wrap naturally when the region changes width.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "This paragraph is edited directly in the new note, without generating its content in JSON. Writing continues while the image is floating.",
+                "marks": []
+              }
+            ]
+          },
+          {
+            "style": "body",
+            "align": "left",
+            "indent": 0,
+            "checked": null,
+            "lang": null,
+            "spans": [
+              {
+                "text": "The same document keeps its paragraphs while the visible region is resized from the toolbar.",
+                "marks": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "01a272c9-c0fe-7c93-ad11-b0309448e1b0",
+      "type": "image",
+      "placement": {
+        "kind": "flow"
+      },
+      "composition": {
+        "mode": "float_right",
+        "position": "relative",
+        "layer": 0,
+        "x": 0.0,
+        "y": 0.0,
+        "width": 286.1700879765396,
+        "height": 183.3277126099707,
+        "min_width": 80.0,
+        "min_height": 48.0,
+        "max_width": 0.0,
+        "max_height": 0.0,
+        "exclusion_margin": 8.0,
+        "anchor": {
+          "block_id": "01a272c9-a6b0-7112-9832-9e13fa334f7f",
+          "paragraph": 1,
+          "byte_offset": 90,
+          "after": false
+        }
+      },
+      "content": {
+        "asset": "cf2ca8c2789744a9e84343505c0ca4a9a5012d40853f4bdcd715fc1b418fc7a0",
+        "caption": "",
+        "alt": "",
+        "width": 320.0,
+        "height": 205.0
+      }
+    }
+  ],
+  "regions": [
+    {
+      "id": "01a272c9-a6b0-7b0e-a0bf-d2092fb7f6ad",
+      "x": 0.0,
+      "y": 0.0,
+      "width": 848.0,
+      "height": 0.0,
+      "auto_height": true,
+      "margin_top": 0.0,
+      "margin_right": 0.0,
+      "margin_bottom": 0.0,
+      "margin_left": 0.0,
+      "padding_top": 24.0,
+      "padding_right": 24.0,
+      "padding_bottom": 24.0,
+      "padding_left": 24.0,
+      "block_ids": [
+        "01a272c9-a6b0-7112-9832-9e13fa334f7f",
+        "01a272c9-c0fe-7c93-ad11-b0309448e1b0"
+      ],
+      "background": "paper",
+      "locked": false,
+      "order": 0
+    }
+  ],
+  "meta": {
+    "tags": [],
+    "word_count": 96,
+    "properties": {}
+  }
+}

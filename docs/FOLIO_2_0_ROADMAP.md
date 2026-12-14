@@ -6,7 +6,10 @@ Base acordada: rama `develop/document-canvas`, commit
 entregas; un commit o un prototipo no es criterio de terminación. Solo se usan
 bóvedas/copias sintéticas para pruebas de migración, nunca datos personales.
 El commit de fundamentos ya conservado es
-`48c540c1ee23b6a8d9301c3ba12a14bfa35601fe`.
+`48c540c1ee23b6a8d9301c3ba12a14bfa35601fe`; la última integración conocida al
+recuperar fue `26dc47773c11fdf0ce94cfd24deb19019d1c8a73`.
+La etiqueta anotada `v1.0.2` tiene objeto `8bd5a38296cec87571c7f94b4a3da5652ae3df78`
+y apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`.
 
 ## Hitos en orden de dependencia
 
@@ -14,18 +17,40 @@ El commit de fundamentos ya conservado es
 |---|---|---|---|
 | 0 | Recuperar el estado y auditar lo ya hecho | Hecho en la línea base | No repetir la auditoría; conservar H1–H10 y capturas previas como evidencia histórica |
 | 1 | Modelo lógico, anclajes, regiones, composición y compatibilidad | Parcial | Validar IDs/ciclos/referencias; definir downgrade seguro y comprobar lectores/escritores antiguos con fixtures sintéticos |
-| 2 | Compositor de líneas Pango con exclusiones | Parcial | Medición/render de párrafos conectados sin exclusiones; falta alimentar geometría de objetos a reposo/edición, bidi mixto entre fragmentos y caret compartido |
-| 3 | Escritura y selección continuas | Parcial | Nota nueva abre editor GTK nativo en una región; párrafos, formato y cursor se conservan; falta continuidad lógica a través de objetos y selección amplia entre bloques |
-| 4 | Imagen como primer objeto de composición | Pendiente | Demo 1: insertar en medio, flotante ambos lados, redimensionar, ancho completo y continuar escribiendo con reflujo visible |
+| 2 | Compositor de líneas Pango con exclusiones | Parcial | Las exclusiones alimentan medida, dibujo y hit-test; los contextos Pango ya no reenvuelven por zoom y una E2E compara líneas al reabrir; bidi mixto e invalidación incremental pendientes |
+| 3 | Escritura y selección continuas | Parcial | Un GtkTextBuffer, selección continua a través de un float y copia/pegado byte-a-byte verificados; faltan spans enriquecidos en clipboard, IME extremo, Unicode/graphemes y bidi mixto |
+| 4 | Imagen como primer objeto de composición | Parcial | UI real: pegado en caret, MIME `image/png`, floats, ancho completo, mover/redimensionar, reflujo y round-trip; selector de archivos/DnD y auditoría amplia de los fixes pendientes |
 | 5 | Contrato genérico y objetos heterogéneos | Pendiente | Demo 2: imagen, dibujo, tabla, web, multimedia y plugin usan modos comunes; resize invalida localmente |
 | 6 | Regiones espaciales y navegación inteligente | Parcial | Una región inicial persistente puede cambiar de ancho con reflujo y encuadre; faltan múltiples regiones, movimiento, alineación y restauración del viewport |
 | 7 | Árbol reutilizable de layouts | Pendiente | Demo 4: vertical, horizontal, scroll con clipping real y libre; anidamiento, límites, referencias, profundidad/ciclos |
 | 8 | Dibujo incrustado y libre | Pendiente | Demo 5: lienzo editable, coordenadas/zoom/clipping, pincel/borrador, selección, undo y persistencia sin mezclar world/local |
 | 9 | Web, multimedia y plugins integrados | Pendiente | Widgets/superficies con foco, scroll, visibilidad, clipping, escalado, lazy load y liberación; seguridad/firmas/permisos sin X11 |
-| 10 | Herramientas contextuales y fondos | Pendiente | Demo 6: UI limpia sin selección; controles por tipo en overlay que no roban foco ni causan reflujo; fondos con historial |
-| 11 | Persistencia, compatibilidad, rendimiento, auditoría y entrega | Pendiente | Demo 7 guardar/cerrar/reabrir; tests normales/sanitizados completos, migración desde versiones antiguas, benchmarks comparables, Junie adversarial, capturas/vídeo y paquete de desarrollo aislado |
+| 10 | Herramientas contextuales y fondos | Parcial | Modos de imagen aparecen solo con objeto seleccionado y no alteran layout; faltan controles de overlay completos, fondos con historial y revisión ergonómica |
+| 11 | Persistencia, compatibilidad, rendimiento, auditoría y entrega | Parcial | Release y ASan/UBSan pasan 21/21; faltan compatibilidad Rust/fixtures, LSan, benchmarks equivalentes con 1.0.2, auditoría amplia, vídeo y paquete aislado |
 
-## Estado implementado en la primera continuación
+## Recuperación y checkpoint de continuidad (2026-12-14)
+
+- Se confirmó `develop/document-canvas` en `26dc477`; al recuperar había 29
+  archivos trackeados modificados y evidencias/reportes previos sin seguimiento.
+  No había stashes ni worktrees adicionales. Se preservó todo ese trabajo; el
+  árbol Rust no se abrió ni modificó.
+- `origin` solo tenía `master` en `1c4204b`; no había rama remota de desarrollo.
+  La etiqueta `v1.0.2` no se modificó. El checkpoint actual se registrará en
+  `docs/FOLIO_2_0_HANDOFF.md` después del commit normal de consolidación.
+- El cambio de zoom se mantuvo fuera de la composición Pango: el test y la E2E
+  a 80.4 % confirman los mismos conteos de líneas en medida/dibujo.
+- La E2E real ahora lee texto desde un segundo cliente GTK, selecciona/copia una
+  frase completa antes y después del float, pega el mismo texto y compara el
+  portapapeles con el sufijo persistido. La imagen `image/png` MIME-only se
+  inserta, ancla y sobrevive a cierre/reapertura.
+- Capturas reales, logs y selección sintética de la última ejecución correcta:
+  `artifacts/visual/folio-c-2-e2e-full-selection-2026-12-14/`. Los reportes
+  Junie de esta sesión están en `artifacts/reviews/`; dos auditorías amplias
+  agotaron el límite de pasos y no se contabilizan como conclusiones.
+- Suite completa: release `21/21`; ASan/UBSan `21/21` (`ASAN_OPTIONS=detect_leaks=0`).
+  LeakSanitizer no se ejecutó por la restricción ptrace conocida.
+
+## Estado implementado en el checkpoint de fundamentos (2026-12-11, histórico)
 
 - Contrato `FComposition` común opcional por bloque, separado del placement
   legado, con modos, posición, restricciones, capa, margen y anclaje por
@@ -42,10 +67,10 @@ El commit de fundamentos ya conservado es
 - El historial crea snapshots antes de reemplazar notas y no poda versiones
   automáticamente; los fallos al preparar la protección abortan el guardado.
 - Suites completas release y ASan/UBSan: 20/20 en ambas configuraciones.
-- Los subsistemas de canvas/render usan la región y el compositor Pango para
-  texto sin exclusiones; el `GtkTextView` conserva edición nativa y la escala
-  tipográfica común. Aún no se usan exclusiones de imágenes ni `FComposition`
-  para alterar el flujo visual; bidi mixto entre fragmentos sigue pendiente.
+- En ese checkpoint, canvas/render usaban la región y Pango para texto sin
+  exclusiones; `GtkTextView` conservaba edición nativa. El límite de imagen
+  descrito allí quedó superado por el hito visual posterior; bidi mixto entre
+  fragmentos continúa pendiente.
 
 ## Hito visible de integración (2026-12-12)
 
@@ -68,17 +93,76 @@ El commit de fundamentos ya conservado es
   en `0,190 s` release y `0,228 s` ASan/UBSan en esta VM; no sustituye las
   latencias pendientes de edición, resize con imágenes ni comparación con
   `v1.0.2`.
-- Límites de este hito: no hay anclaje/insertar imagen en el cursor, ajuste
-  alrededor de objetos, modos de `FComposition` en el renderer ni múltiples
-  regiones interactivas. No se afirma todavía el hito de imagen.
+- Límites de aquel checkpoint: aún no se conectaban anclajes de imagen ni
+  exclusiones al renderer. Ese estado queda superado por el hito posterior de
+  composición enriquecida descrito a continuación; siguen pendientes las
+  múltiples regiones interactivas.
+
+## Hito de composición enriquecida con imágenes (2026-12-12)
+
+- Pegado real de una textura GDK desde el editor GTK crea un bloque de imagen
+  anclado al bloque/párrafo/offset UTF-8 del caret. Una marca `GtkTextMark`
+  mantiene el anclaje al insertar, borrar o dividir texto y sincroniza su nueva
+  posición al confirmar; borrar el bloque ancla convierte el objeto en libre
+  usando su última geometría, sin referencia huérfana.
+- `FLayout` coloca flotantes a izquierda/derecha junto al párrafo anclado,
+  añade objetos de ancho completo como filas de flujo, limita desplazamientos
+  laterales a la región y conserva el flujo de fallback si una referencia no
+  puede resolverse. El texto usa el mismo conjunto de exclusiones en medición,
+  dibujo, hit-test y edición activa.
+- La vista nativa `GtkTextView` y su buffer se conservan para Unicode, IME,
+  formato, atajos y portapapeles. Durante el ajuste se oculta la superficie
+  rectangular, pero el canvas dibuja los fragmentos Pango, cursor y selección;
+  los clicks y arrastres se traducen a posiciones de cursor válidas.
+- Controles de composición aparecen al seleccionar el objeto. La prueba Xvfb
+  usa una imagen de una captura real y eventos de teclado/ratón para pegar,
+  escribir, seleccionar, cambiar de lado, usar ancho completo, redimensionar,
+  mover, cambiar el ancho de región, guardar, cerrar y reabrir.
+- Evidencia individual de la ventana Folio (nominal `1280×820`; la reapertura
+  registrada mide `1270×810`) y GIF real en
+  `artifacts/visual/region-image-integration/`:
+  `image-floating-left.png`, `image-floating-right-restored.png`,
+  `image-full-width.png`, `image-floating-right-editing.png`,
+  `image-selected.png`, `image-unselected.png`,
+  `image-writing-selection.gif`, `image-resize-move-reflow.gif` y
+  `region-note-after-reopen.png`.
+- Verificación del hito: `20/20` suites release y `20/20` ASan/UBSan; la E2E
+  gráfica del conjunto completo tarda `116.02 s` release y `109.71 s` sanitizada.
+  LeakSanitizer
+  continúa deshabilitado (`detect_leaks=0`) por la restricción conocida de
+  `ptrace`; no se presenta esa opción como prueba de fugas.
+- Composición Pango de `6000 B` con dos exclusiones, 30 reconstrucciones:
+  release p50/p95/p99 `111/209/320 ms`; ASan/UBSan `140/481/655 ms`. Es coste de
+  composición completa, no una operación incremental, y no cumple el presupuesto
+  interactivo de `16.67 ms`. El test separado compone `36 000 B` sin exclusiones
+  en `0.182 s` release y `0.216 s` ASan/UBSan.
+- Log del canvas release: `222` frames, coste CPU draw p50/p95/p99
+  `0.610/7.479/19.494 ms` (`3/222` superan `16.67 ms`); layout p50/p95/p99
+  `0.327/3.519/5.034 ms`.
+  El logger termina
+  en Cairo y no mide composición de pantalla ni latencia entrada-presentación.
+- Se corrigió una firma incompatible con `GtkTextBuffer::mark-set`, detectada
+  por ASan en el arranque real de Folio. Junie Lite completó la revisión
+  independiente de las 13 capturas; el informe identifica un positivo visual y
+  tres riesgos COD. Los fixes de clamp, anclaje secuencial y mark-set llegaron
+  después del informe, por lo que requieren una segunda revisión. Véase
+  `docs/VISUAL_REVIEW.md`.
 
 ## Próxima acción concreta
 
-Investigar e implementar la primera inserción de imagen en el punto de cursor
-manteniendo `GtkTextView` nativo; conectar anclajes y rectángulos de exclusión
-del contrato común a la ruta de render y demostrar cómo se conserva la misma
-geometría en edición. No presentar el ajuste flotante como hecho hasta que la
-prueba visual incluya movimiento, reflujo, cursor y selección.
+Eliminar el supuesto de región única en `src/ui/canvas.c`: construir y combinar
+layouts por membresía de `FDocumentRegion`, medir la altura de cada región por
+separado, y añadir una acción de interfaz para crear una segunda región con un
+bloque de texto propio. Después implementar hit-test/arrastre de borde para que
+mover una región mueva sus miembros y añadir una E2E de tres regiones con
+escritura, anchura, movimiento, encuadre y guardar/cerrar/reabrir. No presentar
+una API de modelo sin render/edición gráfica como hito terminado.
+
+Luego continúan selector de archivos/DnD, formatos enriquecidos de clipboard,
+Unicode/IME/bidi, compatibilidad Rust, layouts, dibujo, web/multimedia/plugins,
+herramientas contextuales, fondos, rendimiento comparable, auditoría adversarial
+amplia y paquete de desarrollo aislado. Véase la cola completa de
+`docs/FOLIO_2_0_HANDOFF.md`.
 
 ## Artefactos exigidos por cada hito visual
 

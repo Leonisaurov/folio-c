@@ -4,6 +4,25 @@ Todas las cifras son de esta VM (Arch Linux, 1 vCPU, 251 GB de RAM, Xvfb
 1440×900, renderizado software llvmpipe). Reproducibles con
 `benchmarks/measure.sh` y `tests/performance/layout_bench.c`.
 
+## Folio 2.0: edición y composición (2026-12-14)
+
+| Caso | Release | ASan/UBSan | Método / interpretación |
+|---|---:|---:|---|
+| Composición inicial sin exclusiones, `36 KB` | `0.097 s` | `0.201 s` | Una medición de `test_composition`, no latencia por carácter |
+| `6 KB`, dos exclusiones, 30 composiciones (p50) | `131 ms` | `160 ms` | Test unitario de reconstrucción completa |
+| `6 KB`, dos exclusiones (p95) | `307 ms` | `484 ms` | Mucho mayor que 16.67 ms |
+| `6 KB`, dos exclusiones (p99) | `315 ms` | `507 ms` | No incluye input-to-display |
+| Soak del repositorio, 300 ciclos | RSS `5776→8584 KB` | RSS `62120→447624 KB` | `+2808 KB` release; ASan retiene memoria en su cuarentena y el test permite `<512 MB` |
+
+La medición de 36 KB es menor que el dato histórico de `0.190 s`, pero no es
+un benchmark de edición incremental. La recomposición completa de 6 KB con
+floats excede el presupuesto interactivo de `16.67 ms` por órdenes de magnitud;
+Folio 2.0 aún no cumple la meta de escritura fluida. Falta medir inserción de un
+carácter, párrafo, movimiento/resize, layouts anidados, frames presentados y
+latencia input-to-display, p50/p95/p99 con metodología comparable a 1.0.2.
+LeakSanitizer no corrió por `ptrace`; el crecimiento ASan del soak no se debe
+presentar como fuga confirmada ni como garantía de ausencia de fugas.
+
 ## Compilación
 
 | Métrica | C (Meson/Ninja) | Rust (Cargo) |

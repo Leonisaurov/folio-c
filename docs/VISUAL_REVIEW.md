@@ -25,14 +25,14 @@ Junie **sí está disponible** en este entorno:
   con `export PATH="$HOME/.local/bin:$PATH"`).
 - Versión: **26.12.1 (4289.3)**, instalada por el propio entorno.
 - Credenciales: ya configuradas en `~/.junie` (no se leen ni se muestran).
-- Modelo usado en las pruebas: `junie-lite/gpt-6-luna` (coste reportado 0 en
+- Modelo usado en las pruebas: `junie-lite` (coste reportado 0 en
   esta cuenta).
 
 ### Uso no interactivo verificado
 
 ```sh
 junie --task "Analiza la captura artifacts/visual/workspace/screenshot.png ..." \
-  --max-steps=8 --output-format=json --json-output-file=salida.json \
+  --model junie-lite --max-steps=8 --output-format=json --json-output-file=salida.json \
   --skip-update-check
 ```
 
@@ -40,6 +40,11 @@ El JSON devuelve `sessionId`, `taskName`, `result` (la respuesta en texto),
 `changes` y `llmUsage` (modelo, llamadas, tokens, coste). También existen
 `--input-format=json`, `--output-format=json-stream`, `--session-id`/`--resume`
 para continuar una revisión, `--allowed-tools` y `--system-prompt`.
+
+El adaptador marca `revisada` solo si el proceso devuelve cero y el JSON tiene
+un `result` no vacío. Los IDs nuevos combinan microsegundos y sufijo aleatorio;
+duplicados cuyo original está en `error` no se aceptan como revisión y pueden
+volver a entrar en una sesión nueva.
 
 ### Capacidad de imágenes: comprobada experimentalmente
 
@@ -245,8 +250,60 @@ Observaciones propias contrastadas:
   cambiar la altura persistida de la región.
 - La región se ve limpia sin el editor contextual; los controles de anchura
   están en la barra general y no se dibujan sobre cada bloque.
-- La integración no valida todavía ajuste alrededor de imágenes: no existen
-  objetos/exclusiones conectados a la edición, por lo que no se atribuyen
-  capturas de flotación, movimiento de imagen ni selección alrededor de objeto.
-- Junie no tuvo un auditor gráfico externo disponible en esta ejecución; esta
-  evidencia no se presenta como certificación adversarial independiente.
+- En ese conjunto de capturas de la región inicial no había aún ajuste de
+  imágenes; el hito posterior se documenta a continuación.
+- Esa entrega tampoco incluía una revisión gráfica independiente de Junie.
+
+## Composición enriquecida con imagen (2026-12-12)
+
+Capturas recortadas a la ventana Folio real (1280×820), GIFs y metadatos
+individuales en `artifacts/visual/region-image-integration/`. El lote incluye
+float a ambos lados, ancho completo, edición activa, selección, movimiento,
+resize y reapertura.
+
+Junie Lite devolvió un resultado final de 6768 caracteres en
+`artifacts/reviews/junie-folio-2-image-final-2026-12-12.json`; los 13 PNG del
+lote están `revisada` en el manifiesto. El informe
+`artifacts/visual/reports/review-folio-2-image-final.md` contiene la evaluación
+visual positiva y tres hallazgos COD (Y/altura de floats en regiones fijas,
+anclaje posterior a otros floats e invalidación por cambios de caret). El
+auditor solo pudo abrir un fotograma por GIF y no ejecutó tests.
+
+Después del informe se añadieron límites verticales para regiones de altura
+fija, cálculo secuencial de anclajes con exclusiones previas y un callback de
+caret que solo redibuja. Hay regresiones unitarias para el clamp y la Y del
+cursor, pero esos cambios posteriores todavía no tienen una segunda auditoría
+independiente; falta una E2E con dos floats en el mismo párrafo y otra con
+región fija.
+
+## Edición continua y composición tras reabrir (2026-12-14)
+
+Capturas grandes (1280×820), logs y JSON sintético en
+`artifacts/visual/folio-c-2-e2e-boundary-nav-2026-12-14/`; los dos GIFs reales
+son `continuous-editing.gif` (7 frames) e `image-reflow.gif` (10 frames), ambos
+a 960×615. Las tres capturas finales se registraron con hash en
+`artifacts/visual/manifest.json` bajo `folio-c-2-final-edit-2026-12-14`.
+
+Junie 26.12.1 revisó ese lote; el resultado disponible está en
+`artifacts/reviews/junie-folio-c-2-visual-focus-review-2026-12-14.json`.
+El registro original del manifiesto apuntaba a un `.md` que ya no existe; sus
+referencias se actualizaron al informe JSON conservado. La revisión observó
+que el resaltado no atraviesa la imagen, que el paste empieza en otro párrafo
+y que la frase final parecía recortada. Contraste con evidencia:
+
+- **Selección**: la imagen no es texto y no recibe resaltado; sí hay fragmentos
+  resaltados antes y después. La E2E lee el clipboard desde un segundo cliente
+  GTK y compara el rango exacto con el sufijo pegado y guardado, confirmando una
+  única selección lógica a través del float.
+- **Párrafo separado**: es intencional. La E2E envía `Return` antes de pegar y
+  comprueba tanto el límite de párrafo como la identidad del texto copiado.
+- **Recorte P1 informado por Junie**: no se reproduce en
+  `region-note-after-reopen.png`; `toolbar.` está completo con margen visible.
+  `note-state.json` conserva el mismo texto y la E2E lo verifica después de
+  guardar/cerrar/reabrir.
+
+La revisión es visual, y sus observaciones se contrastaron con el clipboard, el
+JSON sintético y la E2E. No demuestra funcionamiento de regiones múltiples,
+formatos enriquecidos de clipboard, bidi/IME extremos ni otros tipos de
+objeto. La revisión adversarial amplia de 2026-12-14 agotó `--max-steps=8` y
+quedó sin resultado; no se cuenta como auditoría terminada.

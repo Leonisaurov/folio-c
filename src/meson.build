@@ -111,7 +111,7 @@ folio_ui_dep = declare_dependency(
   dependencies: ui_deps,
 )
 
-executable('folio', 'main.c',
+folio_app = executable('folio', 'main.c',
   dependencies: [folio_ui_dep],
   install: true,
 )

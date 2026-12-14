@@ -74,3 +74,33 @@ propias, ni errores de ASan/UBSan, ni pérdida de datos en las pruebas.
   archivos lo permite; una escritura en sitio sobre el original también
   afectaría a la copia (la verificación lo detecta). La restauración siempre va
   a una carpeta nueva.
+
+## Folio C 2.0 experimental (2026-12-14)
+
+Estos son límites y áreas sin validación suficiente; no se deben interpretar
+como aprobación del formato ni de una release.
+
+- **Alta de alcance / bloqueante de aceptación**: solo una `FDocumentRegion`
+  interactiva; no hay creación/movimiento conjunto de múltiples regiones,
+  alineación, distribución ni navegación entre ellas.
+- **Media**: selector de archivos y DnD de imagen no están cubiertos por la E2E
+  de composición; la prueba MIME-only cubre bytes PNG que este GDK anuncia
+  también como `GDK_TYPE_TEXTURE`, no proveedores externos arbitrarios.
+- **Media**: cambios del editor pueden simplificar marcas de formato; clipboard
+  enriquecido con spans, enlaces y colores no tiene prueba de round-trip.
+- **Media**: bidi mixto entre fragmentos, emoji/caracteres combinantes, IME con
+  un float activo y selección tras dividir/combinar el párrafo ancla necesitan
+  fixtures específicos.
+- **Media**: compatibilidad funcional de lectura-edición-escritura con Folio
+  Rust 1.0.2 no está demostrada. Solo se usaron bóvedas sintéticas en estas
+  pruebas; no se tocó una bóveda personal ni el árbol Rust.
+- **Media**: faltan layouts reales (vertical, horizontal, scroll y libre),
+  dibujo integrado, WebKit/multimedia en flujo, plugins dentro de regiones,
+  fondos por región y política configurable de retención.
+- **Media**: no hay benchmark comparable por operación frente a 1.0.2 ni
+  métricas p95/p99 de input-to-display; el objetivo de `16.67 ms` interactivos
+  sigue pendiente. Las ejecuciones actuales miden tests/composición inicial,
+  no garantizan fluidez por carácter.
+- **Baja de cobertura**: los casos nuevos pasan release y ASan/UBSan; LSan está
+  desactivado por la restricción `ptrace`. Las auditorías adversariales amplias
+  de Junie agotaron el límite de pasos y no produjeron un informe final.

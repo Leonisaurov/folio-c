@@ -1,13 +1,13 @@
 # Estado de implementación
 
-Actualizado: 2026-12-09.
+Actualizado: 2026-12-14.
 
 ## Resumen
 
 La migración a C está en marcha con una base sólida y funcional. El binario
-`folio` compila sin Rust, abre bóvedas reales del formato original, muestra y
-edita notas en un lienzo propio, y pasa 7 suites de pruebas (unitarias, de
-integración y adversariales) más ASan/UBSan.
+`folio` compila sin Rust, abre bóvedas del formato original, muestra y edita
+notas en un lienzo propio, y pasa 21 suites release y 21 suites ASan/UBSan en
+la validación actual de composición enriquecida.
 
 ## Hecho y verificado
 
@@ -105,13 +105,78 @@ integración y adversariales) más ASan/UBSan.
   alineación, zoom, undo/redo, borrado, persistencia de texto/tabla/dibujo) y
   ciclos de WebKit dentro de `meson test`.
 
-## Pendiente (menor, no bloqueante)
+## Hito Folio 2.0: imagen y edición continua (2026-12-12)
+
+- Pegado GDK desde el caret crea una imagen con anclaje persistente a bloque,
+  párrafo y offset UTF-8. `GtkTextMark` mantiene el punto al insertar/borrar y
+  el commit sincroniza la nueva ubicación; al borrar el texto ancla, el objeto
+  no seleccionado se convierte en libre en su última geometría.
+- El compositor Pango utiliza los rectángulos de exclusión al medir, dibujar y
+  hacer hit-test. Mientras hay un float, la caja visual de `GtkTextView` queda
+  oculta, pero se mantiene su buffer nativo para IME, escritura y formato; el
+  canvas representa cursor y selección sobre los mismos fragmentos.
+- La interfaz permite flujo, ancho completo, floats laterales, libre, arrastre
+  y redimensionado contextual. Desplazamientos laterales se limitan a la región
+  y los cambios de modalidad confirman antes el texto pendiente.
+- E2E Xvfb con eventos reales: pegar una captura existente, escribir antes y
+  después, seleccionar, cambiar de lado, ancho completo, mover/redimensionar,
+  cambiar anchura de región y guardar/cerrar/reabrir.
+- La E2E completa tarda `116.02 s` release y `109.71 s` ASan/UBSan. Ambos builds
+  pasan `20/20` suites; `detect_leaks=0` sigue siendo
+  necesario porque LeakSanitizer está bloqueado por `ptrace` en esta VM; no se
+  declara verificación de fugas.
+- Composición Pango de `6000 B` con dos exclusiones, 30 reconstrucciones:
+  release p50/p95/p99 `111/209/320 ms`; ASan/UBSan `140/481/655 ms`. No cumple
+  el presupuesto de `16.67 ms` para escritura interactiva; falta invalidación
+  incremental/caché y medidas por operación.
+- Texto sin exclusiones: `36 000 B` en `0.372 s` release y `0.218 s` ASan/UBSan.
+- Frames hacia Cairo: release `222` muestras, draw p50/p95/p99
+  `0.610/7.479/19.494 ms` (`3/222` > `16.67 ms`); layout p50/p95/p99
+  `0.327/3.519/5.034 ms`. El logger no mide
+  presentación ni input-to-display; tampoco es una comparación equivalente con
+  `v1.0.2`.
+- Evidencia individual `1280×820` y GIFs en
+  `artifacts/visual/region-image-integration/`; Junie devolvió una revisión
+  independiente. Los fixes posteriores de clamp/anclaje requieren una segunda
+  pasada antes de cerrar la auditoría.
+
+## Hito actual Folio 2.0: edición continua y Pango (2026-12-14)
+
+- El compositor comparte las líneas Pango con el renderer para no volver a
+  fragmentar texto y normaliza la matriz de zoom a coordenadas del documento.
+  Tests comparan el fast path con el render normal, la altura real de dibujo y
+  los conteos de líneas tras guardar/reabrir.
+- En el canvas, clicks usan hit-test de fragmentos para colocar el caret; la
+  conversión del cursor GTK usa coordenadas de buffer. `Ctrl+Home/End` y
+  selección extendida con `Shift` funcionan en el buffer compuesto.
+- La selección de texto a ambos lados de un float se copia desde un segundo
+  cliente GTK; `Ctrl+V` pega el mismo rango y una regresión compara los bytes del
+  clipboard con el sufijo persistido. El proveedor de imagen publica bytes
+  `image/png`; GDK lo expone además como `GDK_TYPE_TEXTURE` en el test local.
+- La E2E sintética cubre texto, caret, selección, imagen, reflujo, movimiento,
+  resize, ancho completo, ancho de región, undo/redo y round-trip visual. Las
+  capturas y notas reproducibles están en
+  `artifacts/visual/folio-c-2-e2e-boundary-nav-2026-12-14/`.
+- Release `21/21`, ASan/UBSan `21/21`; LeakSanitizer sigue desactivado por
+  `ptrace`. Revisión Junie visual acotada en el manifiesto y en
+  `artifacts/reviews/junie-folio-c-2-visual-focus-review-2026-12-14.json`; las
+  solicitudes adversariales amplias terminaron por límite de pasos.
+- Persisten como bloqueantes de aceptación: solo una región interactiva,
+  layouts/dibujo/web/multimedia/plugins en flujo, compatibilidad Rust funcional,
+  bidi/IME extremo, rich clipboard, benchmarks comparables e instalador aislado.
+
+## Pendientes conocidos
 
 - Lanzar popovers de enlace/color: la barra ensancha el editor por encima
   del bloque al editar (aceptado en auditoría Junie acotada).
 - Flatpak (el `.deb` y el PKGBUILD sí están verificados e instalados).
 - Plugins ABI 1 antiguos: funcionan, pero con sus colores históricos
   fijos en modo oscuro (sin tema; es la compatibilidad hacia atrás).
+- Auditoría visual Junie de tres capturas recientes: realizada y contrastada;
+  la auditoría adversarial amplia del código agotó su límite de pasos y la E2E
+  multi-float/región fija aún falta (véase `docs/VISUAL_REVIEW.md`).
+- Rendimiento interactivo con exclusiones y mediciones comparables frente a
+  `v1.0.2`: pendiente de optimización y metodología por operación.
 
 ## Reanudar
 

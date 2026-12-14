@@ -10,8 +10,8 @@ typedef struct FEditorPendingCursor FEditorPendingCursor;
 
 struct FEditor {
   GtkWidget *scroll;
-  GtkWidget *container; /* bar + scroll; the widget canvas places */
   GtkWidget *bar;
+  GtkWidget *bar_content;
   GtkWidget *toggles[8];
   GtkWidget *style_drop;
   GtkWidget *link_button;
@@ -23,13 +23,25 @@ struct FEditor {
   bool focus_check_pending;
   GtkWidget *view;
   GtkTextBuffer *buffer;
+  GtkEventController *key_controller;
+  GtkEventController *focus_controller;
   GtkCssProvider *css;
   FBlock *block;
   FEditorDoneFunc done;
   gpointer user_data;
+  FEditorChangedFunc changed;
+  gpointer changed_data;
+  FEditorCursorChangedFunc cursor_changed;
+  gpointer cursor_changed_data;
+  FEditorPasteFunc paste;
+  gpointer paste_data;
   bool committing;
   bool active;
   bool escape_commits;
+  bool composed_preview;
+  bool composed_selecting;
+  GtkTextMark *composed_anchor;
+  double zoom;
   char *zoom_class;
   int extent_width;
   int extent_content_height;
@@ -99,6 +111,8 @@ static void ensure_tags(FEditor *editor) {
                              PANGO_STYLE_ITALIC, "foreground", "#555555", NULL);
   gtk_text_buffer_create_tag(editor->buffer, "code_block", "family",
                              "monospace", NULL);
+  gtk_text_buffer_create_tag(editor->buffer, "folio-composed-hidden",
+                             "invisible", TRUE, NULL);
 }
 
 static void apply_tag(GtkTextBuffer *buffer, const char *tag, int start,
@@ -328,7 +342,14 @@ static void ensure_zoom_provider(void) {
   zoom_provider = gtk_css_provider_new();
   zoom_css = g_string_new(
       "textview.folio-editor { background: #ffffff; color: #1f1f1f; }\n"
-      "textview.folio-editor text { background: #ffffff; }\n");
+      "textview.folio-editor text { background: #ffffff; }\n"
+      "scrolledwindow.folio-composed-preview { background: transparent; "
+      "border-color: transparent; }\n"
+      "textview.folio-editor.folio-composed-preview { background: transparent; }\n"
+      "textview.folio-editor.folio-composed-preview text { "
+      "background: transparent; }\n"
+      "textview.folio-editor.folio-composed-preview text selection { "
+      "background: transparent; color: transparent; }\n");
   zoom_classes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   gtk_style_context_add_provider_for_display(
       gdk_display_get_default(), GTK_STYLE_PROVIDER(zoom_provider),
@@ -341,6 +362,7 @@ static void set_zoom(FEditor *editor, double zoom) {
   if (zoom <= 0) {
     zoom = 1.0;
   }
+  editor->zoom = zoom;
   int percent = (int)CLAMP(zoom * 100.0, 25.0, 400.0);
   char *klass = g_strdup_printf("zoom-%d", percent);
   if (!g_hash_table_contains(zoom_classes, klass)) {
@@ -358,6 +380,14 @@ static void set_zoom(FEditor *editor, double zoom) {
   editor->zoom_class = klass;
   gtk_widget_add_css_class(editor->view, "folio-editor");
   gtk_widget_add_css_class(editor->view, klass);
+  gtk_text_view_set_left_margin(GTK_TEXT_VIEW(editor->view),
+                                (int)llround(8.0 * zoom));
+  gtk_text_view_set_right_margin(GTK_TEXT_VIEW(editor->view),
+                                 (int)llround(8.0 * zoom));
+  gtk_text_view_set_top_margin(GTK_TEXT_VIEW(editor->view),
+                               (int)llround(6.0 * zoom));
+  gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(editor->view),
+                                  (int)llround(6.0 * zoom));
 }
 
 /* Ctrl+B/I/U/S toggles the mark over the selection (or the word at the
@@ -397,6 +427,23 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
   (void)keycode;
   FEditor *editor = user_data;
   if ((state & GDK_CONTROL_MASK) != 0) {
+    if (keyval == GDK_KEY_c || keyval == GDK_KEY_C) {
+      if (f_editor_copy_selection(editor)) {
+        return TRUE;
+      }
+    }
+    if (keyval == GDK_KEY_v || keyval == GDK_KEY_V) {
+      GdkClipboard *clipboard = gtk_widget_get_clipboard(editor->view);
+      GdkContentFormats *formats = gdk_clipboard_get_formats(clipboard);
+      bool has_image = gdk_content_formats_contain_gtype(formats,
+                                                         GDK_TYPE_TEXTURE);
+      bool has_files = gdk_content_formats_contain_gtype(formats,
+                                                         GDK_TYPE_FILE_LIST);
+      if ((has_image || has_files) && editor->paste != NULL) {
+        editor->paste(editor, clipboard, editor->paste_data);
+        return TRUE;
+      }
+    }
     const char *tag = NULL;
     switch (keyval) {
       case GDK_KEY_b:
@@ -422,7 +469,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
     if (editor->escape_commits) {
       editor->committing = true;
       editor->active = false;
-      gtk_widget_set_visible(editor->container, FALSE);
+      f_editor_set_visible(editor, false);
       /* Keep editor->block until done() returns: the canvas collects the
        * buffer during done(), and collect() needs the block. */
       if (editor->done != NULL) {
@@ -456,7 +503,8 @@ static gboolean focus_leave_idle(gpointer user_data) {
   GtkRoot *root = GTK_ROOT(gtk_widget_get_root(editor->view));
   GtkWidget *focus = root != NULL ? gtk_root_get_focus(root) : NULL;
   for (GtkWidget *w = focus; w != NULL; w = gtk_widget_get_parent(w)) {
-    if (w == editor->container || w == editor->style_drop) {
+    if (w == editor->scroll || w == editor->bar ||
+        w == editor->style_drop || w == editor->link_entry) {
       return G_SOURCE_REMOVE;
     }
     if (GTK_IS_POPOVER(w) &&
@@ -487,7 +535,7 @@ static void refresh_bar(FEditor *editor);
 static gboolean resize_to_content_idle(gpointer user_data) {
   FEditor *editor = user_data;
   editor->resize_source = 0;
-  if (!editor->active || !gtk_widget_get_visible(editor->container)) {
+  if (!editor->active || !gtk_widget_get_visible(editor->scroll)) {
     return G_SOURCE_REMOVE;
   }
   GtkTextIter end;
@@ -501,17 +549,71 @@ static gboolean resize_to_content_idle(gpointer user_data) {
           location.height +
           gtk_text_view_get_top_margin(GTK_TEXT_VIEW(editor->view)) +
           gtk_text_view_get_bottom_margin(GTK_TEXT_VIEW(editor->view)));
-  gtk_widget_set_size_request(
-      editor->container, editor->extent_width,
-      content_height + f_editor_toolbar_height(editor));
+  gtk_widget_set_size_request(editor->scroll, editor->extent_width,
+                              content_height);
+  gtk_widget_set_size_request(editor->bar, editor->extent_width,
+                              f_editor_toolbar_height(editor));
   return G_SOURCE_REMOVE;
+}
+
+static void notify_buffer_content_changed(FEditor *editor) {
+  if (!editor->active || editor->committing) {
+    return;
+  }
+  if (editor->resize_source == 0) {
+    editor->resize_source = g_idle_add(resize_to_content_idle, editor);
+  }
+  if (editor->changed != NULL) {
+    editor->changed(editor, editor->changed_data);
+  }
 }
 
 static void on_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
   (void)buffer;
+  notify_buffer_content_changed(user_data);
+}
+
+static void on_buffer_tag_changed(GtkTextBuffer *buffer, GtkTextTag *tag,
+                                  GtkTextIter *start, GtkTextIter *end,
+                                  gpointer user_data) {
+  (void)buffer;
+  (void)tag;
+  (void)start;
+  (void)end;
+  notify_buffer_content_changed(user_data);
+}
+
+static void on_buffer_mark_changed(GtkTextBuffer *buffer, GtkTextIter *location,
+                                   GtkTextMark *mark, gpointer user_data) {
+  (void)buffer;
+  (void)location;
+  (void)mark;
   FEditor *editor = user_data;
-  if (editor->active && editor->resize_source == 0) {
-    editor->resize_source = g_idle_add(resize_to_content_idle, editor);
+  if (editor->active && editor->cursor_changed != NULL) {
+    editor->cursor_changed(editor, editor->cursor_changed_data);
+  }
+}
+
+static void on_buffer_inserted_after(GtkTextBuffer *buffer,
+                                     GtkTextIter *location, const char *text,
+                                     gint length, gpointer user_data) {
+  FEditor *editor = user_data;
+  if (!editor->active || !editor->composed_preview || length == 0) {
+    return;
+  }
+  GtkTextIter end = *location;
+  GtkTextIter start = end;
+  gint chars = (gint)g_utf8_strlen(text, length);
+  if (chars <= 0 || !gtk_text_iter_backward_chars(&start, chars)) {
+    return;
+  }
+  GtkTextTag *hidden = gtk_text_tag_table_lookup(
+      gtk_text_buffer_get_tag_table(buffer), "folio-composed-hidden");
+  if (hidden != NULL) {
+    bool was_committing = editor->committing;
+    editor->committing = true;
+    gtk_text_buffer_apply_tag(buffer, hidden, &start, &end);
+    editor->committing = was_committing;
   }
 }
 
@@ -628,11 +730,9 @@ static void on_bar_delete_range(GtkTextBuffer *buffer, GtkTextIter *start,
 }
 
 static void on_bar_mark_set(GtkTextBuffer *buffer, GtkTextIter *location,
-                            const char *name, GtkTextMark *mark,
-                            gpointer user_data) {
+                            GtkTextMark *mark, gpointer user_data) {
   (void)buffer;
   (void)location;
-  (void)name;
   (void)mark;
   refresh_bar(user_data);
 }
@@ -928,10 +1028,20 @@ FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
   gtk_widget_add_css_class(editor->scroll, "view");
   gtk_widget_set_vexpand(editor->scroll, TRUE);
 
-  editor->bar = build_format_bar(editor);
-  editor->container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-  gtk_box_append(GTK_BOX(editor->container), editor->bar);
-  gtk_box_append(GTK_BOX(editor->container), editor->scroll);
+  editor->bar_content = build_format_bar(editor);
+  editor->bar = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(editor->bar),
+                                 GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_propagate_natural_width(
+      GTK_SCROLLED_WINDOW(editor->bar), FALSE);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(editor->bar),
+                                editor->bar_content);
+  gtk_widget_set_halign(editor->bar_content, GTK_ALIGN_START);
+  gtk_widget_set_valign(editor->bar_content, GTK_ALIGN_START);
+  gtk_widget_set_hexpand(editor->bar_content, FALSE);
+  gtk_widget_set_vexpand(editor->bar_content, FALSE);
+  gtk_widget_set_hexpand(editor->bar, FALSE);
+  gtk_widget_set_vexpand(editor->bar, FALSE);
 
   g_signal_connect(editor->buffer, "insert-text",
                    G_CALLBACK(on_bar_insert_text), editor);
@@ -941,37 +1051,64 @@ FEditor *f_editor_new(FEditorDoneFunc done, gpointer user_data) {
                    G_CALLBACK(on_bar_delete_range), editor);
   g_signal_connect(editor->buffer, "mark-set", G_CALLBACK(on_bar_mark_set),
                    editor);
+  g_signal_connect(editor->buffer, "mark-set",
+                   G_CALLBACK(on_buffer_mark_changed), editor);
+  g_signal_connect(editor->buffer, "apply-tag",
+                   G_CALLBACK(on_buffer_tag_changed), editor);
+  g_signal_connect(editor->buffer, "remove-tag",
+                   G_CALLBACK(on_buffer_tag_changed), editor);
+  g_signal_connect_after(editor->buffer, "insert-text",
+                         G_CALLBACK(on_buffer_inserted_after), editor);
 
-  GtkEventController *key = gtk_event_controller_key_new();
-  g_signal_connect(key, "key-pressed", G_CALLBACK(on_key_pressed), editor);
-  gtk_widget_add_controller(editor->view, key);
+  editor->key_controller = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(editor->key_controller,
+                                             GTK_PHASE_CAPTURE);
+  g_signal_connect(editor->key_controller, "key-pressed",
+                   G_CALLBACK(on_key_pressed), editor);
+  gtk_widget_add_controller(editor->view, editor->key_controller);
 
-  GtkEventController *focus = gtk_event_controller_focus_new();
-  g_signal_connect(focus, "leave", G_CALLBACK(on_focus_leave), editor);
-  gtk_widget_add_controller(editor->view, focus);
+  editor->focus_controller = gtk_event_controller_focus_new();
+  g_signal_connect(editor->focus_controller, "leave",
+                   G_CALLBACK(on_focus_leave), editor);
+  gtk_widget_add_controller(editor->view, editor->focus_controller);
 
-  gtk_widget_set_visible(editor->container, FALSE);
+  f_editor_set_visible(editor, false);
   return editor;
 }
 
 GtkWidget *f_editor_widget(FEditor *editor) {
-  return editor->container;
+  return editor->scroll;
+}
+
+GtkWidget *f_editor_toolbar_widget(FEditor *editor) { return editor->bar; }
+
+void f_editor_set_visible(FEditor *editor, bool visible) {
+  if (editor == NULL) {
+    return;
+  }
+  gtk_widget_set_visible(editor->scroll, visible);
+  gtk_widget_set_visible(editor->bar, visible);
 }
 
 int f_editor_toolbar_height(FEditor *editor) {
   int minimum = 0;
   int natural = 0;
-  gtk_widget_measure(editor->bar, GTK_ORIENTATION_VERTICAL, -1, &minimum,
-                     &natural, NULL, NULL);
-  return natural;
+  int minimum_width = 0;
+  int natural_width = 0;
+  gtk_widget_measure(editor->bar_content, GTK_ORIENTATION_HORIZONTAL, -1,
+                     &minimum_width, &natural_width, NULL, NULL);
+  gtk_widget_measure(editor->bar_content, GTK_ORIENTATION_VERTICAL,
+                     natural_width, &minimum, &natural, NULL, NULL);
+  return natural + (natural_width > editor->extent_width ? 16 : 0);
 }
 
 void f_editor_set_extent(FEditor *editor, int width, double content_height) {
   editor->extent_width = MAX(width, 1);
   editor->extent_content_height = MAX((int)ceil(content_height), 0);
-  gtk_widget_set_size_request(
-      editor->container, editor->extent_width,
-      editor->extent_content_height + f_editor_toolbar_height(editor));
+  gtk_widget_set_size_request(editor->scroll, editor->extent_width,
+                              editor->extent_content_height);
+  gtk_widget_set_size_request(editor->bar, editor->extent_width,
+                              f_editor_toolbar_height(editor));
   if (editor->active && editor->resize_source == 0) {
     editor->resize_source = g_idle_add(resize_to_content_idle, editor);
   }
@@ -979,6 +1116,121 @@ void f_editor_set_extent(FEditor *editor, int width, double content_height) {
 
 void f_editor_set_escape_commits(FEditor *editor, bool commits) {
   editor->escape_commits = commits;
+}
+
+void f_editor_set_changed_callback(FEditor *editor, FEditorChangedFunc changed,
+                                   gpointer user_data) {
+  editor->changed = changed;
+  editor->changed_data = user_data;
+}
+
+void f_editor_set_cursor_changed_callback(FEditor *editor,
+                                          FEditorCursorChangedFunc changed,
+                                          gpointer user_data) {
+  editor->cursor_changed = changed;
+  editor->cursor_changed_data = user_data;
+}
+
+void f_editor_set_paste_callback(FEditor *editor, FEditorPasteFunc paste,
+                                 gpointer user_data) {
+  editor->paste = paste;
+  editor->paste_data = user_data;
+}
+
+bool f_editor_copy_selection(FEditor *editor) {
+  if (editor == NULL || !editor->active) {
+    return false;
+  }
+  GtkTextIter start;
+  GtkTextIter end;
+  if (!gtk_text_buffer_get_selection_bounds(editor->buffer, &start, &end)) {
+    return false;
+  }
+  GdkClipboard *clipboard = gtk_widget_get_clipboard(editor->view);
+  gtk_text_buffer_copy_clipboard(editor->buffer, clipboard);
+  char *text = gtk_text_buffer_get_text(editor->buffer, &start, &end, TRUE);
+  GdkContentProvider *plain =
+      gdk_content_provider_new_typed(G_TYPE_STRING, text);
+  GdkContentProvider *native = gdk_clipboard_get_content(clipboard);
+  if (native != NULL) {
+    GdkContentProvider *providers[] = {plain, g_object_ref(native)};
+    GdkContentProvider *combined =
+        gdk_content_provider_new_union(providers, G_N_ELEMENTS(providers));
+    if (!gdk_clipboard_set_content(clipboard, combined)) {
+      gdk_clipboard_set_text(clipboard, text);
+    }
+    g_object_unref(combined);
+  } else {
+    if (!gdk_clipboard_set_content(clipboard, plain)) {
+      gdk_clipboard_set_text(clipboard, text);
+    }
+    g_object_unref(plain);
+  }
+  g_free(text);
+  return true;
+}
+
+bool f_editor_move_cursor_to_boundary(FEditor *editor, bool end,
+                                      bool extend_selection) {
+  if (editor == NULL || !editor->active) {
+    return false;
+  }
+  GtkTextIter destination;
+  GtkTextIter anchor;
+  if (end) {
+    gtk_text_buffer_get_end_iter(editor->buffer, &destination);
+  } else {
+    gtk_text_buffer_get_start_iter(editor->buffer, &destination);
+  }
+  if (extend_selection) {
+    gtk_text_buffer_get_iter_at_mark(
+        editor->buffer, &anchor,
+        gtk_text_buffer_get_selection_bound(editor->buffer));
+    gtk_text_buffer_select_range(editor->buffer, &destination, &anchor);
+  } else {
+    gtk_text_buffer_place_cursor(editor->buffer, &destination);
+  }
+  gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(editor->view), &destination, 0.05,
+                               FALSE, 0.0, 0.0);
+  return true;
+}
+
+void f_editor_set_composed_preview(FEditor *editor, bool enabled) {
+  if (editor == NULL || editor->composed_preview == enabled) {
+    return;
+  }
+  editor->composed_preview = enabled;
+  bool was_committing = editor->committing;
+  editor->committing = true;
+  GtkTextIter start;
+  GtkTextIter end;
+  gtk_text_buffer_get_bounds(editor->buffer, &start, &end);
+  GtkTextTag *hidden = gtk_text_tag_table_lookup(
+      gtk_text_buffer_get_tag_table(editor->buffer), "folio-composed-hidden");
+  if (hidden != NULL && !gtk_text_iter_equal(&start, &end)) {
+    if (enabled) {
+      gtk_text_buffer_apply_tag(editor->buffer, hidden, &start, &end);
+    } else {
+      gtk_text_buffer_remove_tag(editor->buffer, hidden, &start, &end);
+    }
+  }
+  editor->committing = was_committing;
+  gtk_widget_add_css_class(editor->scroll, "folio-composed-preview");
+  gtk_widget_add_css_class(editor->view, "folio-composed-preview");
+  if (!enabled) {
+    gtk_widget_remove_css_class(editor->scroll, "folio-composed-preview");
+    gtk_widget_remove_css_class(editor->view, "folio-composed-preview");
+  }
+  gtk_widget_set_can_target(editor->bar, TRUE);
+  gtk_widget_set_can_target(editor->scroll, !enabled);
+  gtk_widget_set_can_target(editor->view, !enabled);
+  gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(editor->view), !enabled);
+}
+
+void f_editor_grab_focus(FEditor *editor) {
+  if (editor != NULL && editor->active) {
+    gtk_widget_grab_focus(editor->view);
+  }
 }
 
 static gboolean pending_cursor_idle(gpointer user_data) {
@@ -994,10 +1246,14 @@ static gboolean pending_cursor_idle(gpointer user_data) {
      * gtk_widget_translate_coordinates in GTK4. */
     if (gtk_widget_compute_point(pending->relative_widget, editor->view, &point,
                                  &view_point)) {
+      int buffer_x = 0;
+      int buffer_y = 0;
+      gtk_text_view_window_to_buffer_coords(
+          GTK_TEXT_VIEW(editor->view), GTK_TEXT_WINDOW_WIDGET,
+          (int)view_point.x, (int)view_point.y, &buffer_x, &buffer_y);
       GtkTextIter iter;
       if (gtk_text_view_get_iter_at_location(GTK_TEXT_VIEW(editor->view), &iter,
-                                             (int)view_point.x,
-                                             (int)view_point.y)) {
+                                             buffer_x, buffer_y)) {
         gtk_text_buffer_place_cursor(editor->buffer, &iter);
       }
     }
@@ -1034,7 +1290,7 @@ static void f_editor_begin_internal(FEditor *editor, FBlock *block, double zoom,
   editor->committing = false;
   set_zoom(editor, zoom);
   load_buffer(editor);
-  gtk_widget_set_visible(editor->container, TRUE);
+  f_editor_set_visible(editor, true);
   gtk_widget_grab_focus(editor->view);
   GtkTextIter end;
   gtk_text_buffer_get_end_iter(editor->buffer, &end);
@@ -1066,7 +1322,7 @@ void f_editor_cancel(FEditor *editor) {
   editor->committing = true;
   editor->active = false;
   editor->block = NULL;
-  gtk_widget_set_visible(editor->container, FALSE);
+  f_editor_set_visible(editor, false);
   if (editor->done != NULL) {
     editor->done(editor, editor->user_data, false, true);
   }
@@ -1074,6 +1330,183 @@ void f_editor_cancel(FEditor *editor) {
 
 FBlock *f_editor_block(FEditor *editor) {
   return editor->block;
+}
+
+static char *editor_line_text(FEditor *editor, const GtkTextIter *iter) {
+  GtkTextIter start = *iter;
+  gtk_text_iter_set_line_offset(&start, 0);
+  GtkTextIter end = start;
+  gtk_text_iter_forward_to_line_end(&end);
+  return gtk_text_buffer_get_text(editor->buffer, &start, &end, TRUE);
+}
+
+static bool editor_iter_location(FEditor *editor, const GtkTextIter *iter,
+                                 guint32 *paragraph, guint64 *byte_offset) {
+  char *line = editor_line_text(editor, iter);
+  glong chars = g_utf8_strlen(line, -1);
+  glong offset = MIN((glong)gtk_text_iter_get_line_offset(iter), chars);
+  const char *cursor = g_utf8_offset_to_pointer(line, offset);
+  *paragraph = (guint32)MAX(gtk_text_iter_get_line(iter), 0);
+  *byte_offset = (guint64)(cursor - line);
+  g_free(line);
+  return true;
+}
+
+static bool editor_iter_at_text_position(FEditor *editor, guint32 paragraph,
+                                         guint64 byte_offset,
+                                         GtkTextIter *iter) {
+  gint line_count = gtk_text_buffer_get_line_count(editor->buffer);
+  if (line_count <= 0) {
+    return false;
+  }
+  gint line_number = (gint)MIN(paragraph, (guint32)(line_count - 1));
+  if (!gtk_text_buffer_get_iter_at_line(editor->buffer, iter, line_number)) {
+    return false;
+  }
+  char *line = editor_line_text(editor, iter);
+  gsize length = strlen(line);
+  gsize byte = (gsize)MIN(byte_offset, (guint64)length);
+  while (byte > 0 && byte < length && (line[byte] & 0xc0) == 0x80) {
+    byte--;
+  }
+  glong char_offset = g_utf8_pointer_to_offset(line, line + byte);
+  gtk_text_iter_forward_chars(iter, (gint)char_offset);
+  g_free(line);
+  return true;
+}
+
+bool f_editor_get_cursor_location(FEditor *editor, guint32 *paragraph,
+                                  guint64 *byte_offset) {
+  if (editor == NULL || editor->block == NULL ||
+      paragraph == NULL || byte_offset == NULL) {
+    return false;
+  }
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_mark(editor->buffer, &iter,
+                                   gtk_text_buffer_get_insert(editor->buffer));
+  return editor_iter_location(editor, &iter, paragraph, byte_offset);
+}
+
+void f_editor_place_cursor(FEditor *editor, guint32 paragraph,
+                           guint64 byte_offset) {
+  if (editor == NULL || editor->block == NULL) {
+    return;
+  }
+  GtkTextIter iter;
+  if (!editor_iter_at_text_position(editor, paragraph, byte_offset, &iter)) {
+    return;
+  }
+  gtk_text_buffer_place_cursor(editor->buffer, &iter);
+  gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(editor->view), &iter, 0.05, FALSE,
+                               0.0, 0.0);
+}
+
+bool f_editor_get_selection_location(FEditor *editor,
+                                     guint32 *start_paragraph,
+                                     guint64 *start_byte,
+                                     guint32 *end_paragraph,
+                                     guint64 *end_byte) {
+  if (editor == NULL || editor->block == NULL || start_paragraph == NULL ||
+      start_byte == NULL || end_paragraph == NULL || end_byte == NULL) {
+    return false;
+  }
+  GtkTextIter start;
+  GtkTextIter end;
+  if (!gtk_text_buffer_get_selection_bounds(editor->buffer, &start, &end)) {
+    return false;
+  }
+  editor_iter_location(editor, &start, start_paragraph, start_byte);
+  editor_iter_location(editor, &end, end_paragraph, end_byte);
+  return *start_paragraph != *end_paragraph || *start_byte != *end_byte;
+}
+
+size_t f_editor_word_count(FEditor *editor) {
+  if (editor == NULL || editor->buffer == NULL) {
+    return 0;
+  }
+  GtkTextIter start;
+  GtkTextIter end;
+  gtk_text_buffer_get_bounds(editor->buffer, &start, &end);
+  char *text = gtk_text_buffer_get_text(editor->buffer, &start, &end, TRUE);
+  size_t count = f_word_count(text);
+  g_free(text);
+  return count;
+}
+
+GtkTextMark *f_editor_create_anchor_mark(FEditor *editor, guint32 paragraph,
+                                         guint64 byte_offset,
+                                         bool stick_after_insertions) {
+  if (editor == NULL || editor->block == NULL) {
+    return NULL;
+  }
+  GtkTextIter iter;
+  if (!editor_iter_at_text_position(editor, paragraph, byte_offset, &iter)) {
+    return NULL;
+  }
+  return gtk_text_buffer_create_mark(editor->buffer, NULL, &iter,
+                                     !stick_after_insertions);
+}
+
+bool f_editor_get_anchor_mark_location(FEditor *editor, GtkTextMark *mark,
+                                       guint32 *paragraph,
+                                       guint64 *byte_offset) {
+  if (editor == NULL || mark == NULL || gtk_text_mark_get_deleted(mark) ||
+      paragraph == NULL || byte_offset == NULL) {
+    return false;
+  }
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_mark(editor->buffer, &iter, mark);
+  return editor_iter_location(editor, &iter, paragraph, byte_offset);
+}
+
+void f_editor_delete_anchor_mark(FEditor *editor, GtkTextMark *mark) {
+  if (editor != NULL && mark != NULL && !gtk_text_mark_get_deleted(mark)) {
+    gtk_text_buffer_delete_mark(editor->buffer, mark);
+  }
+}
+
+void f_editor_begin_composed_selection(FEditor *editor, guint32 paragraph,
+                                       guint64 byte_offset) {
+  if (editor == NULL || !editor->active) {
+    return;
+  }
+  f_editor_end_composed_selection(editor);
+  GtkTextIter iter;
+  if (!editor_iter_at_text_position(editor, paragraph, byte_offset, &iter)) {
+    return;
+  }
+  gtk_text_buffer_place_cursor(editor->buffer, &iter);
+  editor->composed_anchor = gtk_text_buffer_create_mark(
+      editor->buffer, NULL, &iter, TRUE);
+  editor->composed_selecting = true;
+}
+
+void f_editor_update_composed_selection(FEditor *editor, guint32 paragraph,
+                                        guint64 byte_offset) {
+  if (editor == NULL || !editor->composed_selecting ||
+      editor->composed_anchor == NULL) {
+    return;
+  }
+  GtkTextIter cursor;
+  GtkTextIter anchor;
+  if (!editor_iter_at_text_position(editor, paragraph, byte_offset, &cursor)) {
+    return;
+  }
+  gtk_text_buffer_get_iter_at_mark(editor->buffer, &anchor,
+                                   editor->composed_anchor);
+  gtk_text_buffer_select_range(editor->buffer, &cursor, &anchor);
+  refresh_bar(editor);
+}
+
+void f_editor_end_composed_selection(FEditor *editor) {
+  if (editor == NULL) {
+    return;
+  }
+  if (editor->composed_anchor != NULL) {
+    gtk_text_buffer_delete_mark(editor->buffer, editor->composed_anchor);
+    editor->composed_anchor = NULL;
+  }
+  editor->composed_selecting = false;
 }
 
 static guint mark_mask_at(GtkTextIter *iter) {
@@ -1136,7 +1569,7 @@ FTextContent *f_editor_collect(FEditor *editor) {
   GtkTextIter start;
   GtkTextIter end;
   gtk_text_buffer_get_bounds(editor->buffer, &start, &end);
-  char *current = gtk_text_buffer_get_text(editor->buffer, &start, &end, FALSE);
+  char *current = gtk_text_buffer_get_text(editor->buffer, &start, &end, TRUE);
   bool unchanged = g_strcmp0(current, original->str) == 0;
   if (unchanged) {
     /* Tag-only edits (Ctrl+B…) keep the same text: compare the per-character
@@ -1290,7 +1723,7 @@ FTextContent *f_editor_collect(FEditor *editor) {
         }
         gtk_text_iter_forward_char(&run_end);
       }
-      char *text = gtk_text_buffer_get_text(editor->buffer, &run, &run_end, FALSE);
+      char *text = gtk_text_buffer_get_text(editor->buffer, &run, &run_end, TRUE);
       const char *marks[9];
       guint mark_count = 0;
       for (guint m = 0; EDITOR_MARK_NAMES[m] != NULL; m++) {
@@ -1322,6 +1755,24 @@ void f_editor_free(FEditor *editor) {
   }
   clear_pending_cursor(editor);
   g_idle_remove_by_data(editor);
+  if (editor->link_button != NULL) {
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(editor->link_button), NULL);
+  }
+  if (editor->color_button != NULL) {
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(editor->color_button), NULL);
+  }
+  f_editor_end_composed_selection(editor);
+  if (editor->buffer != NULL) {
+    g_signal_handlers_disconnect_by_data(editor->buffer, editor);
+  }
+  if (editor->key_controller != NULL) {
+    g_signal_handlers_disconnect_by_data(editor->key_controller, editor);
+    gtk_widget_remove_controller(editor->view, editor->key_controller);
+  }
+  if (editor->focus_controller != NULL) {
+    g_signal_handlers_disconnect_by_data(editor->focus_controller, editor);
+    gtk_widget_remove_controller(editor->view, editor->focus_controller);
+  }
   g_free(editor->zoom_class);
   g_free(editor);
 }

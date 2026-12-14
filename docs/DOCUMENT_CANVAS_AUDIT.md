@@ -48,30 +48,30 @@ flujo. Bloques libres conservan clic=seleccionar, doble=c editar.
 
 ### H2 · Composición binaria FLOW/FREE; sin ajuste de texto real (crítica)
 
-`FPlacementKind` legado sigue valiendo `FLOW|FREE`; `layout.c` aún apila una
-columna midiendo cada bloque independientemente. En esta continuación se
-añadió el contrato opcional `FComposition` común a los bloques y una primitiva
-Pango (`src/layout/text_composition.c`) que crea fragmentos con rangos UTF-8,
-atributos, cursor y rectángulos de selección, además de calcular intervalos
-contra varias exclusiones. Esto **todavía no produce ajuste en la aplicación**:
-el canvas, `render/text.c` y `GtkTextView` no consumen el nuevo compositor y
-no existe paridad visual mientras se edita.
+`FPlacementKind` legado sigue valiendo `FLOW|FREE`; `layout.c` conserva la
+columna heredada para bloques sin composición. El contrato opcional
+`FComposition` y la primitiva Pango crean fragmentos UTF-8 con atributos,
+cursor y selección. En el hito de 2026-12-12, la primera integración real de
+imagen ya conecta exclusiones a medición, dibujo e hit-test durante la edición;
+no se simula con cajas de texto separadas.
 
-**Parcial (Etapa 1/3)**: contrato/serialización/validación y el compositor
-Pango tienen pruebas unitarias sintéticas. Pendiente conectar el árbol y el
-reflujo incremental al render/editor existentes, validar selección/IME y
-escritura continua con interacciones gráficas, e integrar imágenes como
-primer objeto real. No se simula el ajuste con cuadros de texto separados.
+**Parcial (Etapa 1/3)**: anclaje y floats de imagen tienen cobertura gráfica y
+geométrica. Pendiente generalizar a otros objetos, validar bidi mixto entre
+fragmentos, selección/copia entre bloques y reflujo incremental. La E2E
+2026-12-14 comprueba una selección/copia continua dentro del mismo bloque antes
+y después del float, y el pegado exacto de nuevo en el documento. El
+`GtkTextView` sigue siendo el buffer nativo de edición, aunque su superficie se
+oculta mientras el canvas dibuja la composición con exclusiones.
 
 ### H3 · No hay regiones de documento (alta)
 
-La nota todavía se dibuja como una sola columna. Ahora el modelo C puede
-persistir `FDocumentRegion` (posición/tamaño, auto-altura, márgenes, padding,
-miembros por ID, fondo, bloqueo y orden) y valida IDs/referencias únicas. No
-hay aún render, movimiento conjunto, reflujo por ancho, duplicación ni
-navegación de múltiples regiones en la app. El round-trip sintético C está
-probado; compatibilidad funcional de edición con Rust antiguo no está
-demostrada. **Parcial (Etapa 1); interacción y navegación pendientes (Etapa 4).**
+Una nota nueva crea una región interactiva que define el ancho y refluye su
+contenido; el ancho se guarda/reabre y puede encuadrarse. El modelo persiste
+posición/tamaño, auto-altura, márgenes, padding, miembros por ID, fondo,
+bloqueo y orden. No hay aún múltiples regiones, movimiento conjunto,
+duplicación ni navegación espacial; la compatibilidad funcional con Rust
+antiguo no está demostrada. **Parcial (Etapa 1); multi-región pendiente
+(Etapa 4).**
 
 ### H4 · No hay layouts contenedores (alta)
 
@@ -86,8 +86,11 @@ etiqueta visible compite con el lienzo vacío; la tarjeta de plugin dice
 «Cargando plugin…» sin indicar estado final; bloques con bordes de tarjeta
 conviven con texto en flujo sin marco. Mitigado en esta entrega solo el
 placeholder de escritura (H1). La limpieza contextual completa (controles
-solo al seleccionar/editar, por tipo) es **Etapa 6**, con auditoría Junie
-propia; no se toca la toolbar en esta entrega.
+solo al seleccionar/editar, por tipo) sigue siendo **Etapa 6**. Las imágenes ya
+muestran controles de composición al seleccionar; tablas, web, dibujos y
+plugins aún no comparten esa capa contextual. La nueva auditoría Junie del
+hito de imagen fue acotada (sin defectos confirmados); una auditoría amplia
+terminó por límite de pasos y no se considera completa.
 
 ### H6 · Arbitraje de gestos frágil y sin tests de gestos (alta)
 
@@ -145,13 +148,13 @@ puerta obligatoria de entrega.
 | 0 | Auditoría crítica + línea base visual + Junie | **Hecha** (este documento) |
 | 1 | Fundamentos: regiones/modelo de composición | **Parcial**: modelo, validación y round-trip C; compatibilidad antigua pendiente |
 | 2 | Escritura natural sin crear bloques a mano | Base `d672297`; avance de escritura inmediata ya verificado, no equivale a documento continuo |
-| 3 | Composición enriquecida y ajuste de texto real | **Parcial**: geometría + Pango fragmentado probado; integración UI/editor pendiente |
+| 3 | Composición enriquecida y ajuste de texto real | **Parcial**: imagen conectada a layout, render y edición activa; faltan otros objetos, bidi mixto y optimización incremental |
 | 4 | Libertad espacial: multi-región, encuadre, guías | Pendiente (H9) |
 | 5 | Layouts y plugins como ciudadanos | Pendiente (H4) |
 | 6 | Interfaz contextual y fondos | Pendiente (H5) |
-| 7 | Optimización y validación completa | **Parcial**: suites 20/20 normal y ASan/UBSan; línea base de rendimiento, auditoría visual y validación de entrega pendientes |
+| 7 | Optimización y validación completa | **Parcial**: suites 21/21 release y ASan/UBSan; línea base de rendimiento, auditoría visual amplia y validación de entrega pendientes |
 
-## Evidencia del hito de fundamentos (2026-12-11)
+## Evidencia del hito de fundamentos (2026-12-11, histórica)
 
 `tests/unit/test_model` (26/26) y `tests/unit/test_composition` (9/9) pasan
 con ASan/UBSan activos y `ASAN_OPTIONS=detect_leaks=0`, según D-014. Las suites
@@ -176,9 +179,8 @@ schema, límites de regiones/tablas/celdas, fuga de ownership de región, schema
 de plugin, graphemes, glifos anchos y byte limit. Sigue sin resolverse el
 contexto bidi cuando una secuencia mixta cruza fragmentos. LeakSanitizer no
 pudo evaluar fugas por incompatibilidad con `ptrace`; ASan/UBSan sí pasaron.
-Son pruebas de motor/modelo, no de la aplicación: no hay nuevas capturas,
-vídeos ni auditoría visual porque el compositor aún no está conectado al
-canvas/editor.
+En ese checkpoint, las pruebas eran de motor/modelo, no de la aplicación; la
+integración visible posterior se registra en la sección de 2026-12-12.
 
 ## Evidencia (Etapa 2 verificada)
 
@@ -240,3 +242,31 @@ cancelar en ese modo); dos sospechas `incierto` preexistentes quedan
 abiertas para una ronda futura — `delete_selection` durante una edición no
 commitea antes de borrar, y un cursor pendiente de una sesión anterior no
 se limpia al empezar otra sin punto (inocuo por la guarda de bloque).
+
+## Integración de imagen y composición activa (2026-12-12)
+
+- E2E Xvfb ejecutada con una textura de captura real y eventos de teclado/ratón:
+  pegado en caret, escritura, selección, modos flotantes y ancho completo,
+  resize/move, anchura de región y guardar/cerrar/reabrir.
+- Comprobaciones de regresión: la geometría anclada gana hit-test cuando se
+  superpone al bloque de texto; spans grandes y queries saturadas del grid no
+  pierden índices; los floats quedan limitados a la región; un término largo no
+  se divide entre intervalos de exclusión; borrar el ancla convierte el objeto
+  en libre y undo restaura la referencia.
+- Suites normales y ASan/UBSan: `20/20` en ambas; la E2E completa tarda
+  `116.02 s` release y `109.71 s` ASan/UBSan. LeakSanitizer sigue sin
+  verificar por la restricción `ptrace` (`detect_leaks=0`). Se detectó y corrigió
+  una firma incompatible con GTK en `mark-set` durante la E2E instrumentada.
+- Rendimiento parcial, no aceptado como interactivo: recomposición completa de
+  `6000 B` con dos exclusiones, 30 muestras: p50/p95/p99 `80/193/420 ms`
+  release y `128/209/583 ms` sanitizada. Un párrafo de `36 000 B` sin
+  exclusiones tarda `0.372 s` release y `0.218 s` sanitizado. El frame logger
+  (CPU hasta Cairo, no presentation) registró 222 frames release con
+  p50/p95/p99 `0.610/7.479/19.494 ms` (`3/222` > `16.67 ms`). Invalidación
+  incremental y medida input-to-display continúan pendientes; no hay comparación
+  equivalente con `v1.0.2`.
+- Capturas individuales/GIFs en `artifacts/visual/region-image-integration/`.
+  Junie Lite devolvió un informe visual/adversarial con 13 capturas; el resumen y
+  sus limitaciones están en `VISUAL_REVIEW.md`. El informe precede a los fixes
+  locales de COD-01/02/03, por lo que la auditoría de esos cambios y los casos
+  multi-float/región fija quedan pendientes.

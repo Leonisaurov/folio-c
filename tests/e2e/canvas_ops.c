@@ -4,6 +4,7 @@
 #include "store/repository.h"
 #include "store/vault.h"
 #include "ui/canvas.h"
+#include "ui/editor.h"
 
 /* Canvas operations on a real widget and a real vault: selection, alignment,
  * zoom, undo/redo, deletion, and persistence of every block kind. */
@@ -66,8 +67,61 @@ static void pump_frames(int count) {
   }
 }
 
+static void test_composed_editor_hides_pixels_not_text(void) {
+  FBlock *block = f_block_text("Texto visible continúa");
+  FEditor *editor = f_editor_new(NULL, NULL);
+  GtkWidget *scroll = f_editor_widget(editor);
+  GtkWidget *toolbar = f_editor_toolbar_widget(editor);
+  GtkWidget *window = gtk_window_new();
+  GtkWidget *host = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_default_size(GTK_WINDOW(window), 480, 200);
+  gtk_window_set_child(GTK_WINDOW(window), host);
+  gtk_box_append(GTK_BOX(host), toolbar);
+  gtk_box_append(GTK_BOX(host), scroll);
+  gtk_window_present(GTK_WINDOW(window));
+  pump_frames(2);
+  f_editor_begin(editor, block, 1.0);
+  f_editor_set_composed_preview(editor, true);
+
+  GtkWidget *view =
+      gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scroll));
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+  GtkTextIter start;
+  GtkTextIter end;
+  gtk_text_buffer_get_bounds(buffer, &start, &end);
+  char *visual = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+  char *logical = gtk_text_buffer_get_text(buffer, &start, &end, TRUE);
+  g_assert_cmpstr(visual, ==, "");
+  g_assert_cmpstr(logical, ==, "Texto visible continúa");
+  g_assert_cmpuint(f_editor_word_count(editor), ==, 3);
+  g_free(visual);
+  g_free(logical);
+
+  gtk_text_buffer_get_end_iter(buffer, &end);
+  gtk_text_buffer_insert(buffer, &end, " texto", -1);
+  g_assert_cmpuint(f_editor_word_count(editor), ==, 4);
+  FTextContent *collected = f_editor_collect(editor);
+  g_assert_nonnull(collected);
+  char *plain = f_text_content_plain_text(collected);
+  g_assert_cmpstr(plain, ==, "Texto visible continúa texto");
+  g_free(plain);
+  f_text_content_free(collected);
+  g_free(collected);
+
+  f_editor_set_composed_preview(editor, false);
+  gtk_text_buffer_get_bounds(buffer, &start, &end);
+  visual = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+  g_assert_cmpstr(visual, ==, "Texto visible continúa texto");
+  g_free(visual);
+  f_editor_cancel(editor);
+  f_editor_free(editor);
+  gtk_window_destroy(GTK_WINDOW(window));
+  f_block_free(block);
+}
+
 int main(int argc, char **argv) {
   gtk_init();
+  test_composed_editor_hides_pixels_not_text();
   GError *error = NULL;
   char *dir = g_dir_make_tmp("folio-canvas-XXXXXX", &error);
   g_assert_no_error(error);
@@ -263,7 +317,73 @@ int main(int argc, char **argv) {
   g_free(orig_gid);
 
   f_note_free(reloaded);
+
+  /* Deleting an anchor keeps its unselected composition object as a free
+   * object at its last laid-out geometry instead of leaving a dangling ref. */
+  FNote *anchor_note = f_note_new("Anclaje");
+  FBlock *anchor_text = f_block_text("Texto con anclaje.");
+  FBlock *anchored_image = f_block_new("image");
+  anchored_image->has_composition = true;
+  anchored_image->composition.mode = F_COMPOSITION_FLOAT_RIGHT;
+  anchored_image->composition.position = F_COMPOSITION_RELATIVE;
+  anchored_image->composition.has_anchor = true;
+  anchored_image->composition.anchor.block_id = g_strdup(anchor_text->id);
+  anchored_image->composition.width = 120.0;
+  anchored_image->composition.height = 90.0;
+  anchored_image->composition.extra = json_object_new_object();
+  json_object_object_add(anchored_image->composition.extra, "future_field",
+                         json_object_new_string("retained"));
+  anchored_image->composition.anchor.extra = json_object_new_object();
+  json_object_object_add(anchored_image->composition.anchor.extra,
+                         "future_anchor_field",
+                         json_object_new_string("retained"));
+  g_ptr_array_add(anchor_note->blocks, anchor_text);
+  g_ptr_array_add(anchor_note->blocks, anchored_image);
+  f_canvas_set_note(canvas, anchor_note);
+  f_canvas_select(canvas, anchored_image->id);
+  json_object *extra_value = NULL;
+  g_assert_true(f_canvas_set_composition_mode(canvas, F_COMPOSITION_FREE));
+  g_assert_cmpint(anchored_image->composition.mode, ==, F_COMPOSITION_FREE);
+  g_assert_cmpint(anchored_image->composition.position, ==,
+                  F_COMPOSITION_ABSOLUTE);
+  g_assert_true(anchored_image->composition.has_anchor);
+  g_assert_true(json_object_object_get_ex(anchored_image->composition.extra,
+                                          "future_field", &extra_value));
+  g_assert_true(f_canvas_set_composition_mode(canvas,
+                                               F_COMPOSITION_FLOAT_RIGHT));
+  g_assert_true(
+      f_canvas_set_composition_mode(canvas, F_COMPOSITION_FULL_WIDTH));
+  g_assert_true(anchored_image->composition.has_anchor);
+  g_assert_true(json_object_object_get_ex(anchored_image->composition.extra,
+                                          "future_field", &extra_value));
+  g_assert_cmpstr(json_object_get_string(extra_value), ==, "retained");
+  g_assert_true(json_object_object_get_ex(
+      anchored_image->composition.anchor.extra, "future_anchor_field",
+      &extra_value));
+  g_assert_cmpstr(json_object_get_string(extra_value), ==, "retained");
+  g_assert_true(
+      f_canvas_set_composition_mode(canvas, F_COMPOSITION_FLOAT_RIGHT));
+  f_canvas_select(canvas, anchor_text->id);
+  f_canvas_delete_selection(canvas);
+  g_assert_cmpuint(anchor_note->blocks->len, ==, 1);
+  g_assert_cmpint(anchored_image->composition.mode, ==, F_COMPOSITION_FREE);
+  g_assert_false(anchored_image->composition.has_anchor);
+  g_assert_cmpint(anchored_image->placement.kind, ==, F_PLACEMENT_FREE);
+  g_assert_cmpfloat(anchored_image->placement.w, ==, 120.0);
+  g_assert_cmpfloat(anchored_image->placement.h, ==, 90.0);
+  g_assert_true(json_object_object_get_ex(anchored_image->composition.extra,
+                                          "future_field", &extra_value));
+  g_assert_cmpstr(json_object_get_string(extra_value), ==, "retained");
+  f_canvas_undo(canvas);
+  g_assert_cmpuint(anchor_note->blocks->len, ==, 2);
+  FBlock *restored_image = g_ptr_array_index(anchor_note->blocks, 1);
+  g_assert_true(restored_image->composition.has_anchor);
+  g_assert_true(json_object_object_get_ex(
+      restored_image->composition.anchor.extra, "future_anchor_field",
+      &extra_value));
+  g_assert_cmpstr(json_object_get_string(extra_value), ==, "retained");
   f_canvas_set_note(canvas, NULL);
+  f_note_free(anchor_note);
 
   /* The per-block accessible mirror is real: a list with one row per visible
    * block, activatable from assistive technology. */
@@ -341,7 +461,14 @@ int main(int argc, char **argv) {
   gtk_text_iter_forward_chars(&insert_at, 2);
   gtk_text_buffer_place_cursor(buffer, &insert_at);
   gtk_text_buffer_insert_at_cursor(buffer, "X", -1);
+  size_t saved_words = f_note_word_count(note);
+  size_t live_words = f_canvas_word_count(canvas);
+  gtk_text_buffer_get_end_iter(buffer, &insert_at);
+  gtk_text_buffer_insert(buffer, &insert_at, " liveword", -1);
+  g_assert_cmpuint(f_canvas_word_count(canvas), ==, live_words + 1);
+  g_assert_cmpuint(f_note_word_count(note), ==, saved_words);
   f_canvas_commit_edit(canvas);
+  g_assert_cmpuint(f_canvas_word_count(canvas), ==, saved_words + 1);
   pump_frames(5);
   {
     FBlock *text_block = find_block(note, text_id);

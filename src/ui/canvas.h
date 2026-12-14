@@ -39,6 +39,8 @@ FCanvas *f_canvas_new(void);
 /* The note is borrowed: the owner keeps it alive while it is displayed. */
 void f_canvas_set_note(FCanvas *canvas, FNote *note);
 FNote *f_canvas_get_note(FCanvas *canvas);
+size_t f_canvas_word_count(FCanvas *canvas);
+void f_canvas_rebase_editor_word_count(FCanvas *canvas);
 
 void f_canvas_set_theme(FCanvas *canvas, FTheme theme);
 void f_canvas_set_asset_resolver(FCanvas *canvas, FAssetResolver resolver,
@@ -84,6 +86,13 @@ bool f_canvas_can_undo(FCanvas *canvas);
 bool f_canvas_can_redo(FCanvas *canvas);
 
 void f_canvas_add_block(FCanvas *canvas, FBlock *block); /* takes ownership */
+/* Anchors a new composition object at the live or most recently committed
+ * editor caret. Returns false when no text insertion point is available. */
+bool f_canvas_anchor_block_to_edit_position(FCanvas *canvas, FBlock *block);
+bool f_canvas_has_edit_position(FCanvas *canvas);
+bool f_canvas_set_composition_mode(FCanvas *canvas, FCompositionMode mode);
+void f_canvas_begin_edit_at_position(FCanvas *canvas, const char *block_id,
+                                     guint32 paragraph, guint64 byte_offset);
 void f_canvas_delete_selection(FCanvas *canvas);
 void f_canvas_duplicate_selection(FCanvas *canvas);
 bool f_canvas_group_selection(FCanvas *canvas);
