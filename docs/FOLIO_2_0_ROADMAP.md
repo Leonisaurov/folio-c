@@ -10,6 +10,10 @@ El commit de fundamentos ya conservado es
 recuperar fue `26dc47773c11fdf0ce94cfd24deb19019d1c8a73`.
 La etiqueta anotada `v1.0.2` tiene objeto `8bd5a38296cec87571c7f94b4a3da5652ae3df78`
 y apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`.
+HEAD local/remoto comprobado al continuar esta cola: ambos en
+`847fbbd0d269de0c3ab1a15d9f0ab73740dcc1cf` (`develop/document-canvas`).
+Checkpoint inicial del motor de layouts: `cbea21d` (`feat: add nested
+container layouts`); hito parcial, no condición de cierre de la cola.
 
 ## Hitos en orden de dependencia
 
@@ -20,13 +24,13 @@ y apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`.
 | 2 | Compositor de líneas Pango con exclusiones | Parcial | Las exclusiones alimentan medida, dibujo y hit-test; los contextos Pango ya no reenvuelven por zoom y una E2E compara líneas al reabrir; bidi mixto e invalidación incremental pendientes |
 | 3 | Escritura y selección continuas | Parcial | Un GtkTextBuffer, selección continua a través de un float y copia/pegado byte-a-byte verificados; faltan spans enriquecidos en clipboard, IME extremo, Unicode/graphemes y bidi mixto |
 | 4 | Imagen como primer objeto de composición | Parcial | UI real: pegado en caret, MIME `image/png`, floats, ancho completo, mover/redimensionar, reflujo y round-trip; selector de archivos/DnD y auditoría amplia de los fixes pendientes |
-| 5 | Contrato genérico y objetos heterogéneos | Pendiente | Demo 2: imagen, dibujo, tabla, web, multimedia y plugin usan modos comunes; resize invalida localmente |
+| 5 | Contrato genérico y objetos heterogéneos | Parcial | El modelo y `FLayout` ya admiten contenedores comunes; faltan adaptadores y capacidades homogéneas para dibujo, tablas, web, multimedia y plugins |
 | 6 | Regiones espaciales y navegación inteligente | Parcial | Varias regiones por membresía, creación/escritura, movimiento conjunto, asa de reflujo, copia/eliminación con undo, alineación/snapping, encuadre y viewport reabierto están implementados; faltan trackpad físico, distribución y auditoría H9 completa |
-| 7 | Árbol reutilizable de layouts | Pendiente | Demo 4: vertical, horizontal, scroll con clipping real y libre; anidamiento, límites, referencias, profundidad/ciclos |
+| 7 | Árbol reutilizable de layouts | Parcial | Motor vertical/horizontal/scroll/libre, anidamiento, clips, hit-test, límites y persistencia inicial; faltan extracción, movimiento entre contenedores, reordenamiento y controles de restricciones |
 | 8 | Dibujo incrustado y libre | Pendiente | Demo 5: lienzo editable, coordenadas/zoom/clipping, pincel/borrador, selección, undo y persistencia sin mezclar world/local |
 | 9 | Web, multimedia y plugins integrados | Pendiente | Widgets/superficies con foco, scroll, visibilidad, clipping, escalado, lazy load y liberación; seguridad/firmas/permisos sin X11 |
 | 10 | Herramientas contextuales y fondos | Parcial | Modos de imagen aparecen solo con objeto seleccionado y no alteran layout; faltan controles de overlay completos, fondos con historial y revisión ergonómica |
-| 11 | Persistencia, compatibilidad, rendimiento, auditoría y entrega | Parcial | Release y ASan/UBSan pasan 21/21; faltan compatibilidad Rust/fixtures, LSan, benchmarks equivalentes con 1.0.2, auditoría amplia, vídeo y paquete aislado |
+| 11 | Persistencia, compatibilidad, rendimiento, auditoría y entrega | Parcial | Release y ASan/UBSan pasan 22/22; faltan compatibilidad Rust/fixtures, LSan, benchmarks equivalentes con 1.0.2, auditoría amplia, vídeo y paquete aislado |
 
 ## Recuperación y checkpoint de continuidad (2026-12-14)
 
@@ -152,12 +156,12 @@ y apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`.
 
 ## Próxima acción concreta
 
-Consolidar el contrato común de composición y avanzar al motor de contenedores:
-layouts vertical/horizontal/libre/scroll real, anidamiento y contenido
-heterogéneo, restricciones, padding, clipping, hit-test, scroll interno y
-persistencia. La E2E de regiones ya es visible e interactiva, pero no marca el
-objetivo 2.0 como terminado ni sustituye las pruebas físicas de trackpad,
-distribución espacial, navegación H9 ni auditorías pendientes.
+Completar extracción, movimiento entre contenedores y reordenamiento de
+miembros desde la UI, además de controles sencillos para restricciones, tamaños,
+padding y espaciado. Después extender el contrato común a dibujo, tablas, web,
+multimedia y plugins; el motor básico y sus cuatro tipos ya tienen pruebas, pero
+la E2E heterogénea, trackpad físico, distribución espacial, navegación H9 y
+auditorías siguen pendientes.
 
 Luego continúan selector de archivos/DnD, formatos enriquecidos de clipboard,
 Unicode/IME/bidi, compatibilidad Rust, layouts, dibujo, web/multimedia/plugins,
@@ -183,6 +187,26 @@ amplia y paquete de desarrollo aislado. Véase la cola completa de
   evento→fin de draw `85.464 ms`, así que rendimiento sigue parcial. Presentación
   del compositor no medida; no se compara con `v1.0.2` sin E2E equivalente.
 - Release y ASan/UBSan: `21/21`; LSan sigue pendiente con `detect_leaks=0`.
+
+## Hito inicial del motor de contenedores (2026-12-14, parcial)
+
+- `FBlock` persiste layouts vertical/horizontal/libre/scroll, scroll vertical,
+  horizontal o ambos, miembros ordenados, alineación, padding, gap y clipping.
+  `FComposition.flex` distribuye espacio con mínimos y máximos.
+- `src/layout/container_layout.c` y `.h` separan el árbol del canvas: medición,
+  dimensiones preferidas/restringidas, anidamiento, scroll con clip, hit-test,
+  visibilidad y límites de profundidad/recursos. El modelo rechaza ciclos,
+  múltiples padres, IDs/referencias ausentes y geometría inválida.
+- `FLayout` incluye miembros anidados y las regiones expanden raíces a sus hijos.
+  Cairo, hit-test, marquee y snapping respetan el clip. El menú GTK crea un
+  contenedor, envuelve selección compatible o cambia el layout seleccionado;
+  undo/redo y duplicación profunda independiente se prueban en `canvas_ops`.
+- Suites completas release y ASan/UBSan: `22/22`; `e2e_ui` tomó `129.02 s` y
+  `129.75 s` respectivamente. Ambas se ejecutaron sin `tcr` porque no está
+  instalado. LSan no se ejecutó (`detect_leaks=0`).
+- No se generaron capturas/GIF de la demostración heterogénea obligatoria ni se
+  validó trackpad físico. Faltan extracción, mover entre contenedores, ordenar
+  miembros y controles contextuales de propiedades.
 
 ## Artefactos exigidos por cada hito visual
 

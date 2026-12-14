@@ -13,6 +13,13 @@ usuario después de probar una versión aislada.
 ## Rama, commits y protección de datos
 
 - Repositorio: `/root/Develop/C/Notas`; rama `develop/document-canvas`.
+- Verificación al reanudar esta tarea: HEAD local y
+  `origin/develop/document-canvas` coincidían en
+  `847fbbd0d269de0c3ab1a15d9f0ab73740dcc1cf`. El código de contenedores de esta
+  entrega aún estaba en el árbol de trabajo durante la validación.
+- Checkpoint del motor común de layouts: `cbea21d` (`feat: add nested container
+  layouts`), creado en `develop/document-canvas`; documentación de continuidad
+  incorporada en el commit siguiente.
 - HEAD al recuperar: `26dc47773c11fdf0ce94cfd24deb19019d1c8a73`. El checkpoint
   funcional de consolidación es `7e433fcdf3ba7f8313782774642d0f4ce5e0484c`
   (`feat: integrate image composition with continuous editing`).
@@ -97,6 +104,29 @@ usuario después de probar una versión aislada.
   release y `129.71 s` ASan/UBSan. Esta última usa `detect_leaks=0`; LSan sigue
   pendiente y no se afirma ausencia de fugas.
 
+## Motor inicial de contenedores (2026-12-14, parcial)
+
+- `FBlock` persiste contenedores verticales, horizontales, libres y con scroll,
+  alineación, ejes de desplazamiento, padding, gap, clip y miembros ordenados;
+  `FComposition.flex` distribuye espacio disponible con mínimos y máximos.
+- El módulo separado `src/layout/container_layout.c` mide tamaños preferidos,
+  resuelve anidamiento, flujo/flex, scroll horizontal/vertical, clipping, cajas,
+  hit-test y culling. El modelo rechaza IDs/miembros inválidos, múltiples
+  padres, ciclos, dimensiones no finitas y profundidad mayor que 32.
+- `FLayout` integra las cajas de contenedores con el índice espacial común.
+  Las regiones expanden raíces a sus descendientes; Cairo, hit-test, culling,
+  marquee y snapping respetan el clip. En la UI existe un menú para crear los
+  cuatro tipos, envolver selección compatible o cambiar el tipo del contenedor
+  seleccionado. La duplicación clona el árbol con IDs nuevos y remapea
+  referencias internas.
+- `canvas_ops` verifica crear/wrap, cambiar layout, duplicar sin referencias
+  compartidas, membresía regional, undo/redo y round-trip JSON. Release y
+  ASan/UBSan pasan `22/22`; la E2E UI tarda `129.02 s` release y `129.75 s`
+  sanitizada (`detect_leaks=0`). Se ejecutó sin `tcr`, que no está disponible.
+- No se generaron capturas/GIF de la demostración solicitada ni se probó
+  interacción física con el menú/gestos; las pruebas cubren el widget/canvas y
+  la operación API, no la demostración completa de Folio 2.0.
+
 ## Evidencia y pruebas
 
 - E2E de edición/imagen: `artifacts/visual/folio-c-2-e2e-boundary-nav-2026-12-14/`.
@@ -135,16 +165,17 @@ Para capturar una E2E directamente, define `FOLIO_BIN`, los tres helpers de
 
 ## Límites conocidos
 
-- Las regiones interactivas están implementadas, pero siguen pendientes la
-  distribución espacial, trackpad físico, validación visual completa de H9 y
-  auditoría de todos los conflictos entre editor/selección/pan.
+- El motor de contenedores es parcial: faltan extraer/mover/reordenar miembros
+  desde la UI, editar padding/gap/tamaños con controles contextuales y completar
+  todos los casos de scroll/gestos. Siguen pendientes distribución espacial,
+  trackpad físico, validación visual completa de H9 y auditoría de conflictos.
 - No está demostrada compatibilidad funcional de ida y vuelta con Folio Rust
   1.0.2 ni comportamiento seguro al abrir datos nuevos desde versiones antiguas.
 - Selector de archivos/DnD de imagen, clipboard enriquecido, emoji, marcas
   combinantes, IME con floats y bidi mixto requieren más pruebas.
-- Faltan layouts vertical/horizontal/libre/scroll reales, dibujo integrado,
-  WebKit/multimedia/plugins dentro del flujo, fondos por región y política
-  configurable de retención.
+- Faltan composición común para todos los tipos, dibujo integrado, WebKit/
+  multimedia/plugins dentro del flujo, fondos por región y política configurable
+  de retención.
 - Faltan feedback de presentación/input-to-display real, comparación homogénea
   con 1.0.2, validación de rendimiento de larga duración, LSan en entorno
   permitido, revisión adversarial amplia y paquete preliminar instalable.
@@ -153,11 +184,11 @@ Para capturar una E2E directamente, define `FOLIO_BIN`, los tres helpers de
 
 ## Cola completa y próximo paso
 
-Próximo paso concreto: avanzar del canvas regional al contrato común de
-contenedores, con layouts vertical/horizontal/libre/scroll, anidamiento y
-contenido heterogéneo usando `FComposition`/`FLayout`. En paralelo, seguir
-cerrando H9, distribución espacial, clipboard enriquecido, IME/bidi, tablas,
-dibujo y herramientas contextuales; no cerrar Folio 2.0 tras este hito.
+Próximo paso concreto: completar las operaciones contextuales de extracción,
+movimiento y reordenamiento de miembros, más edición sencilla de restricciones
+y tamaños; luego ampliar el contrato común a dibujo, tablas, web, multimedia y
+plugins. En paralelo, seguir cerrando H9, distribución espacial, clipboard
+enriquecido, IME/bidi y herramientas/fondos; no cerrar Folio 2.0 tras este hito.
 
 Cola restante, en orden de dependencia:
 

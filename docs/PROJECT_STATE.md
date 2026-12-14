@@ -5,17 +5,18 @@
 > real con pacman).
 > barra de formato, tema de plugins ABI 2, diarios DST/backfill, WebKit
 > diferido, instalación verificada y auditoría Junie final).
-> Última actualización de continuidad: 2026-12-14 (regiones espaciales
-> interactivas, navegación, composición localizada y persistencia; hito experimental).
+> Última actualización de continuidad: 2026-12-14 (motor inicial de layouts
+> anidados y persistencia; entrega parcial, no aceptación de Folio 2.0).
 
 ## En una línea
 
 Folio C 1.0.2 sigue siendo la base estable protegida. En `develop/document-canvas`
 Folio 2.0 permite regiones documentales independientes, edición continua con
 imágenes flotantes y contenido libre, navegación/encuadre, snapping y guardado
-tras reabrir; el compositor reutiliza layouts de regiones no afectadas. Persisten
-layouts/objetos heterogéneos, compatibilidad funcional Rust, H9 de apertura fría
-y auditorías independientes. El árbol `/root/Develop/Rust/Notas` no se modificó.
+tras reabrir; el primer motor vertical/horizontal/libre/scroll compone miembros
+anidados y clips desde `FLayout`. Persisten extracción/reordenamiento de miembros,
+objetos heterogéneos, compatibilidad funcional Rust, H9 de apertura fría y
+auditorías independientes. El árbol `/root/Develop/Rust/Notas` no se modificó.
 
 ## Hito actual Folio 2.0 (2026-12-14)
 
@@ -28,6 +29,11 @@ y auditorías independientes. El árbol `/root/Develop/Rust/Notas` no se modific
   Checkpoint: `fd10ba92c1a746b2bf48e58407c85a923c430e45` en
   `develop/document-canvas`, publicado en `origin/develop/document-canvas` por
   push normal fast-forward. No se publicó versión estable.
+- Al continuar la fase de layouts, HEAD local y remoto coincidían en
+  `847fbbd0d269de0c3ab1a15d9f0ab73740dcc1cf`; la rama permanece
+  `develop/document-canvas`.
+- Checkpoint del motor común de layouts: `cbea21d` (`feat: add nested
+  container layouts`); hito parcial, release/ASan/UBSan `22/22`.
 - `origin/develop/document-canvas` se creó con push normal y trackea la rama
   local; no integrar en `master` ni forzar pushes.
 - Las exclusiones de imagen se usan en medida, dibujo, caret, selección e
@@ -51,16 +57,21 @@ y auditorías independientes. El árbol `/root/Develop/Rust/Notas` no se modific
 - H9 está parcialmente cubierto: `fit_all` incluye bloques libres fuera de
   regiones y un test GTK verifica límites visibles con coordenadas negativas y
   positivas. Sigue pendiente una captura de apertura fría sin viewport guardado.
-- Suite completa release: `21/21`; ASan/UBSan: `21/21`. `ASAN_OPTIONS=detect_leaks=0`
+- Suite completa release: `22/22`; ASan/UBSan: `22/22`. `ASAN_OPTIONS=detect_leaks=0`
   por la limitación ptrace; LeakSanitizer no se reporta como ejecutado. El
   `build-asan` enlaza `libasan.so.8` y `libubsan.so.1`.
 - Capturas reales, logs y texto copiado: `artifacts/visual/folio-c-2-e2e-full-selection-2026-12-14/`.
   La auditoría acotada de Junie no halló defectos comprobados; dos solicitudes
   amplias terminaron por límite de pasos y no cuentan como auditorías completas.
-- Próximo hito: contrato común de contenedores con layouts verticales,
-  horizontales, libres y con scroll, anidamiento y contenido heterogéneo sobre
-  `FComposition`; continuar auditorías de geometría, navegación, edición,
-  persistencia, visual, seguridad/memoria y rendimiento.
+- Hito parcial de contenedores: modelo con cuatro flujos y flex, módulo de layout
+  separado, anidamiento, clipping/hit-test, menú GTK para crear/wrap/cambiar
+  tipo, duplicación profunda y undo/redo probados. Release y ASan/UBSan pasan
+  `22/22`; LeakSanitizer no se ejecutó y no hay evidencia visual de la demo
+  heterogénea obligatoria.
+- Siguiente: extraer/mover/reordenar miembros y configurar restricciones con
+  controles contextuales; luego integrar dibujo, tablas, web, multimedia y
+  plugins. Continuar H9, rendimiento, compatibilidad y auditorías; no publicar
+  ni integrar en `master`.
 
 ## Fundamentos y región inicial (checkpoint histórico desde `d6722973f2b88c4f5eef0f65e062f61330e0418b`)
 
