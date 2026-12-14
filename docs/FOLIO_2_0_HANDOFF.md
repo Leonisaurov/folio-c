@@ -14,15 +14,20 @@ usuario después de probar una versión aislada.
 
 - Repositorio: `/root/Develop/C/Notas`; rama `develop/document-canvas`.
 - HEAD al recuperar: `26dc47773c11fdf0ce94cfd24deb19019d1c8a73`. El checkpoint
-  de consolidación que contiene esta actualización se anotará al terminar el
-  commit de trabajo.
+  funcional de consolidación es `7e433fcdf3ba7f8313782774642d0f4ce5e0484c`
+  (`feat: integrate image composition with continuous editing`).
 - Al inicio había 29 archivos trackeados modificados y archivos de evidencia
   sin seguimiento. Se inspeccionaron y conservaron; no se limpió ni revirtió
   nada. No había stashes ni worktrees adicionales.
+- Tras el checkpoint, el contenido trackeado está limpio; quedan directorios
+  históricos de captura y `__pycache__` sin seguimiento, preservados y fuera
+  del commit. No son cambios de código ni se borraron.
 - La etiqueta anotada `v1.0.2` (`8bd5a38296cec87571c7f94b4a3da5652ae3df78`)
   apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`; no se
   modificó. `origin` solo tenía `master` en `1c4204b`, sin rama remota de
   desarrollo al recuperar.
+- El push normal de `develop/document-canvas` está pendiente; nunca usar force
+  push ni integrar en `master`.
 - `/root/Develop/Rust/Notas` no se inspeccionó ni modificó. Las pruebas usan
   bóvedas y contenido sintéticos, no bóvedas personales.
 

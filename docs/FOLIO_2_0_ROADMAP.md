@@ -35,8 +35,9 @@ y apunta al commit estable `1c4204bad8c7a9049b64c99239b2474c58fda619`.
   No había stashes ni worktrees adicionales. Se preservó todo ese trabajo; el
   árbol Rust no se abrió ni modificó.
 - `origin` solo tenía `master` en `1c4204b`; no había rama remota de desarrollo.
-  La etiqueta `v1.0.2` no se modificó. El checkpoint actual se registrará en
-  `docs/FOLIO_2_0_HANDOFF.md` después del commit normal de consolidación.
+  La etiqueta `v1.0.2` no se modificó. El checkpoint funcional quedó en
+  `7e433fcdf3ba7f8313782774642d0f4ce5e0484c` y está registrado en
+  `docs/FOLIO_2_0_HANDOFF.md`; un push normal aún está pendiente.
 - El cambio de zoom se mantuvo fuera de la composición Pango: el test y la E2E
   a 80.4 % confirman los mismos conteos de líneas en medida/dibujo.
 - La E2E real ahora lee texto desde un segundo cliente GTK, selecciona/copia una
