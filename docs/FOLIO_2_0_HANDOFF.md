@@ -30,8 +30,10 @@ usuario después de probar una versión aislada.
   `c1d96bb`. Este follow-up también se sube por fast-forward; nunca force-push
   ni integrar en `master`.
 - HEAD real al iniciar el ciclo de regiones: `b41cf7836d70527d45052b67efbe24bdb699c632`
-  en `develop/document-canvas`. El trabajo descrito a continuación está en la
-  rama de desarrollo; su SHA de checkpoint se añadirá después del commit.
+  en `develop/document-canvas`.
+- Checkpoint espacial: `fd10ba92c1a746b2bf48e58407c85a923c430e45`
+  (`feat: add interactive spatial document regions`); se enviará por push normal
+  junto con la actualización de este handoff.
 - `/root/Develop/Rust/Notas` no se inspeccionó ni modificó. Las pruebas usan
   bóvedas y contenido sintéticos, no bóvedas personales.
 

@@ -25,8 +25,9 @@ y auditorías independientes. El árbol `/root/Develop/Rust/Notas` no se modific
   trackeados modificados, sin stashes ni worktrees adicionales. Tag `v1.0.2`
   anotado `8bd5a382…` apunta al commit estable `1c4204b…`; no fue modificado.
 - HEAD real al comenzar la fase espacial: `b41cf7836d70527d45052b67efbe24bdb699c632`.
-  Las modificaciones actuales aún no tienen checkpoint commit; no se publicó
-  versión estable.
+  Checkpoint: `fd10ba92c1a746b2bf48e58407c85a923c430e45` en
+  `develop/document-canvas`; el push normal está pendiente de este commit de
+  actualización del estado. No se publicó versión estable.
 - `origin/develop/document-canvas` se creó con push normal y trackea la rama
   local; no integrar en `master` ni forzar pushes.
 - Las exclusiones de imagen se usan en medida, dibujo, caret, selección e
