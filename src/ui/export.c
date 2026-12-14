@@ -303,6 +303,8 @@ static char *note_to_markdown(FNote *note, FVault *vault, const char *path,
         g_string_append_printf(out, "<!-- plugin %s -->\n\n",
                                block->content.plugin.plugin);
         break;
+      case F_BLOCK_CONTAINER:
+        break;
       case F_BLOCK_RAW:
         g_string_append_printf(out, "<!-- bloque %s no exportado -->\n\n",
                                block->type);
@@ -478,6 +480,8 @@ static char *note_to_html(FNote *note, FVault *vault, const char *path,
       case F_BLOCK_PLUGIN:
         g_string_append_printf(out, "<!-- plugin %s -->\n",
                                block->content.plugin.plugin);
+        break;
+      case F_BLOCK_CONTAINER:
         break;
       case F_BLOCK_RAW:
         g_string_append_printf(out, "<!-- bloque %s -->\n", block->type);
@@ -670,6 +674,8 @@ static bool note_to_pdf(FNote *note, FVault *vault, const char *path,
         break;
       case F_BLOCK_PLUGIN:
         pdf_line(&pdf, block->content.plugin.plugin, 9, PANGO_WEIGHT_NORMAL);
+        break;
+      case F_BLOCK_CONTAINER:
         break;
       case F_BLOCK_RAW:
         pdf_line(&pdf, block->type, 9, PANGO_WEIGHT_NORMAL);

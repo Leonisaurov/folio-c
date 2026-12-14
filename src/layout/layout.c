@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/model.h"
+#include "container_layout.h"
 
 FPoint f_point(double x, double y) {
   FPoint point = {x, y};
@@ -44,6 +45,15 @@ FRect f_rect_union(FRect rect, FRect other) {
   double right = MAX(f_rect_right(rect), f_rect_right(other));
   double bottom = MAX(f_rect_bottom(rect), f_rect_bottom(other));
   return f_rect(x, y, right - x, bottom - y);
+}
+
+static FRect rect_intersection(FRect rect, FRect other) {
+  double left = MAX(rect.x, other.x);
+  double top = MAX(rect.y, other.y);
+  double right = MIN(f_rect_right(rect), f_rect_right(other));
+  double bottom = MIN(f_rect_bottom(rect), f_rect_bottom(other));
+  return f_rect(left, top, MAX(0.0, right - left),
+                MAX(0.0, bottom - top));
 }
 
 FRect f_rect_translated(FRect rect, double dx, double dy) {
@@ -364,6 +374,51 @@ double f_composition_clamp_float_y(double proposed_offset,
   return maximum < minimum ? minimum : CLAMP(proposed_offset, minimum, maximum);
 }
 
+static void append_container_boxes(FLayout *layout,
+                                   const FContainerLayout *container_layout,
+                                   GHashTable *blocks_by_id,
+                                   const char *root_id, FRect *bbox,
+                                   bool *any) {
+  FBlock *root = g_hash_table_lookup(blocks_by_id, root_id);
+  int64_t root_z = root == NULL
+                       ? 0
+                       : root->placement.kind == F_PLACEMENT_FREE
+                             ? root->placement.z
+                             : root->has_composition
+                                   ? root->composition.layer
+                                   : 0;
+  for (guint i = 0; i < container_layout->boxes->len; i++) {
+    const FContainerLayoutBox *source =
+        g_ptr_array_index(container_layout->boxes, i);
+    FBlock *block = g_hash_table_lookup(blocks_by_id, source->id);
+    if (block == NULL) {
+      continue;
+    }
+    FBlockBox *box = g_new0(FBlockBox, 1);
+    box->id = g_strdup(source->id);
+    box->rect = source->rect;
+    box->clip = source->clip;
+    box->has_clip = source->has_clip;
+    box->container = source->is_container;
+    box->composed_object = g_strcmp0(source->id, root_id) != 0;
+    box->free = box->composed_object
+                    ? source->free_position
+                    : block->placement.kind == F_PLACEMENT_FREE ||
+                          source->is_container;
+    box->z = root_z;
+    g_ptr_array_add(layout->boxes, box);
+    g_hash_table_insert(layout->by_id, box->id, box);
+    f_spatial_grid_insert(layout->grid, layout->boxes->len - 1, box->rect);
+    FRect visible_rect = box->has_clip
+                             ? rect_intersection(box->rect, box->clip)
+                             : box->rect;
+    if (visible_rect.w > 0.0 && visible_rect.h > 0.0) {
+      *bbox = *any ? f_rect_union(*bbox, visible_rect) : visible_rect;
+      *any = true;
+    }
+  }
+}
+
 FLayout *f_layout_note(const FNote *note, FMeasureFunc measure,
                        gpointer user_data) {
   return f_layout_note_with(note, f_flow_options_default(), measure, user_data);
@@ -382,6 +437,37 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
   double y = options.top;
   bool any = false;
   FRect bbox = f_rect(0, 0, layout->flow_width, 0);
+
+  GHashTable *blocks_by_id = g_hash_table_new(g_str_hash, g_str_equal);
+  GHashTable *contained_blocks = g_hash_table_new(g_str_hash, g_str_equal);
+  FContainerLayoutContext *container_context = NULL;
+  if (note != NULL) {
+    bool has_container = false;
+    for (guint i = 0; i < note->blocks->len; i++) {
+      FBlock *block = g_ptr_array_index(note->blocks, i);
+      g_hash_table_insert(blocks_by_id, block->id, block);
+      if (block->kind != F_BLOCK_CONTAINER) {
+        continue;
+      }
+      has_container = true;
+      if (block->content.container.child_ids == NULL) {
+        continue;
+      }
+      for (guint child_index = 0;
+           child_index < block->content.container.child_ids->len;
+           child_index++) {
+        g_hash_table_add(
+            contained_blocks,
+            g_ptr_array_index(block->content.container.child_ids, child_index));
+      }
+    }
+    if (has_container) {
+      GError *container_error = NULL;
+      container_context = f_container_layout_context_new(
+          note, measure, user_data, &container_error);
+      g_clear_error(&container_error);
+    }
+  }
 
   if (note != NULL) {
     GHashTable *full_width_by_anchor = g_hash_table_new_full(
@@ -403,9 +489,51 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
     }
     for (guint i = 0; i < note->blocks->len; i++) {
       const FBlock *block = g_ptr_array_index(note->blocks, i);
+      if (container_context != NULL &&
+          g_hash_table_contains(contained_blocks, block->id)) {
+        continue;
+      }
       if (block_is_anchored_float(block) ||
           block_is_anchored_full_width(block)) {
         continue;
+      }
+      if (container_context != NULL && block->kind == F_BLOCK_CONTAINER) {
+        FRect rect;
+        bool free_container = block->placement.kind == F_PLACEMENT_FREE;
+        bool measured = true;
+        if (free_container) {
+          rect = f_rect(block->placement.x, block->placement.y,
+                        block->placement.w, block->placement.h);
+        } else {
+          GError *container_error = NULL;
+          FSize preferred = f_container_layout_context_measure(
+              container_context, block->id, layout->flow_width,
+              &container_error);
+          if (container_error != NULL) {
+            g_clear_error(&container_error);
+            measured = false;
+          }
+          double width = block->has_composition &&
+                                 block->composition.width > 0.0
+                             ? preferred.width
+                             : layout->flow_width;
+          rect = f_rect(options.left, y, width, preferred.height);
+        }
+        if (measured) {
+          GError *container_error = NULL;
+          FContainerLayout *nested = f_container_layout_context_compute(
+              container_context, block->id, rect, &container_error);
+          if (nested != NULL) {
+            append_container_boxes(layout, nested, blocks_by_id, block->id,
+                                   &bbox, &any);
+            f_container_layout_free(nested);
+            if (!free_container) {
+              y += rect.h + options.gap;
+            }
+            continue;
+          }
+          g_clear_error(&container_error);
+        }
       }
       FRect rect;
       if (block->placement.kind == F_PLACEMENT_FREE) {
@@ -550,6 +678,9 @@ FLayout *f_layout_note_with(const FNote *note, FFlowOptions options,
       any = true;
     }
   }
+  f_container_layout_context_free(container_context);
+  g_hash_table_unref(contained_blocks);
+  g_hash_table_unref(blocks_by_id);
   layout->bbox = any ? bbox : f_rect(0, 0, layout->flow_width, 0);
   layout->flow_height = MAX(y - options.gap - options.top, 0.0);
   layout->flow_bbox =
@@ -600,7 +731,8 @@ FBlockBox *f_layout_hit_test(const FLayout *layout, FPoint world) {
       continue;
     }
     FBlockBox *box = g_ptr_array_index(layout->boxes, index);
-    if (!f_rect_contains(box->rect, world)) {
+    if (!f_rect_contains(box->rect, world) ||
+        (box->has_clip && !f_rect_contains(box->clip, world))) {
       continue;
     }
     if (best == NULL || box->z >= best->z) {
@@ -637,13 +769,26 @@ GPtrArray *f_layout_visible(const FLayout *layout, const FViewport *viewport,
       continue;
     }
     FBlockBox *box = g_ptr_array_index(layout->boxes, index);
-    if (f_rect_intersects(box->rect, expanded)) {
+    FRect visible_rect = box->rect;
+    if (box->has_clip) {
+      double left = MAX(visible_rect.x, box->clip.x);
+      double top = MAX(visible_rect.y, box->clip.y);
+      double right = MIN(f_rect_right(visible_rect), f_rect_right(box->clip));
+      double bottom = MIN(f_rect_bottom(visible_rect), f_rect_bottom(box->clip));
+      visible_rect = f_rect(left, top, MAX(0.0, right - left),
+                            MAX(0.0, bottom - top));
+    }
+    if (f_rect_intersects(visible_rect, expanded)) {
       /* Return an independent copy so callers can sort/free freely. */
       FBlockBox *copy = g_new0(FBlockBox, 1);
       copy->id = g_strdup(box->id);
       copy->rect = box->rect;
+      copy->clip = box->clip;
       copy->z = box->z;
       copy->free = box->free;
+      copy->composed_object = box->composed_object;
+      copy->has_clip = box->has_clip;
+      copy->container = box->container;
       g_ptr_array_add(visible, copy);
     }
   }

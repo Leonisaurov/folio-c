@@ -20,7 +20,7 @@ const char *const F_TEXT_MARKS[] = {
 
 const char *const F_KNOWN_BLOCK_KINDS[] = {
     "text", "table", "image", "file", "audio", "video", "web", "drawing",
-    "plugin", NULL};
+    "plugin", "container", NULL};
 
 /* ------------------------------------------------------- JSON utilities */
 
@@ -1450,7 +1450,7 @@ static const char *const COMPOSITION_KEYS[] = {
     "mode",          "position",       "layer",        "anchor",
     "x",             "y",              "width",        "height",
     "min_width",     "min_height",     "max_width",    "max_height",
-    "exclusion_margin", NULL};
+    "flex",          "exclusion_margin", NULL};
 
 static const char *const ANCHOR_KEYS[] = {
     "block_id", "paragraph", "byte_offset", "after", NULL};
@@ -1461,7 +1461,7 @@ static bool region_field_has_type(json_object *object, const char *key,
 static bool composition_number_fields_valid(json_object *object) {
   static const char *const number_keys[] = {
       "x", "y", "width", "height", "min_width", "min_height",
-      "max_width", "max_height", "exclusion_margin", NULL};
+      "max_width", "max_height", "flex", "exclusion_margin", NULL};
   for (const char *const *key = number_keys; *key != NULL; key++) {
     json_object *value = NULL;
     if (json_object_object_get_ex(object, *key, &value) &&
@@ -1509,6 +1509,7 @@ static bool composition_from_json(json_object *object,
   composition->min_height = f_json_double(object, "min_height", 0.0);
   composition->max_width = f_json_double(object, "max_width", 0.0);
   composition->max_height = f_json_double(object, "max_height", 0.0);
+  composition->flex = f_json_double(object, "flex", 0.0);
   composition->exclusion_margin =
       f_json_double(object, "exclusion_margin", 0.0);
   composition->extra = extra_fields(object, COMPOSITION_KEYS);
@@ -1594,6 +1595,10 @@ static json_object *composition_to_json(const FComposition *composition) {
                          json_object_new_double(composition->max_width));
   json_object_object_add(object, "max_height",
                          json_object_new_double(composition->max_height));
+  if (composition->flex > 0.0) {
+    json_object_object_add(object, "flex",
+                           json_object_new_double(composition->flex));
+  }
   json_object_object_add(object, "exclusion_margin",
                          json_object_new_double(composition->exclusion_margin));
   if (composition->has_anchor) {
@@ -1631,6 +1636,7 @@ bool f_composition_validate(const FComposition *composition, GError **error) {
                            composition->min_height,
                            composition->max_width,
                            composition->max_height,
+                           composition->flex,
                            composition->exclusion_margin};
   for (guint i = 0; i < G_N_ELEMENTS(values); i++) {
     if (!isfinite(values[i])) {
@@ -1642,7 +1648,7 @@ bool f_composition_validate(const FComposition *composition, GError **error) {
   if (composition->width < 0 || composition->height < 0 ||
       composition->min_width < 0 || composition->min_height < 0 ||
       composition->max_width < 0 || composition->max_height < 0 ||
-      composition->exclusion_margin < 0 ||
+      composition->flex < 0 || composition->exclusion_margin < 0 ||
       (composition->max_width > 0 &&
        composition->max_width < composition->min_width) ||
       (composition->max_height > 0 &&
@@ -1680,6 +1686,246 @@ void f_composition_clear(FComposition *composition) {
 static const char *const BLOCK_KEYS[] = {"id", "type", "placement", "content",
                                           "composition", NULL};
 
+static const char *container_flow_name(FContainerFlow flow) {
+  switch (flow) {
+    case F_CONTAINER_VERTICAL: return "vertical";
+    case F_CONTAINER_HORIZONTAL: return "horizontal";
+    case F_CONTAINER_FREE: return "free";
+    case F_CONTAINER_SCROLL: return "scroll";
+  }
+  return NULL;
+}
+
+static bool container_flow_from_name(const char *name, FContainerFlow *flow) {
+  static const struct {
+    const char *name;
+    FContainerFlow flow;
+  } values[] = {{"vertical", F_CONTAINER_VERTICAL},
+                {"horizontal", F_CONTAINER_HORIZONTAL},
+                {"free", F_CONTAINER_FREE},
+                {"scroll", F_CONTAINER_SCROLL}};
+  for (guint i = 0; i < G_N_ELEMENTS(values); i++) {
+    if (g_strcmp0(name, values[i].name) == 0) {
+      *flow = values[i].flow;
+      return true;
+    }
+  }
+  return false;
+}
+
+static const char *container_align_name(FContainerAlign align) {
+  switch (align) {
+    case F_CONTAINER_ALIGN_START: return "start";
+    case F_CONTAINER_ALIGN_CENTER: return "center";
+    case F_CONTAINER_ALIGN_END: return "end";
+    case F_CONTAINER_ALIGN_STRETCH: return "stretch";
+  }
+  return NULL;
+}
+
+static bool container_align_from_name(const char *name,
+                                      FContainerAlign *align) {
+  static const struct {
+    const char *name;
+    FContainerAlign align;
+  } values[] = {{"start", F_CONTAINER_ALIGN_START},
+                {"center", F_CONTAINER_ALIGN_CENTER},
+                {"end", F_CONTAINER_ALIGN_END},
+                {"stretch", F_CONTAINER_ALIGN_STRETCH}};
+  for (guint i = 0; i < G_N_ELEMENTS(values); i++) {
+    if (g_strcmp0(name, values[i].name) == 0) {
+      *align = values[i].align;
+      return true;
+    }
+  }
+  return false;
+}
+
+static const char *container_scroll_axis_name(FContainerScrollAxis axis) {
+  switch (axis) {
+    case F_CONTAINER_SCROLL_VERTICAL: return "vertical";
+    case F_CONTAINER_SCROLL_HORIZONTAL: return "horizontal";
+    case F_CONTAINER_SCROLL_BOTH: return "both";
+  }
+  return NULL;
+}
+
+static bool container_scroll_axis_from_name(const char *name,
+                                             FContainerScrollAxis *axis) {
+  if (g_strcmp0(name, "vertical") == 0) {
+    *axis = F_CONTAINER_SCROLL_VERTICAL;
+    return true;
+  }
+  if (g_strcmp0(name, "horizontal") == 0) {
+    *axis = F_CONTAINER_SCROLL_HORIZONTAL;
+    return true;
+  }
+  if (g_strcmp0(name, "both") == 0) {
+    *axis = F_CONTAINER_SCROLL_BOTH;
+    return true;
+  }
+  return false;
+}
+
+void f_container_content_clear(FContainerContent *container) {
+  if (container == NULL) {
+    return;
+  }
+  if (container->child_ids != NULL) {
+    g_ptr_array_unref(container->child_ids);
+  }
+  json_object_put(container->extra);
+  memset(container, 0, sizeof(*container));
+}
+
+static void container_content_init(FContainerContent *container) {
+  memset(container, 0, sizeof(*container));
+  container->flow = F_CONTAINER_VERTICAL;
+  container->align = F_CONTAINER_ALIGN_STRETCH;
+  container->scroll_axis = F_CONTAINER_SCROLL_VERTICAL;
+  container->child_ids = g_ptr_array_new_with_free_func(g_free);
+  container->gap = 12.0;
+  container->padding_top = 12.0;
+  container->padding_right = 12.0;
+  container->padding_bottom = 12.0;
+  container->padding_left = 12.0;
+  container->clip_children = false;
+  container->extra = json_object_new_object();
+}
+
+static bool container_number_fields_valid(json_object *object) {
+  static const char *const number_keys[] = {
+      "gap", "padding_top", "padding_right", "padding_bottom",
+      "padding_left", "scroll_x", "scroll_y", NULL};
+  for (const char *const *key = number_keys; *key != NULL; key++) {
+    json_object *value = NULL;
+    if (json_object_object_get_ex(object, *key, &value) &&
+        (value == NULL ||
+         (!json_object_is_type(value, json_type_double) &&
+          !json_object_is_type(value, json_type_int)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static const char *const CONTAINER_KEYS[] = {
+    "layout", "align", "scroll_axis", "children", "gap", "padding_top",
+    "padding_right", "padding_bottom", "padding_left", "scroll_x", "scroll_y",
+    "clip_children", NULL};
+
+static bool container_content_from_json(FContainerContent *container,
+                                        json_object *object) {
+  container_content_init(container);
+  if (object == NULL) {
+    return true;
+  }
+  if (!json_object_is_type(object, json_type_object) ||
+      !container_number_fields_valid(object) ||
+      !region_field_has_type(object, "layout", json_type_string) ||
+      !region_field_has_type(object, "align", json_type_string) ||
+      !region_field_has_type(object, "scroll_axis", json_type_string) ||
+      !region_field_has_type(object, "children", json_type_array) ||
+      !region_field_has_type(object, "clip_children", json_type_boolean)) {
+    f_container_content_clear(container);
+    return false;
+  }
+  const char *layout = f_json_string(object, "layout", "vertical");
+  const char *align = f_json_string(object, "align", "stretch");
+  const char *scroll_axis =
+      f_json_string(object, "scroll_axis", "vertical");
+  if (!container_flow_from_name(layout, &container->flow) ||
+      !container_align_from_name(align, &container->align) ||
+      !container_scroll_axis_from_name(scroll_axis,
+                                       &container->scroll_axis)) {
+    f_container_content_clear(container);
+    return false;
+  }
+  json_object *children = NULL;
+  if (json_object_object_get_ex(object, "children", &children)) {
+    if (children == NULL || !json_object_is_type(children, json_type_array) ||
+        json_object_array_length(children) > F_MAX_BLOCKS) {
+      f_container_content_clear(container);
+      return false;
+    }
+    for (size_t i = 0; i < json_object_array_length(children); i++) {
+      json_object *child = json_object_array_get_idx(children, i);
+      if (child == NULL || !json_object_is_type(child, json_type_string) ||
+          json_object_get_string(child) == NULL ||
+          *json_object_get_string(child) == '\0') {
+        f_container_content_clear(container);
+        return false;
+      }
+      g_ptr_array_add(container->child_ids,
+                      g_strdup(json_object_get_string(child)));
+    }
+  }
+  container->gap = f_json_double(object, "gap", container->gap);
+  container->padding_top =
+      f_json_double(object, "padding_top", container->padding_top);
+  container->padding_right =
+      f_json_double(object, "padding_right", container->padding_right);
+  container->padding_bottom =
+      f_json_double(object, "padding_bottom", container->padding_bottom);
+  container->padding_left =
+      f_json_double(object, "padding_left", container->padding_left);
+  container->scroll_x = f_json_double(object, "scroll_x", 0.0);
+  container->scroll_y = f_json_double(object, "scroll_y", 0.0);
+  container->clip_children = f_json_bool(object, "clip_children", false);
+  const double values[] = {container->gap,          container->padding_top,
+                           container->padding_right, container->padding_bottom,
+                           container->padding_left,  container->scroll_x,
+                           container->scroll_y};
+  for (guint i = 0; i < G_N_ELEMENTS(values); i++) {
+    if (!isfinite(values[i]) || values[i] < 0.0 ||
+        values[i] > F_MAX_CONTAINER_DIMENSION) {
+      f_container_content_clear(container);
+      return false;
+    }
+  }
+  json_object_put(container->extra);
+  container->extra = extra_fields(object, CONTAINER_KEYS);
+  return true;
+}
+
+static json_object *container_content_to_json(
+    const FContainerContent *container) {
+  json_object *object = json_object_new_object();
+  merge_extra(object, container->extra);
+  json_object_object_add(object, "layout",
+                         json_object_new_string(
+                             container_flow_name(container->flow)));
+  json_object_object_add(object, "align",
+                         json_object_new_string(
+                             container_align_name(container->align)));
+  json_object_object_add(object, "scroll_axis",
+                         json_object_new_string(container_scroll_axis_name(
+                             container->scroll_axis)));
+  json_object *children = json_object_new_array();
+  for (guint i = 0; container->child_ids != NULL &&
+                     i < container->child_ids->len; i++) {
+    const char *id = g_ptr_array_index(container->child_ids, i);
+    json_object_array_add(children, json_object_new_string(id));
+  }
+  json_object_object_add(object, "children", children);
+  json_object_object_add(object, "gap", json_object_new_double(container->gap));
+  json_object_object_add(object, "padding_top",
+                         json_object_new_double(container->padding_top));
+  json_object_object_add(object, "padding_right",
+                         json_object_new_double(container->padding_right));
+  json_object_object_add(object, "padding_bottom",
+                         json_object_new_double(container->padding_bottom));
+  json_object_object_add(object, "padding_left",
+                         json_object_new_double(container->padding_left));
+  json_object_object_add(object, "scroll_x",
+                         json_object_new_double(container->scroll_x));
+  json_object_object_add(object, "scroll_y",
+                         json_object_new_double(container->scroll_y));
+  json_object_object_add(object, "clip_children",
+                         json_object_new_boolean(container->clip_children));
+  return object;
+}
+
 static FBlockKind kind_from_type(const char *type);
 
 FBlock *f_block_new(const char *type) {
@@ -1715,6 +1961,9 @@ FBlock *f_block_new(const char *type) {
       break;
     case F_BLOCK_PLUGIN:
       plugin_from_json(&block->content.plugin, NULL);
+      break;
+    case F_BLOCK_CONTAINER:
+      container_content_init(&block->content.container);
       break;
     case F_BLOCK_RAW:
       block->content.raw = json_object_new_object();
@@ -1773,6 +2022,8 @@ char *f_block_plain_text(const FBlock *block) {
                              web->description == NULL ? "" : web->description);
     }
     case F_BLOCK_DRAWING:
+      return g_strdup("");
+    case F_BLOCK_CONTAINER:
       return g_strdup("");
     case F_BLOCK_PLUGIN: {
       json_object *title = NULL;
@@ -1853,6 +2104,9 @@ void f_block_free(FBlock *block) {
     case F_BLOCK_PLUGIN:
       plugin_free(&block->content.plugin);
       break;
+    case F_BLOCK_CONTAINER:
+      f_container_content_clear(&block->content.container);
+      break;
     case F_BLOCK_RAW:
       json_object_put(block->content.raw);
       break;
@@ -1872,6 +2126,7 @@ static FBlockKind kind_from_type(const char *type) {
   if (strcmp(type, "web") == 0) return F_BLOCK_WEB;
   if (strcmp(type, "drawing") == 0) return F_BLOCK_DRAWING;
   if (strcmp(type, "plugin") == 0) return F_BLOCK_PLUGIN;
+  if (strcmp(type, "container") == 0) return F_BLOCK_CONTAINER;
   return F_BLOCK_RAW;
 }
 
@@ -1911,6 +2166,11 @@ static FBlock *block_from_json(json_object *object) {
              !plugin_content_is_valid(content)) {
     block->kind = F_BLOCK_RAW;
     block->content.raw = content == NULL ? NULL : json_object_get(content);
+  } else if (has_content && block->kind == F_BLOCK_CONTAINER) {
+    if (!container_content_from_json(&block->content.container, content)) {
+      block->kind = F_BLOCK_RAW;
+      block->content.raw = content == NULL ? NULL : json_object_get(content);
+    }
   } else {
     switch (block->kind) {
       case F_BLOCK_TEXT:
@@ -1939,6 +2199,9 @@ static FBlock *block_from_json(json_object *object) {
         break;
       case F_BLOCK_PLUGIN:
         plugin_from_json(&block->content.plugin, content);
+        break;
+      case F_BLOCK_CONTAINER:
+        container_content_from_json(&block->content.container, content);
         break;
       case F_BLOCK_RAW:
         block->content.raw = !has_content
@@ -2002,6 +2265,9 @@ static json_object *block_to_json(const FBlock *block) {
       break;
     case F_BLOCK_PLUGIN:
       content = plugin_to_json(&block->content.plugin);
+      break;
+    case F_BLOCK_CONTAINER:
+      content = container_content_to_json(&block->content.container);
       break;
     case F_BLOCK_RAW:
       content = json_object_get(block->content.raw);
@@ -2655,6 +2921,126 @@ static bool validate_anchor_chain(const FBlock *block, GHashTable *blocks,
   return true;
 }
 
+static bool validate_container_branch(
+    const FBlock *container_block, GHashTable *blocks, GHashTable *parents,
+    GHashTable *states, guint depth, guint *member_count, GError **error) {
+  if (depth > F_MAX_CONTAINER_DEPTH) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "El árbol de layouts excede la profundidad máxima (%u)",
+                F_MAX_CONTAINER_DEPTH);
+    return false;
+  }
+  if (container_block == NULL ||
+      container_block->kind != F_BLOCK_CONTAINER) {
+    return true;
+  }
+  guint state = GPOINTER_TO_UINT(
+      g_hash_table_lookup(states, container_block->id));
+  if (state == 1) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Se detectó un ciclo en el árbol de layouts");
+    return false;
+  }
+  if (state == 2) {
+    return true;
+  }
+  const FContainerContent *content = &container_block->content.container;
+  const double values[] = {content->gap,          content->padding_top,
+                           content->padding_right, content->padding_bottom,
+                           content->padding_left,  content->scroll_x,
+                           content->scroll_y};
+  if (content->flow < F_CONTAINER_VERTICAL ||
+      content->flow > F_CONTAINER_SCROLL ||
+      content->align < F_CONTAINER_ALIGN_START ||
+      content->align > F_CONTAINER_ALIGN_STRETCH ||
+      content->scroll_axis < F_CONTAINER_SCROLL_VERTICAL ||
+      content->scroll_axis > F_CONTAINER_SCROLL_BOTH ||
+      content->child_ids == NULL) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "El contenedor %s tiene configuración inválida",
+                container_block->id);
+    return false;
+  }
+  for (guint i = 0; i < G_N_ELEMENTS(values); i++) {
+    if (!isfinite(values[i]) || values[i] < 0.0 ||
+        values[i] > F_MAX_CONTAINER_DIMENSION) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "El contenedor %s tiene dimensiones inválidas",
+                  container_block->id);
+      return false;
+    }
+  }
+  g_hash_table_insert(states, container_block->id, GUINT_TO_POINTER(1));
+  for (guint i = 0; i < content->child_ids->len; i++) {
+    const char *child_id = g_ptr_array_index(content->child_ids, i);
+    const FBlock *child = child_id == NULL ? NULL
+                                           : g_hash_table_lookup(blocks, child_id);
+    if (child == NULL || g_hash_table_contains(parents, child_id)) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "El contenedor %s referencia un hijo ausente o ya contenido",
+                  container_block->id);
+      return false;
+    }
+    if (++*member_count > F_MAX_BLOCKS) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "El árbol de layouts excede el límite de miembros");
+      return false;
+    }
+    g_hash_table_add(parents, g_strdup(child_id));
+    if (child->kind == F_BLOCK_CONTAINER &&
+        !validate_container_branch(child, blocks, parents, states, depth + 1,
+                                   member_count, error)) {
+      return false;
+    }
+  }
+  g_hash_table_insert(states, container_block->id, GUINT_TO_POINTER(2));
+  return true;
+}
+
+static bool validate_containers(const FNote *note, GHashTable *blocks,
+                                GError **error) {
+  GHashTable *parents = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                               NULL);
+  GHashTable *states = g_hash_table_new(g_str_hash, g_str_equal);
+  guint member_count = 0;
+  bool valid = true;
+  for (guint i = 0; i < note->blocks->len && valid; i++) {
+    const FBlock *block = g_ptr_array_index(note->blocks, i);
+    if (block->kind == F_BLOCK_CONTAINER &&
+        !validate_container_branch(block, blocks, parents, states, 1,
+                                   &member_count, error)) {
+      valid = false;
+    }
+  }
+  g_hash_table_destroy(states);
+  g_hash_table_destroy(parents);
+  return valid;
+}
+
+bool f_note_validate_containers(const FNote *note, GError **error) {
+  if (note == NULL || note->blocks == NULL ||
+      note->blocks->len > F_MAX_BLOCKS) {
+    g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                "Bloques inválidos para validar contenedores");
+    return false;
+  }
+  GHashTable *blocks = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; i < note->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(note->blocks, i);
+    if (block == NULL || block->id == NULL || *block->id == '\0' ||
+        g_hash_table_contains(blocks, block->id)) {
+      g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                  "Bloque %u sin id o con id duplicado", i);
+      g_hash_table_destroy(blocks);
+      return false;
+    }
+    g_hash_table_insert(blocks, block->id, block);
+  }
+  bool valid = validate_containers(note, blocks, error);
+  g_hash_table_destroy(blocks);
+  return valid;
+}
+
 bool f_note_validate(const FNote *note, GError **error) {
   if (note == NULL) {
     g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Nota nula");
@@ -2689,6 +3075,10 @@ bool f_note_validate(const FNote *note, GError **error) {
       return false;
     }
     g_hash_table_insert(blocks, g_strdup(block->id), block);
+  }
+  if (!validate_containers(note, blocks, error)) {
+    g_hash_table_destroy(blocks);
+    return false;
   }
   for (guint i = 0; i < note->blocks->len; i++) {
     FBlock *block = g_ptr_array_index(note->blocks, i);
@@ -2756,6 +3146,31 @@ FGroup *f_note_group_for_block(FNote *note, const char *block_id) {
   return NULL;
 }
 
+static bool container_tree_contains(FNote *note, const FBlock *block,
+                                    const char *target_id,
+                                    GHashTable *visited, guint depth) {
+  if (block == NULL || block->kind != F_BLOCK_CONTAINER ||
+      block->id == NULL ||
+      block->content.container.child_ids == NULL ||
+      depth >= F_MAX_CONTAINER_DEPTH ||
+      g_hash_table_contains(visited, block->id)) {
+    return false;
+  }
+  g_hash_table_add(visited, block->id);
+  for (guint i = 0; i < block->content.container.child_ids->len; i++) {
+    const char *child_id =
+        g_ptr_array_index(block->content.container.child_ids, i);
+    if (g_strcmp0(child_id, target_id) == 0) {
+      return true;
+    }
+    if (container_tree_contains(note, f_note_block_by_id(note, child_id),
+                                target_id, visited, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 FDocumentRegion *f_note_region_for_block(FNote *note, const char *block_id) {
   if (note == NULL || block_id == NULL || note->regions == NULL) {
     return NULL;
@@ -2766,10 +3181,28 @@ FDocumentRegion *f_note_region_for_block(FNote *note, const char *block_id) {
       continue;
     }
     for (guint i = 0; i < region->block_ids->len; i++) {
-      if (g_strcmp0(g_ptr_array_index(region->block_ids, i), block_id) == 0) {
+      const char *member_id = g_ptr_array_index(region->block_ids, i);
+      if (g_strcmp0(member_id, block_id) == 0) {
         return region;
       }
     }
+  }
+  for (guint r = 0; r < note->regions->len; r++) {
+    FDocumentRegion *region = g_ptr_array_index(note->regions, r);
+    if (region == NULL || region->block_ids == NULL) {
+      continue;
+    }
+    GHashTable *visited = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < region->block_ids->len; i++) {
+      const char *member_id = g_ptr_array_index(region->block_ids, i);
+      bool contains = container_tree_contains(
+          note, f_note_block_by_id(note, member_id), block_id, visited, 0);
+      if (contains) {
+        g_hash_table_unref(visited);
+        return region;
+      }
+    }
+    g_hash_table_unref(visited);
   }
   return NULL;
 }

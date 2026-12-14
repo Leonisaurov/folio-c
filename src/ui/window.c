@@ -1405,6 +1405,36 @@ static void on_insert_plugin(GSimpleAction *action, GVariant *parameter,
   g_strfreev(parts);
 }
 
+static void on_create_container_action(GSimpleAction *action,
+                                       GVariant *parameter, gpointer data) {
+  (void)action;
+  FWindow *self = data;
+  if (self->note == NULL || parameter == NULL) {
+    return;
+  }
+  const char *name = g_variant_get_string(parameter, NULL);
+  FContainerFlow flow;
+  if (g_strcmp0(name, "vertical") == 0) {
+    flow = F_CONTAINER_VERTICAL;
+  } else if (g_strcmp0(name, "horizontal") == 0) {
+    flow = F_CONTAINER_HORIZONTAL;
+  } else if (g_strcmp0(name, "free") == 0) {
+    flow = F_CONTAINER_FREE;
+  } else if (g_strcmp0(name, "scroll") == 0) {
+    flow = F_CONTAINER_SCROLL;
+  } else {
+    return;
+  }
+  double world_x = 0.0;
+  double world_y = 0.0;
+  f_canvas_pointer_world(self->canvas, &world_x, &world_y);
+  if (!f_canvas_create_container(self->canvas, flow, world_x, world_y)) {
+    show_error(self,
+               "No se pudo crear el contenedor. Selecciona bloques de una "
+               "misma región que no estén dentro de otro contenedor.");
+  }
+}
+
 static void on_recompose(GtkButton *button, FWindow *self) {
   f_canvas_recompose(self->canvas);
 }
@@ -2737,6 +2767,32 @@ static GtkWidget *build_workspace(FWindow *self) {
       "document-edit-symbolic", "Añadir dibujo", G_CALLBACK(on_add_drawing), self);
   GtkWidget *add_web = build_toolbar_button(
       "web-browser-symbolic", "Añadir web", G_CALLBACK(on_add_web), self);
+  GtkWidget *container_button = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(container_button),
+                                "view-grid-symbolic");
+  gtk_widget_set_tooltip_text(container_button,
+                              "Crear contenedor o cambiar su layout");
+  set_accessible_label(container_button,
+                       "Crear contenedor o cambiar su layout");
+  gtk_widget_add_css_class(container_button, "flat");
+  GMenu *container_menu = g_menu_new();
+  static const struct {
+    const char *label;
+    const char *target;
+  } container_layouts[] = {{"Vertical", "vertical"},
+                           {"Horizontal", "horizontal"},
+                           {"Libre", "free"},
+                           {"Scroll vertical", "scroll"}};
+  for (guint i = 0; i < G_N_ELEMENTS(container_layouts); i++) {
+    GMenuItem *item = g_menu_item_new(container_layouts[i].label, NULL);
+    g_menu_item_set_action_and_target(item, "win.create-container", "s",
+                                      container_layouts[i].target);
+    g_menu_append_item(container_menu, item);
+    g_object_unref(item);
+  }
+  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(container_button),
+                                 G_MENU_MODEL(container_menu));
+  g_object_unref(container_menu);
   self->plugin_button = gtk_menu_button_new();
   gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(self->plugin_button),
                                 "application-x-executable-symbolic");
@@ -2750,6 +2806,7 @@ static GtkWidget *build_workspace(FWindow *self) {
   gtk_box_append(GTK_BOX(self->creation_controls), add_table);
   gtk_box_append(GTK_BOX(self->creation_controls), add_drawing);
   gtk_box_append(GTK_BOX(self->creation_controls), add_web);
+  gtk_box_append(GTK_BOX(self->creation_controls), container_button);
   gtk_box_append(GTK_BOX(self->creation_controls), self->plugin_button);
   gtk_box_append(GTK_BOX(toolbar), region_narrow);
   gtk_box_append(GTK_BOX(toolbar), region_wide);
@@ -3668,6 +3725,7 @@ static const GActionEntry WINDOW_ACTIONS[] = {
     {"export-pdf", on_export_pdf, NULL, NULL, NULL},
     {"rebuild-index", on_rebuild_index, NULL, NULL, NULL},
     {"insert-plugin", on_insert_plugin, "s", NULL, NULL},
+    {"create-container", on_create_container_action, "s", NULL, NULL},
     {"import-markdown", on_import_markdown, NULL, NULL, NULL},
     {"trash", on_trash_action, NULL, NULL, NULL},
     {"backups", on_backups_action, NULL, NULL, NULL},

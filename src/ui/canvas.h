@@ -114,6 +114,9 @@ void f_canvas_duplicate_selection(FCanvas *canvas);
 bool f_canvas_group_selection(FCanvas *canvas);
 bool f_canvas_ungroup_selection(FCanvas *canvas);
 bool f_canvas_selection_is_group(FCanvas *canvas);
+bool f_canvas_create_container(FCanvas *canvas, FContainerFlow flow,
+                               double world_x, double world_y);
+bool f_canvas_set_container_flow(FCanvas *canvas, FContainerFlow flow);
 void f_canvas_recompose(FCanvas *canvas);
 /* Adjusts the active document region and reflows only its members. */
 bool f_canvas_adjust_document_width(FCanvas *canvas, double delta);

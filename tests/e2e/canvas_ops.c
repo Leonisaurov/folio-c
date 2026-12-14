@@ -666,6 +666,144 @@ int main(int argc, char **argv) {
     g_assert_true(saw_x);
   }
 
+  FNote *container_note = f_note_new("Layouts del canvas");
+  FBlock *container_text = f_block_text("Texto dentro");
+  FBlock *container_image = f_block_new("image");
+  f_placement_clear(&container_text->placement);
+  container_text->placement = f_placement_free(80.0, 60.0, 140.0, 54.0);
+  f_placement_clear(&container_image->placement);
+  container_image->placement = f_placement_free(250.0, 70.0, 120.0, 90.0);
+  FDocumentRegion *container_region =
+      f_document_region_new(0.0, 0.0, 500.0);
+  g_ptr_array_add(container_region->block_ids, g_strdup(container_text->id));
+  g_ptr_array_add(container_region->block_ids, g_strdup(container_image->id));
+  g_ptr_array_add(container_note->blocks, container_text);
+  g_ptr_array_add(container_note->blocks, container_image);
+  g_ptr_array_add(container_note->regions, container_region);
+  f_canvas_set_note(canvas, container_note);
+  f_canvas_select_all(canvas);
+  g_assert_true(f_canvas_create_container(canvas, F_CONTAINER_HORIZONTAL,
+                                          0.0, 0.0));
+  g_assert_cmpuint(container_note->blocks->len, ==, 3);
+  FBlock *container = g_ptr_array_index(container_note->blocks, 2);
+  g_assert_cmpint(container->kind, ==, F_BLOCK_CONTAINER);
+  g_assert_cmpuint(container->content.container.child_ids->len, ==, 2);
+  g_assert_cmpstr(g_ptr_array_index(container->content.container.child_ids, 0),
+                  ==, container_text->id);
+  g_assert_cmpstr(g_ptr_array_index(container->content.container.child_ids, 1),
+                  ==, container_image->id);
+  GError *container_error = NULL;
+  g_assert_true(
+      f_note_validate_containers(container_note, &container_error));
+  g_assert_no_error(container_error);
+
+  g_assert_true(f_canvas_create_container(canvas, F_CONTAINER_SCROLL,
+                                          0.0, 0.0));
+  container = g_ptr_array_index(container_note->blocks, 2);
+  g_assert_cmpint(container->content.container.flow, ==, F_CONTAINER_SCROLL);
+  f_canvas_undo(canvas);
+  container = g_ptr_array_index(container_note->blocks, 2);
+  g_assert_cmpint(container->content.container.flow, ==,
+                  F_CONTAINER_HORIZONTAL);
+  f_canvas_redo(canvas);
+  container = g_ptr_array_index(container_note->blocks, 2);
+  g_assert_cmpint(container->content.container.flow, ==, F_CONTAINER_SCROLL);
+  char *original_container_id = g_strdup(container->id);
+  char *original_first_child =
+      g_strdup(g_ptr_array_index(container->content.container.child_ids, 0));
+  char *original_second_child =
+      g_strdup(g_ptr_array_index(container->content.container.child_ids, 1));
+  f_canvas_select(canvas, original_container_id);
+  f_canvas_duplicate_selection(canvas);
+  g_assert_cmpuint(container_note->blocks->len, ==, 6);
+  GPtrArray *duplicated_selection = f_canvas_selected_ids(canvas);
+  g_assert_cmpuint(duplicated_selection->len, ==, 1);
+  char *duplicated_container_id =
+      g_strdup(g_ptr_array_index(duplicated_selection, 0));
+  g_ptr_array_unref(duplicated_selection);
+  FBlock *duplicated_container =
+      find_block(container_note, duplicated_container_id);
+  g_assert_nonnull(duplicated_container);
+  g_assert_cmpint(duplicated_container->kind, ==, F_BLOCK_CONTAINER);
+  g_assert_cmpstr(duplicated_container->id, !=, original_container_id);
+  g_assert_cmpuint(duplicated_container->content.container.child_ids->len, ==,
+                   2);
+  const char *duplicated_first_child =
+      g_ptr_array_index(duplicated_container->content.container.child_ids, 0);
+  const char *duplicated_second_child =
+      g_ptr_array_index(duplicated_container->content.container.child_ids, 1);
+  g_assert_cmpstr(duplicated_first_child, !=, original_first_child);
+  g_assert_cmpstr(duplicated_second_child, !=, original_second_child);
+  g_assert_nonnull(find_block(container_note, duplicated_first_child));
+  g_assert_nonnull(find_block(container_note, duplicated_second_child));
+  g_assert_true(
+      f_note_validate_containers(container_note, &container_error));
+  g_assert_no_error(container_error);
+  container_region = g_ptr_array_index(container_note->regions, 0);
+  g_assert_cmpuint(container_region->block_ids->len, ==, 2);
+  f_canvas_undo(canvas);
+  g_assert_cmpuint(container_note->blocks->len, ==, 3);
+  container_region = g_ptr_array_index(container_note->regions, 0);
+  g_assert_cmpuint(container_region->block_ids->len, ==, 1);
+  f_canvas_redo(canvas);
+  g_assert_cmpuint(container_note->blocks->len, ==, 6);
+  container_region = g_ptr_array_index(container_note->regions, 0);
+  g_assert_cmpuint(container_region->block_ids->len, ==, 2);
+  g_assert_nonnull(find_block(container_note, duplicated_container_id));
+  g_free(original_container_id);
+  g_free(original_first_child);
+  g_free(original_second_child);
+  g_free(duplicated_container_id);
+  char *container_json = f_note_to_pretty_json(container_note);
+  FNote *container_copy =
+      f_note_parse(container_json, -1, &container_error);
+  g_assert_no_error(container_error);
+  g_assert_nonnull(container_copy);
+  g_assert_true(f_note_validate_containers(container_copy, &container_error));
+  g_assert_no_error(container_error);
+  FBlock *copied_container = g_ptr_array_index(container_copy->blocks, 2);
+  g_assert_cmpint(copied_container->content.container.flow, ==,
+                  F_CONTAINER_SCROLL);
+  g_assert_cmpuint(copied_container->content.container.child_ids->len, ==, 2);
+  f_note_free(container_copy);
+  g_free(container_json);
+  f_canvas_set_note(canvas, NULL);
+  f_note_free(container_note);
+
+  FNote *free_container_note = f_note_new("Layout libre");
+  FBlock *free_layout_text = f_block_text("Primero");
+  FBlock *free_image = f_block_new("image");
+  f_placement_clear(&free_layout_text->placement);
+  free_layout_text->placement = f_placement_free(40.0, 50.0, 110.0, 60.0);
+  f_placement_clear(&free_image->placement);
+  free_image->placement = f_placement_free(220.0, 80.0, 100.0, 70.0);
+  char *free_text_id = g_strdup(free_layout_text->id);
+  char *free_image_id = g_strdup(free_image->id);
+  g_ptr_array_add(free_container_note->blocks, free_layout_text);
+  g_ptr_array_add(free_container_note->blocks, free_image);
+  f_canvas_set_note(canvas, free_container_note);
+  f_canvas_select_all(canvas);
+  g_assert_true(f_canvas_create_container(canvas, F_CONTAINER_FREE, 0.0, 0.0));
+  g_assert_cmpuint(free_container_note->blocks->len, ==, 3);
+  FBlock *free_container =
+      g_ptr_array_index(free_container_note->blocks, 2);
+  g_assert_cmpint(free_container->kind, ==, F_BLOCK_CONTAINER);
+  g_assert_true(find_block(free_container_note, free_text_id)->has_composition);
+  g_assert_true(find_block(free_container_note, free_image_id)->has_composition);
+  f_canvas_undo(canvas);
+  g_assert_cmpuint(free_container_note->blocks->len, ==, 2);
+  g_assert_false(find_block(free_container_note, free_text_id)->has_composition);
+  g_assert_false(find_block(free_container_note, free_image_id)->has_composition);
+  f_canvas_redo(canvas);
+  g_assert_cmpuint(free_container_note->blocks->len, ==, 3);
+  FBlock *restored_container =
+      g_ptr_array_index(free_container_note->blocks, 2);
+  g_assert_cmpint(restored_container->kind, ==, F_BLOCK_CONTAINER);
+  f_canvas_set_note(canvas, NULL);
+  f_note_free(free_container_note);
+  g_free(free_text_id);
+  g_free(free_image_id);
+
   /* The window owns the canvas: destroying it releases both. */
   gtk_window_destroy(GTK_WINDOW(window));
   f_note_free(note);

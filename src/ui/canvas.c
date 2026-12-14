@@ -193,6 +193,15 @@ static void rounded_rect(cairo_t *cr, FRect rect, double radius) {
   cairo_close_path(cr);
 }
 
+static FRect canvas_rect_intersection(FRect rect, FRect other) {
+  double left = MAX(rect.x, other.x);
+  double top = MAX(rect.y, other.y);
+  double right = MIN(f_rect_right(rect), f_rect_right(other));
+  double bottom = MIN(f_rect_bottom(rect), f_rect_bottom(other));
+  return f_rect(left, top, MAX(0.0, right - left),
+                MAX(0.0, bottom - top));
+}
+
 static bool parse_hex(const char *text, double out[3]) {
   if (text == NULL || text[0] != '#') {
     return false;
@@ -767,16 +776,37 @@ static bool fixed_document_flow_bounds(FCanvas *self,
   return isfinite(*top) && isfinite(*bottom) && *bottom >= *top;
 }
 
+static void append_region_block_tree(FCanvas *self, FBlock *block,
+                                     GPtrArray *blocks, GHashTable *included,
+                                     guint depth) {
+  if (block == NULL || block->id == NULL || depth > F_MAX_CONTAINER_DEPTH ||
+      g_hash_table_contains(included, block->id)) {
+    return;
+  }
+  g_hash_table_add(included, block->id);
+  g_ptr_array_add(blocks, block);
+  if (block->kind != F_BLOCK_CONTAINER ||
+      block->content.container.child_ids == NULL) {
+    return;
+  }
+  for (guint i = 0; i < block->content.container.child_ids->len; i++) {
+    const char *child_id =
+        g_ptr_array_index(block->content.container.child_ids, i);
+    append_region_block_tree(self, lookup_block(self, child_id), blocks,
+                             included, depth + 1);
+  }
+}
+
 static FLayout *build_region_layout(FCanvas *self,
                                     const FDocumentRegion *region) {
   GPtrArray *blocks = g_ptr_array_new();
+  GHashTable *included = g_hash_table_new(g_str_hash, g_str_equal);
   for (guint i = 0; i < region->block_ids->len; i++) {
     const char *block_id = g_ptr_array_index(region->block_ids, i);
     FBlock *block = lookup_block(self, block_id);
-    if (block != NULL) {
-      g_ptr_array_add(blocks, block);
-    }
+    append_region_block_tree(self, block, blocks, included, 1);
   }
+  g_hash_table_unref(included);
 
   FNote region_note = *self->note;
   region_note.blocks = blocks;
@@ -1512,6 +1542,10 @@ static void draw_raw_block(FCanvas *self, cairo_t *cr, FBlock *block,
   g_free(message);
 }
 
+static void draw_container_block(FCanvas *self, cairo_t *cr, FRect rect) {
+  draw_card(self, cr, rect, true);
+}
+
 static void draw_block(FCanvas *self, cairo_t *cr, FBlock *block, FRect rect) {
   bool free_block = block->placement.kind == F_PLACEMENT_FREE;
   switch (block->kind) {
@@ -1538,6 +1572,9 @@ static void draw_block(FCanvas *self, cairo_t *cr, FBlock *block, FRect rect) {
     case F_BLOCK_PLUGIN:
       draw_plugin_block(self, cr, block, rect);
       break;
+    case F_BLOCK_CONTAINER:
+      draw_container_block(self, cr, rect);
+      break;
     case F_BLOCK_RAW:
       draw_raw_block(self, cr, block, rect);
       break;
@@ -1563,17 +1600,26 @@ static void draw_selection(FCanvas *self, cairo_t *cr) {
     if (rect.w <= 0 && rect.h <= 0) {
       continue;
     }
+    FBlockBox *box = g_hash_table_lookup(self->layout->by_id, key);
+    if (box != NULL && box->has_clip) {
+      cairo_save(cr);
+      cairo_rectangle(cr, box->clip.x, box->clip.y, box->clip.w,
+                      box->clip.h);
+      cairo_clip(cr);
+    }
     FRect outline = f_rect(rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4);
     rounded_rect(cr, outline, 6);
     rgb(cr, self->theme.accent);
     cairo_set_line_width(cr, line_width);
     cairo_stroke(cr);
-    FBlockBox *box = g_hash_table_lookup(self->layout->by_id, key);
     if (single && box != NULL && box->free) {
       double handle = 8.0 / self->viewport.scale;
       cairo_rectangle(cr, f_rect_right(rect) - handle / 2,
                       f_rect_bottom(rect) - handle / 2, handle, handle);
       cairo_fill(cr);
+    }
+    if (box != NULL && box->has_clip) {
+      cairo_restore(cr);
     }
   }
   if (is_group) {
@@ -1682,13 +1728,23 @@ static void draw_canvas(GtkDrawingArea *area, cairo_t *cr, int width,
       continue;
     }
     FBlockBox *box = g_ptr_array_index(self->layout->boxes, item->index);
-    if (!f_rect_intersects(box->rect, visible)) {
+    FRect visible_rect = box->has_clip
+                             ? canvas_rect_intersection(box->rect, box->clip)
+                             : box->rect;
+    if (!f_rect_intersects(visible_rect, visible)) {
       continue;
     }
     visible_count++;
     FBlock *block = lookup_block(self, box->id);
     if (block != NULL) {
+      cairo_save(cr);
+      if (box->has_clip) {
+        cairo_rectangle(cr, box->clip.x, box->clip.y, box->clip.w,
+                        box->clip.h);
+        cairo_clip(cr);
+      }
       draw_block(self, cr, block, box->rect);
+      cairo_restore(cr);
     }
   }
   draw_selection(self, cr);
@@ -2279,6 +2335,235 @@ void f_canvas_add_block(FCanvas *canvas, FBlock *block) {
   } else {
     mark_layout_changed(canvas);
   }
+}
+
+static FBlock *container_parent_for_block(FNote *note, const char *block_id) {
+  if (note == NULL || block_id == NULL) {
+    return NULL;
+  }
+  for (guint i = 0; i < note->blocks->len; i++) {
+    FBlock *candidate = g_ptr_array_index(note->blocks, i);
+    if (candidate->kind != F_BLOCK_CONTAINER ||
+        candidate->content.container.child_ids == NULL) {
+      continue;
+    }
+    for (guint j = 0; j < candidate->content.container.child_ids->len; j++) {
+      if (g_strcmp0(g_ptr_array_index(candidate->content.container.child_ids, j),
+                    block_id) == 0) {
+        return candidate;
+      }
+    }
+  }
+  return NULL;
+}
+
+bool f_canvas_set_container_flow(FCanvas *canvas, FContainerFlow flow) {
+  if (canvas == NULL || canvas->note == NULL ||
+      flow < F_CONTAINER_VERTICAL || flow > F_CONTAINER_SCROLL ||
+      g_hash_table_size(canvas->selected) != 1) {
+    return false;
+  }
+  gpointer key = NULL;
+  GHashTableIter iter;
+  g_hash_table_iter_init(&iter, canvas->selected);
+  if (!g_hash_table_iter_next(&iter, &key, NULL)) {
+    return false;
+  }
+  FBlock *block = lookup_block(canvas, key);
+  if (block == NULL || block->kind != F_BLOCK_CONTAINER) {
+    return false;
+  }
+  if (block->content.container.flow == flow) {
+    return true;
+  }
+  commit_editor(canvas, true);
+  ensure_layout(canvas);
+  push_undo(canvas);
+  if (flow == F_CONTAINER_FREE &&
+      block->content.container.flow != F_CONTAINER_FREE) {
+    FRect parent_rect = f_layout_rect(canvas->layout, block->id);
+    for (guint i = 0; i < block->content.container.child_ids->len; i++) {
+      const char *child_id =
+          g_ptr_array_index(block->content.container.child_ids, i);
+      FBlock *child = lookup_block(canvas, child_id);
+      FRect child_rect = f_layout_rect(canvas->layout, child_id);
+      if (child == NULL || child_rect.w <= 0.0 || child_rect.h <= 0.0) {
+        continue;
+      }
+      child->has_composition = true;
+      child->composition.x = child_rect.x - parent_rect.x;
+      child->composition.y = child_rect.y - parent_rect.y;
+      child->composition.width = child_rect.w;
+      child->composition.height = child_rect.h;
+    }
+  }
+  block->content.container.flow = flow;
+  if (flow == F_CONTAINER_SCROLL) {
+    block->content.container.scroll_axis = F_CONTAINER_SCROLL_VERTICAL;
+  }
+  FDocumentRegion *region = f_note_region_for_block(canvas->note, block->id);
+  if (region != NULL) {
+    mark_region_changed(canvas, region->id);
+  } else {
+    mark_layout_changed(canvas);
+  }
+  return true;
+}
+
+bool f_canvas_create_container(FCanvas *canvas, FContainerFlow flow,
+                               double world_x, double world_y) {
+  if (canvas == NULL || canvas->note == NULL ||
+      flow < F_CONTAINER_VERTICAL || flow > F_CONTAINER_SCROLL ||
+      !isfinite(world_x) || !isfinite(world_y) ||
+      canvas->note->blocks->len >= F_MAX_BLOCKS) {
+    return false;
+  }
+  commit_editor(canvas, true);
+  FDocumentRegion *active_region = document_region(canvas);
+  if (active_region != NULL && active_region->locked) {
+    return false;
+  }
+  GPtrArray *selected = f_canvas_selected_ids(canvas);
+  if (selected->len == 1) {
+    FBlock *only = lookup_block(canvas, g_ptr_array_index(selected, 0));
+    if (only != NULL && only->kind == F_BLOCK_CONTAINER) {
+      g_ptr_array_unref(selected);
+      return f_canvas_set_container_flow(canvas, flow);
+    }
+  }
+  if (selected->len == 0) {
+    FBlock *container = f_block_new("container");
+    container->content.container.flow = flow;
+    if (active_region != NULL) {
+      container->has_composition = true;
+      container->composition.height = 180.0;
+    } else {
+      f_placement_clear(&container->placement);
+      container->placement = f_placement_free(world_x, world_y, 360.0, 180.0);
+      container->has_composition = true;
+      container->composition.width = 360.0;
+      container->composition.height = 180.0;
+    }
+    g_ptr_array_unref(selected);
+    f_canvas_add_block(canvas, container);
+    return true;
+  }
+
+  ensure_layout(canvas);
+  GHashTable *selected_ids = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; i < selected->len; i++) {
+    g_hash_table_add(selected_ids, g_ptr_array_index(selected, i));
+  }
+  GPtrArray *members = g_ptr_array_new();
+  FDocumentRegion *owner_region = NULL;
+  bool have_region = false;
+  FRect bounds = f_rect(0.0, 0.0, 0.0, 0.0);
+  bool have_bounds = false;
+  double main_extent = 0.0;
+  double cross_extent = 0.0;
+  for (guint i = 0; i < canvas->note->blocks->len; i++) {
+    FBlock *block = g_ptr_array_index(canvas->note->blocks, i);
+    if (!g_hash_table_contains(selected_ids, block->id)) {
+      continue;
+    }
+    if (container_parent_for_block(canvas->note, block->id) != NULL ||
+        (block->has_composition && block->composition.has_anchor)) {
+      g_ptr_array_unref(members);
+      g_hash_table_unref(selected_ids);
+      g_ptr_array_unref(selected);
+      return false;
+    }
+    FDocumentRegion *region = f_note_region_for_block(canvas->note, block->id);
+    if (!have_region) {
+      owner_region = region;
+      have_region = true;
+    } else if (region != owner_region) {
+      g_ptr_array_unref(members);
+      g_hash_table_unref(selected_ids);
+      g_ptr_array_unref(selected);
+      return false;
+    }
+    FRect rect = f_layout_rect(canvas->layout, block->id);
+    if (!isfinite(rect.x) || !isfinite(rect.y) || rect.w <= 0.0 ||
+        rect.h <= 0.0) {
+      g_ptr_array_unref(members);
+      g_hash_table_unref(selected_ids);
+      g_ptr_array_unref(selected);
+      return false;
+    }
+    bounds = have_bounds ? f_rect_union(bounds, rect) : rect;
+    have_bounds = true;
+    main_extent += (flow == F_CONTAINER_HORIZONTAL ? rect.w : rect.h);
+    cross_extent = MAX(cross_extent,
+                       flow == F_CONTAINER_HORIZONTAL ? rect.h : rect.w);
+    g_ptr_array_add(members, block);
+  }
+  if (members->len != selected->len || !have_bounds ||
+      (owner_region != NULL && owner_region->locked)) {
+    g_ptr_array_unref(members);
+    g_hash_table_unref(selected_ids);
+    g_ptr_array_unref(selected);
+    return false;
+  }
+  g_ptr_array_unref(selected);
+  g_hash_table_unref(selected_ids);
+
+  double width = bounds.w;
+  double height = bounds.h;
+  if (flow == F_CONTAINER_VERTICAL) {
+    height = MAX(height, main_extent + 10.0 * (members->len - 1) + 24.0);
+    width = MAX(width, cross_extent + 24.0);
+  } else if (flow == F_CONTAINER_HORIZONTAL) {
+    width = MAX(width, main_extent + 10.0 * (members->len - 1) + 24.0);
+    height = MAX(height, cross_extent + 24.0);
+  }
+  width = CLAMP(width, 120.0, F_MAX_CONTAINER_DIMENSION);
+  height = CLAMP(height, 80.0, F_MAX_CONTAINER_DIMENSION);
+  FBlock *container = f_block_new("container");
+  container->content.container.flow = flow;
+  container->has_composition = true;
+  container->composition.width = width;
+  container->composition.height = height;
+  f_placement_clear(&container->placement);
+  container->placement =
+      f_placement_free(bounds.x, bounds.y, width, height);
+  push_undo(canvas);
+  for (guint i = 0; i < members->len; i++) {
+    FBlock *block = g_ptr_array_index(members, i);
+    g_ptr_array_add(container->content.container.child_ids,
+                    g_strdup(block->id));
+    if (flow == F_CONTAINER_FREE) {
+      FRect rect = f_layout_rect(canvas->layout, block->id);
+      block->has_composition = true;
+      block->composition.x = rect.x - bounds.x;
+      block->composition.y = rect.y - bounds.y;
+      block->composition.width = rect.w;
+      block->composition.height = rect.h;
+    }
+  }
+  g_ptr_array_unref(members);
+
+  if (owner_region != NULL) {
+    for (gint i = (gint)owner_region->block_ids->len - 1; i >= 0; i--) {
+      const char *id = g_ptr_array_index(owner_region->block_ids, (guint)i);
+      if (f_note_block_by_id(canvas->note, id) != NULL &&
+          g_hash_table_contains(canvas->selected, id)) {
+        g_ptr_array_remove_index(owner_region->block_ids, (guint)i);
+      }
+    }
+  }
+  g_ptr_array_add(canvas->note->blocks, container);
+  if (owner_region != NULL) {
+    g_ptr_array_add(owner_region->block_ids, g_strdup(container->id));
+  }
+  rebuild_block_map(canvas);
+  f_canvas_select(canvas, container->id);
+  if (owner_region != NULL) {
+    mark_region_changed(canvas, owner_region->id);
+  } else {
+    mark_layout_changed(canvas);
+  }
+  return true;
 }
 
 FDocumentRegion *f_canvas_active_document_region(FCanvas *canvas) {
@@ -3279,8 +3564,20 @@ static void collect_other_rects(FCanvas *self, FRect *out, guint *count) {
   guint n = 0;
   for (guint i = 0; i < capacity; i++) {
     FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
+    FRect rect = box->rect;
+    if (box->has_clip) {
+      double left = MAX(rect.x, box->clip.x);
+      double top = MAX(rect.y, box->clip.y);
+      double right = MIN(f_rect_right(rect), f_rect_right(box->clip));
+      double bottom = MIN(f_rect_bottom(rect), f_rect_bottom(box->clip));
+      rect = f_rect(left, top, MAX(0.0, right - left),
+                    MAX(0.0, bottom - top));
+    }
+    if (rect.w <= 0.0 || rect.h <= 0.0) {
+      continue;
+    }
     if (!is_selected(self, box->id)) {
-      out[n++] = box->rect;
+      out[n++] = rect;
     }
   }
   *count = n;
@@ -3765,6 +4062,16 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
       g_free(resize_id);
     }
   }
+  if (!self->editor_active && !self->resizing && self->press_block != NULL &&
+      self->layout != NULL) {
+    FBlockBox *pressed_box =
+        g_hash_table_lookup(self->layout->by_id, self->press_block);
+    if (pressed_box != NULL && pressed_box->composed_object &&
+        !pressed_box->free) {
+      self->dragging = false;
+      return;
+    }
+  }
   if (self->editor_active && self->editor_composed_preview) {
     ensure_layout(self);
     FPoint world = pointer_world(self, start_x, start_y);
@@ -3872,7 +4179,11 @@ static void drag_begin(GtkGestureDrag *gesture, double start_x, double start_y,
     FBlockBox *box = self->layout != NULL
                          ? g_hash_table_lookup(self->layout->by_id, key)
                          : NULL;
-    if (box != NULL && box->composed_object && block->has_composition) {
+    if (box != NULL && box->container && !box->composed_object) {
+      *origin = f_placement_free(box->rect.x, box->rect.y, box->rect.w,
+                                 box->rect.h);
+    } else if (box != NULL && box->composed_object &&
+               block->has_composition) {
       *origin = f_placement_free(
           block->composition.x, block->composition.y,
           block->composition.width, block->composition.height);
@@ -4087,6 +4398,10 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
     FPlacement *origin = g_hash_table_lookup(self->drag_origins,
                                              self->press_block);
     FBlock *block = lookup_block(self, self->press_block);
+    FBlockBox *box = self->layout == NULL
+                         ? NULL
+                         : g_hash_table_lookup(self->layout->by_id,
+                                               self->press_block);
     if (origin != NULL && block != NULL &&
         (is_float_composition(block) || is_anchored_full_width(block))) {
       block->composition.width = is_anchored_full_width(block)
@@ -4120,6 +4435,35 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       if (is_float_composition(block)) {
         measure_cache_clear_block(self, block->composition.anchor.block_id);
       }
+      mark_region_layout_dirty_for_block(self, block->id);
+      f_canvas_queue_draw(self);
+    } else if (origin != NULL && block != NULL && box != NULL &&
+               box->container && !box->composed_object &&
+               block->placement.kind != F_PLACEMENT_FREE) {
+      double width = MAX(MIN_FREE_W, origin->w + dx);
+      double height = MAX(MIN_FREE_H, origin->h + dy);
+      if (block->composition.min_width > 0.0) {
+        width = MAX(width, block->composition.min_width);
+      }
+      if (block->composition.max_width > 0.0) {
+        width = MIN(width, block->composition.max_width);
+      }
+      if (block->composition.min_height > 0.0) {
+        height = MAX(height, block->composition.min_height);
+      }
+      if (block->composition.max_height > 0.0) {
+        height = MIN(height, block->composition.max_height);
+      }
+      block->has_composition = true;
+      block->composition.width = width;
+      block->composition.height = height;
+      mark_region_layout_dirty_for_block(self, block->id);
+      f_canvas_queue_draw(self);
+    } else if (origin != NULL && block != NULL && box != NULL &&
+               box->composed_object && box->free &&
+               block->has_composition) {
+      block->composition.width = MAX(MIN_FREE_W, origin->w + dx);
+      block->composition.height = MAX(MIN_FREE_H, origin->h + dy);
       mark_region_layout_dirty_for_block(self, block->id);
       f_canvas_queue_draw(self);
     } else if (origin != NULL && block != NULL &&
@@ -4227,6 +4571,20 @@ static void drag_update(GtkGestureDrag *gesture, double offset_x,
       mark_region_layout_dirty_for_block(self, block->id);
       continue;
     }
+    FBlockBox *box = g_hash_table_lookup(self->layout->by_id, key);
+    if (box != NULL && box->composed_object && box->free &&
+        block->has_composition) {
+      FRect current = f_layout_rect(self->layout, key);
+      FRect moved = f_rect(current.x + dx, current.y + dy, current.w,
+                           current.h);
+      if (self->snap) {
+        moved = f_snap_rect(moved, others, other_count, threshold);
+      }
+      block->composition.x += moved.x - current.x;
+      block->composition.y += moved.y - current.y;
+      mark_region_layout_dirty_for_block(self, block->id);
+      continue;
+    }
     if (block->placement.kind == F_PLACEMENT_FLOW) {
       FRect rect = f_layout_rect(self->layout, key);
       f_placement_clear(&block->placement);
@@ -4287,7 +4645,18 @@ static void drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y,
       ensure_layout(self);
       for (guint i = 0; i < self->layout->boxes->len; i++) {
         FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
-        if (f_rect_intersects(box->rect, self->marquee_rect)) {
+        FRect visible_rect = box->rect;
+        if (box->has_clip) {
+          double left = MAX(visible_rect.x, box->clip.x);
+          double top = MAX(visible_rect.y, box->clip.y);
+          double right = MIN(f_rect_right(visible_rect),
+                             f_rect_right(box->clip));
+          double bottom = MIN(f_rect_bottom(visible_rect),
+                              f_rect_bottom(box->clip));
+          visible_rect = f_rect(left, top, MAX(0.0, right - left),
+                                MAX(0.0, bottom - top));
+        }
+        if (f_rect_intersects(visible_rect, self->marquee_rect)) {
           g_hash_table_add(self->selected, g_strdup(box->id));
         }
       }
@@ -4390,42 +4759,188 @@ static void move_selection(FCanvas *self, double dx, double dy) {
   g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
 }
 
+static FBlock *duplicate_block_tree(FCanvas *self, FBlock *source,
+                                    GHashTable *id_map,
+                                    GHashTable *visiting,
+                                    GPtrArray *copies) {
+  if (source == NULL || source->id == NULL ||
+      g_hash_table_contains(visiting, source->id)) {
+    return NULL;
+  }
+  FBlock *existing = g_hash_table_lookup(id_map, source->id);
+  if (existing != NULL) {
+    return existing;
+  }
+  if (self->note->blocks->len + copies->len >= F_MAX_BLOCKS) {
+    return NULL;
+  }
+  g_hash_table_add(visiting, source->id);
+  FBlock *copy = f_block_copy(source);
+  char *source_id = g_strdup(source->id);
+  g_free(copy->id);
+  copy->id = f_id_new();
+  g_hash_table_insert(id_map, source_id, copy);
+  g_ptr_array_add(copies, copy);
+  if (source->kind == F_BLOCK_CONTAINER) {
+    if (source->content.container.child_ids == NULL ||
+        copy->content.container.child_ids == NULL) {
+      return NULL;
+    }
+    g_ptr_array_set_size(copy->content.container.child_ids, 0);
+    for (guint i = 0; i < source->content.container.child_ids->len; i++) {
+      const char *child_id =
+          g_ptr_array_index(source->content.container.child_ids, i);
+      FBlock *child = lookup_block(self, child_id);
+      FBlock *child_copy =
+          duplicate_block_tree(self, child, id_map, visiting, copies);
+      if (child_copy == NULL) {
+        return NULL;
+      }
+      g_ptr_array_add(copy->content.container.child_ids,
+                      g_strdup(child_copy->id));
+    }
+  }
+  g_hash_table_remove(visiting, source->id);
+  return copy;
+}
+
+static bool selected_has_container_ancestor(FNote *note, const char *block_id,
+                                            GHashTable *selected_ids) {
+  const char *id = block_id;
+  for (guint depth = 0; depth < F_MAX_CONTAINER_DEPTH; depth++) {
+    FBlock *parent = container_parent_for_block(note, id);
+    if (parent == NULL) {
+      return false;
+    }
+    if (g_hash_table_contains(selected_ids, parent->id)) {
+      return true;
+    }
+    id = parent->id;
+  }
+  return false;
+}
+
 static void duplicate_selection(FCanvas *self) {
   if (g_hash_table_size(self->selected) == 0) {
     return;
   }
+  GError *validation_error = NULL;
+  if (!f_note_validate_containers(self->note, &validation_error)) {
+    g_clear_error(&validation_error);
+    return;
+  }
   /* Duplicating a whole group mirrors it as a new independent group (new
    * ids, same relative offsets); partial duplicates stay ungrouped. */
-  bool mirror_group = selected_single_group(self) != NULL;
-  push_undo(self);
-  GPtrArray *created = g_ptr_array_new_with_free_func(g_free);
+  FGroup *mirror_source_group = selected_single_group(self);
+  bool mirror_group = mirror_source_group != NULL;
+  GHashTable *selected_ids = g_hash_table_new(g_str_hash, g_str_equal);
   GHashTableIter iter;
   gpointer key;
   g_hash_table_iter_init(&iter, self->selected);
+  while (g_hash_table_iter_next(&iter, &key, NULL)) {
+    g_hash_table_add(selected_ids, key);
+  }
+  GHashTable *id_map =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  GHashTable *copy_regions =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  GHashTable *visiting = g_hash_table_new(g_str_hash, g_str_equal);
+  GPtrArray *copies =
+      g_ptr_array_new_with_free_func((GDestroyNotify)f_block_free);
+  GPtrArray *created = g_ptr_array_new_with_free_func(g_free);
+  g_hash_table_iter_init(&iter, self->selected);
+  bool valid = true;
   while (g_hash_table_iter_next(&iter, &key, NULL)) {
     FBlock *block = lookup_block(self, key);
     if (block == NULL) {
       continue;
     }
-    FBlock *copy = f_block_copy(block);
-    g_free(copy->id);
-    copy->id = f_id_new();
+    if (selected_has_container_ancestor(self->note, block->id, selected_ids)) {
+      continue;
+    }
+    FBlock *copy =
+        duplicate_block_tree(self, block, id_map, visiting, copies);
+    if (copy == NULL) {
+      valid = false;
+      break;
+    }
+    FDocumentRegion *region = f_note_region_for_block(self->note, block->id);
+    if (region != NULL) {
+      if (region->locked) {
+        valid = false;
+        break;
+      }
+      g_hash_table_insert(copy_regions, g_strdup(copy->id),
+                          g_strdup(region->id));
+    }
     if (copy->placement.kind == F_PLACEMENT_FREE) {
       copy->placement.x += 24;
       copy->placement.y += 24;
     }
-    g_ptr_array_add(self->note->blocks, copy);
     g_ptr_array_add(created, g_strdup(copy->id));
+  }
+  if (!valid || created->len == 0) {
+    g_ptr_array_unref(created);
+    g_ptr_array_unref(copies);
+    g_hash_table_unref(visiting);
+    g_hash_table_unref(copy_regions);
+    g_hash_table_unref(id_map);
+    g_hash_table_unref(selected_ids);
+    return;
+  }
+  for (guint i = 0; i < copies->len; i++) {
+    FBlock *copy = g_ptr_array_index(copies, i);
+    if (copy->has_composition && copy->composition.has_anchor &&
+        copy->composition.anchor.block_id != NULL) {
+      FBlock *new_anchor =
+          g_hash_table_lookup(id_map, copy->composition.anchor.block_id);
+      if (new_anchor != NULL) {
+        g_free(copy->composition.anchor.block_id);
+        copy->composition.anchor.block_id = g_strdup(new_anchor->id);
+      }
+    }
+  }
+  push_undo(self);
+  g_ptr_array_set_free_func(copies, NULL);
+  for (guint i = 0; i < copies->len; i++) {
+    g_ptr_array_add(self->note->blocks, g_ptr_array_index(copies, i));
+  }
+  GHashTableIter region_iter;
+  gpointer copied_id = NULL;
+  gpointer region_id = NULL;
+  g_hash_table_iter_init(&region_iter, copy_regions);
+  while (g_hash_table_iter_next(&region_iter, &copied_id, &region_id)) {
+    FDocumentRegion *region = document_region_by_id(self, region_id);
+    if (region != NULL && region->block_ids != NULL && !region->locked) {
+      g_ptr_array_add(region->block_ids, g_strdup(copied_id));
+    }
   }
   g_hash_table_remove_all(self->selected);
   for (guint i = 0; i < created->len; i++) {
     g_hash_table_add(self->selected, g_strdup(g_ptr_array_index(created, i)));
   }
-  if (mirror_group && created->len >= 2) {
-    char *gid = f_note_create_group(self->note, created);
-    g_free(gid);
+  if (mirror_group && mirror_source_group != NULL) {
+    GPtrArray *group_members = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < mirror_source_group->block_ids->len; i++) {
+      const char *source_id =
+          g_ptr_array_index(mirror_source_group->block_ids, i);
+      FBlock *copy = g_hash_table_lookup(id_map, source_id);
+      if (copy != NULL) {
+        g_ptr_array_add(group_members, g_strdup(copy->id));
+      }
+    }
+    if (group_members->len >= 2) {
+      char *gid = f_note_create_group(self->note, group_members);
+      g_free(gid);
+    }
+    g_ptr_array_unref(group_members);
   }
   g_ptr_array_unref(created);
+  g_ptr_array_unref(copies);
+  g_hash_table_unref(visiting);
+  g_hash_table_unref(copy_regions);
+  g_hash_table_unref(id_map);
+  g_hash_table_unref(selected_ids);
   mark_changed(self);
   emit_selection(self);
 }
@@ -5413,7 +5928,10 @@ static void a11y_rebuild(FCanvas *self) {
   guint rows = 0;
   for (guint i = 0; i < self->layout->boxes->len && rows < 200; i++) {
     FBlockBox *box = g_ptr_array_index(self->layout->boxes, i);
-    if (!f_rect_intersects(box->rect, visible)) {
+    FRect visible_rect = box->has_clip
+                             ? canvas_rect_intersection(box->rect, box->clip)
+                             : box->rect;
+    if (!f_rect_intersects(visible_rect, visible)) {
       continue;
     }
     FBlock *block = lookup_block(self, box->id);

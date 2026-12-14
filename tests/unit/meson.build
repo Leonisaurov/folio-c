@@ -1,6 +1,7 @@
 test_names = [
   'test_model',
   'test_layout',
+  'test_container_layout',
   'test_composition',
   'test_blake3',
   'test_import',

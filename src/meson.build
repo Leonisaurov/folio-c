@@ -45,6 +45,7 @@ core_sources = files(
   'core/import.c',
   'diagnostics/diagnostics.c',
   'layout/layout.c',
+  'layout/container_layout.c',
   'layout/composition.c',
   'layout/text_composition.c',
   'store/atomic.c',

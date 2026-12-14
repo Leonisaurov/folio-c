@@ -15,6 +15,8 @@
 #define F_MAX_TABLE_COLUMNS 1024u
 #define F_MAX_TABLE_CELLS 100000u
 #define F_MAX_TABLE_CELL_PARAGRAPHS 4096u
+#define F_MAX_CONTAINER_DEPTH 32u
+#define F_MAX_CONTAINER_DIMENSION 1000000.0
 
 extern const char *const F_PARAGRAPH_STYLES[];
 extern const char *const F_TEXT_MARKS[];
@@ -181,6 +183,44 @@ typedef struct {
   json_object *extra;
 } FPluginContent;
 
+typedef enum {
+  F_CONTAINER_VERTICAL = 0,
+  F_CONTAINER_HORIZONTAL,
+  F_CONTAINER_FREE,
+  F_CONTAINER_SCROLL,
+} FContainerFlow;
+
+typedef enum {
+  F_CONTAINER_ALIGN_START = 0,
+  F_CONTAINER_ALIGN_CENTER,
+  F_CONTAINER_ALIGN_END,
+  F_CONTAINER_ALIGN_STRETCH,
+} FContainerAlign;
+
+typedef enum {
+  F_CONTAINER_SCROLL_VERTICAL = 0,
+  F_CONTAINER_SCROLL_HORIZONTAL,
+  F_CONTAINER_SCROLL_BOTH,
+} FContainerScrollAxis;
+
+typedef struct {
+  FContainerFlow flow;
+  FContainerAlign align;
+  FContainerScrollAxis scroll_axis;
+  GPtrArray *child_ids; /* char*, ordered direct members */
+  double gap;
+  double padding_top;
+  double padding_right;
+  double padding_bottom;
+  double padding_left;
+  double scroll_x;
+  double scroll_y;
+  bool clip_children;
+  json_object *extra;
+} FContainerContent;
+
+void f_container_content_clear(FContainerContent *container);
+
 /* ------------------------------------------------------------ placement */
 
 typedef enum { F_PLACEMENT_FLOW = 0, F_PLACEMENT_FREE = 1 } FPlacementKind;
@@ -248,6 +288,7 @@ typedef struct {
   double min_height;
   double max_width;
   double max_height;
+  double flex; /* relative growth weight on a container's main axis */
   double exclusion_margin;
   json_object *extra;
 } FComposition;
@@ -267,6 +308,7 @@ typedef enum {
   F_BLOCK_WEB,
   F_BLOCK_DRAWING,
   F_BLOCK_PLUGIN,
+  F_BLOCK_CONTAINER,
   F_BLOCK_RAW,
 } FBlockKind;
 
@@ -287,6 +329,7 @@ typedef struct {
     FWebContent web;
     FDrawingContent drawing;
     FPluginContent plugin;
+    FContainerContent container;
     json_object *raw;
   } content;
   json_object *extra;
@@ -384,6 +427,7 @@ FNote *f_note_copy(const FNote *note);
 void f_note_swap(FNote *a, FNote *b);
 char *f_note_to_pretty_json(const FNote *note);
 bool f_note_validate(const FNote *note, GError **error);
+bool f_note_validate_containers(const FNote *note, GError **error);
 void f_note_free(FNote *note);
 
 char *f_note_display_title(const FNote *note);

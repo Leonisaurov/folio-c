@@ -66,9 +66,12 @@ void f_spatial_grid_free(FSpatialGrid *grid);
 typedef struct {
   char *id;
   FRect rect;
+  FRect clip;
   int64_t z;
   bool free;
   bool composed_object;
+  bool has_clip;
+  bool container;
 } FBlockBox;
 
 void f_block_box_free(FBlockBox *box);
