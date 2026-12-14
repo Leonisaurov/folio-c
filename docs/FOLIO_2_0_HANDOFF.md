@@ -32,8 +32,9 @@ usuario después de probar una versión aislada.
 - HEAD real al iniciar el ciclo de regiones: `b41cf7836d70527d45052b67efbe24bdb699c632`
   en `develop/document-canvas`.
 - Checkpoint espacial: `fd10ba92c1a746b2bf48e58407c85a923c430e45`
-  (`feat: add interactive spatial document regions`); se enviará por push normal
-  junto con la actualización de este handoff.
+  (`feat: add interactive spatial document regions`), publicado en
+  `origin/develop/document-canvas` mediante push normal fast-forward junto con
+  la actualización de este handoff.
 - `/root/Develop/Rust/Notas` no se inspeccionó ni modificó. Las pruebas usan
   bóvedas y contenido sintéticos, no bóvedas personales.
 
